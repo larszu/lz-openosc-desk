@@ -1,14 +1,14 @@
 {
-  "name": "openosc-panel",
-  "version": "0.19.0",
-  "description": "Browser control panel for ZOYI ZT703S / ZT706S on OpenOSC firmware over Web Serial: oscilloscope, signal generator, Bode plotter and multimeter.",
+  "name": "lz-openosc-desk",
+  "version": "0.1.0",
+  "description": "Desktop app (macOS, Windows, Linux) for ZOYI ZT703S/ZT706S on OpenOSC firmware: scope, DMM, generator, Bode, protocol decoding (RS-422/485, DMX512, Sony 9-pin, VISCA, TSL) and file access. Fork of OpenOSC Panel.",
   "private": true,
   "license": "MIT",
-  "author": "Fyfar (https://github.com/Fyfar)",
-  "homepage": "https://github.com/Fyfar/openosc-panel#readme",
+  "author": "Lars Zumpe (fork of OpenOSC Panel by Fyfar)",
+  "homepage": "https://github.com/larszu/lz-openosc-desk#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Fyfar/openosc-panel.git"
+    "url": "git+https://github.com/larszu/lz-openosc-desk.git"
   },
   "bugs": {
     "url": "https://github.com/Fyfar/openosc-panel/issues"
@@ -32,12 +32,17 @@
   },
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "vite --port 4199 --strictPort",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "fallow": "fallow",
     "typecheck": "tsc --noEmit",
-    "check": "node scripts/check-asserts.mjs && node --import ./scripts/ts-resolve.mjs scripts/check-logic.mts && node --import ./scripts/ts-resolve.mjs scripts/check-link.mts"
+    "check": "node scripts/check-asserts.mjs && node --import ./scripts/ts-resolve.mjs scripts/check-logic.mts && node --import ./scripts/ts-resolve.mjs scripts/check-link.mts",
+    "desktop": "npm run build && electron .",
+    "desktop:dev": "OPENOSC_DEV_URL=http://localhost:4199 electron .",
+    "dist:mac": "npm run build && electron-builder --config electron-builder.cjs --mac --publish never",
+    "dist:win": "npm run build && electron-builder --config electron-builder.cjs --win --publish never",
+    "dist:linux": "npm run build && electron-builder --config electron-builder.cjs --linux --publish never"
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.3.0",
@@ -54,9 +59,17 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "@vitejs/plugin-react": "^6.3.0",
+    "electron": "^45.5.0",
+    "electron-builder": "^26.0.0",
     "fallow": "3.39.0",
     "tailwindcss": "^4.3.5",
     "typescript": "^7.0.2",
     "vite": "^8.3.8"
+  },
+  "productName": "LZ OpenOSC Desk",
+  "main": "electron/main.cjs",
+  "allowScripts": {
+    "electron@45.5.0": true,
+    "electron-winstaller@5.4.0": true
   }
 }

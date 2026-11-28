@@ -34,7 +34,7 @@ async function checkForUpdate() {
 }
 
 // Dev server stays uncached and never offers updates; offline/failed checks keep the current copy.
-if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+if (import.meta.env.PROD && 'serviceWorker' in navigator && location.protocol !== 'app:') {
   addEventListener('load', () => void syncOfflineCache().catch(() => {}));
   const check = () => void checkForUpdate().catch(() => {});
   setInterval(check, 30 * 60_000);

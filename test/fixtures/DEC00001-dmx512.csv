@@ -1,0 +1,39 @@
+# format=openosc-decode-events-csv-v3
+# firmware=OpenOSC 0.21.19
+# protocol=dmx512
+# decode_status=done
+# record_generation=2
+# record_sequence=13474
+# record_timestamp_us=1146334648
+# record_origin=1072
+# record_samples=32768
+# record_fingerprint=0x834A0BE5
+# settings_hash=0x7AF1BF07
+# fs_numerator=100000000
+# fs_denominator=31
+# fs_hz=3225806.451612
+# time_reference=start
+# edge_uncertainty_points=2
+# events=3
+# lost_descriptors=0
+# dropped_units=0
+# window_overflows=0
+# clipped_points=0
+# glitches=0
+# skipped=0
+# processed_samples=32768
+# decoded_samples=32768
+# line1_role=DATA+
+# line1_channel=CH1
+# line1_threshold_mv=0
+# line1_hysteresis_mv=12
+# line1_hysteresis_mode=auto
+# line2_role=DATA-
+# line2_channel=CH2
+# line2_threshold_mv=0
+# line2_hysteresis_mv=12
+# line2_hysteresis_mode=auto
+event_index,group,cont,group_last,start_sample,end_sample,start_s,end_s,time_ref,protocol,kind,status,flags,flags_hex,id_hex,id_bits,lin_pid_hex,rw,element_bits,element_count,data_hex,data_ascii,crc_model,crc_state,crc_received,crc_calculated,ack,nak_count,nak_first,start_cond,end_cond,can_extended,can_rtr,can_dlc,spi_partial_bits,dominant_bits,aux_hex,can_fd,can_brs,can_esi,can_rrs,can_res,crc_bits,sbc_received,sbc_value,sbc_calculated,sbc_parity,stop_field,crc_delimiter_bits,ack_bits,dmx_first_slot,dmx_slots,break_s,mab_s
+0,0,0,1,0,3647,0,0.00113057,start,dmx512,dmx_break,BRK,,0000,,,,,,0,,,,,,,,,,,,,,,,,00000E3E,,,,,,,,,,,,,,,,0.00113026,0.00000031
+1,1,0,1,3647,24634,0.00113057,0.00763654,start,dmx512,dmx_break,BRK,,0000,,,,,,0,,,,,,,,,,,,,,,,,010051FA,,,,,,,,,,,,,,,,0.00650566,0.00000031
+2,2,0,1,24634,32768,0.00763654,0.01015808,start,dmx512,dmx_break,BRK,OPEN,0001,,,,,,0,,,,,,,,,,,,,,,,,02001FC6,,,,,,,,,,,,,,,,0.00252154,0
