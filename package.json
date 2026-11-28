@@ -42,7 +42,9 @@
     "desktop:dev": "OPENOSC_DEV_URL=http://localhost:4199 electron .",
     "dist:mac": "npm run build && electron-builder --config electron-builder.cjs --mac --publish never",
     "dist:win": "npm run build && electron-builder --config electron-builder.cjs --win --publish never",
-    "dist:linux": "npm run build && electron-builder --config electron-builder.cjs --linux --publish never"
+    "dist:linux": "npm run build && electron-builder --config electron-builder.cjs --linux --publish never",
+    "cdp": "node scripts/desktop/cdp-eval.mjs",
+    "desktop:debug": "npm run build && electron . --remote-debugging-port=9333"
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.3.0",
