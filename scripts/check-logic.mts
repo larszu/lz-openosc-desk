@@ -3176,6 +3176,31 @@ for (const [type, volts, junction, what] of [
   assert.equal(parseImage(new Uint8Array(10)).ok, false, 'parseImage: too short');
   checks += 8;
 
+  // Format 2 (bve/OpenOSC 0.22.7 package_image.py bundle): 256-byte header, the format 1 image, resources.
+  const pack = (o: { inner?: Uint8Array; res?: Uint8Array[]; board?: number } = {}) => {
+    const inner = o.inner ?? image(), res = o.res ?? [Uint8Array.from({ length: 500 }, (_, i) => i & 0xff)];
+    const out = new Uint8Array(256 + inner.length + res.reduce((n, r) => n + r.length, 0)), v = new DataView(out.buffer);
+    out.set(te.encode('OPENOSC2'));
+    [2, 256, o.board ?? BOARD_IDS.ZT703S, 256, inner.length, crc32(inner), res.length].forEach((x, i) => v.setUint32(8 + 4 * i, x, true));
+    let at = 256 + inner.length;
+    res.forEach((r, i) => { [1, at, r.length, crc32(r)].forEach((x, k) => v.setUint32(36 + 16 * i + 4 * k, x, true)); out.set(r, at); at += r.length; });
+    out.set(inner, 256);
+    v.setUint32(252, crc32(out.subarray(0, 252)), true);
+    return out;
+  };
+  const p2 = parseImage(pack());
+  assert.deepEqual([p2.ok, p2.format, p2.version, p2.board, p2.payloadLen, p2.problems], [true, 2, '0.22.7', 'ZT703S', 3000, []], 'parseImage: a format 2 package');
+  assert.deepEqual([parseImage(image()).format, parseImage(pack({ res: [] })).ok], [1, true], 'parseImage: format 1 / a package without resources');
+  const pBody = pack(); pBody[256 + 2000] ^= 0xff;
+  assert.ok(!parseImage(pBody).ok && parseImage(pBody).problems.includes('Package image checksum is wrong'), 'parseImage: package image CRC');
+  const pRes = pack(); pRes[pRes.length - 1] ^= 0xff;
+  assert.ok(parseImage(pRes).problems.some((p) => /resource 0/.test(p)), 'parseImage: package resource CRC');
+  assert.ok(parseImage(pack().subarray(0, 4000)).problems.length > 0, 'parseImage: truncated package');
+  const pHdr = pack(); pHdr[200] = 1;
+  assert.ok(parseImage(pHdr).problems.includes('Package header checksum is wrong'), 'parseImage: package header CRC');
+  assert.ok(parseImage(pack({ board: BOARD_IDS.ZT706S })).problems.some((p) => /different boards/.test(p)), 'parseImage: package and image boards differ');
+  checks += 7;
+
   // The v0.21.19 release body (bve/OpenOSC), its SHA-256 section verbatim.
   const NOTES = 'Fixes.\n\n## SHA-256\n\n```\n' +
     'd4cab101816a2c883d0f95ea78f6ba340b8e230ab4511521c5a72e80a382b336  OpenOSC-Firmware-ZT703S.OSC\n' +
@@ -3252,7 +3277,9 @@ for (const [type, volts, junction, what] of [
   assert.equal(assess({ ...base, sha: null }).blockers.length, 1, 'assess: local file untrusted');
   assert.deepEqual(assess({ ...base, sha: null, trusted: true }), { blockers: [], warnings: [] }, 'assess: local file trusted');
   assert.equal(assess({ ...base, newerOrSame: false }).warnings.length, 1, 'assess: downgrade warns');
-  checks += 6;
+  assert.ok(/Recovery older than 0\.22\.7/.test(assess({ ...base, image: p2, recoveryReadsPackage: false }).warnings[0] ?? ''), 'assess: format 2 on an old Recovery warns');
+  assert.deepEqual([assess({ ...base, image: p2, recoveryReadsPackage: true }).warnings, assess({ ...base, recoveryReadsPackage: false }).warnings], [[], []], 'assess: format 2 on a new Recovery, format 1 anywhere');
+  checks += 8;
 }
 
 // --- firmware channels (#106): Official = bve/OpenOSC, LZ = larszu/OpenOSC lz-v<version>-<sha7> -----
