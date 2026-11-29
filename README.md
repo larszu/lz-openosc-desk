@@ -65,9 +65,13 @@ install, no backend. Your data never leaves your machine.
   a pair, with automatic levels and baud rate, parity, stop bits, breaks and framing errors.
 - **Read the bytes as studio protocols**: Sony 9-pin, VISCA, Pelco-D, TSL UMD 3.1/4.0/5.0 and
   DMX512/RDM, with named commands, checksum OK/bad and a 512-slot DMX grid that marks changed
-  slots. Paste hex to try it without a device.
+  slots. Sony 9-pin Status Data replies read as deck state (play, record, servo lock, ...).
+  Paste hex to try it without a device.
 - **A workbench for undocumented links:** telegram lengths, a field map per shape, a checksum
-  hunter (sums, XOR, CRCs) and request/reply latency, exported as JSON or CSV.
+  hunter (sums, XOR, CRCs) and request/reply latency, exported as JSON or CSV. An A/B diff of two
+  captures shows which telegram a button press adds or changes.
+- **Line check for DMX512 and RS-422/485:** E1.11 timing (BREAK, MAB, break-to-break, gaps) and
+  differential levels, polarity and idle state from the scope record.
 
 ### Files
 
