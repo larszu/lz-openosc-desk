@@ -22,6 +22,9 @@ import { parsePelcoD } from '../src/protocol/pelcod.ts';
 import { parseSony9 } from '../src/protocol/sony9.ts';
 import { parseTsl, parseTsl5 } from '../src/protocol/tsl.ts';
 import { parseVisca } from '../src/protocol/visca.ts';
+import { harmonics, minPeriods } from '../src/analysis/harmonics.ts';
+import { decodeLtc } from '../src/analysis/ltc.ts';
+import { ripple } from '../src/analysis/ripple.ts';
 
 let checks = 0;
 const near = (got: number, want: number, tol: number, what: string) => {
@@ -1253,6 +1256,110 @@ for (const [s, want, what] of [
   assert.equal(csv[0], 'time_s,line,len,hex,cluster,checksum_ok', 'CSV header');
   assert.deepEqual([csv[1].split(',').slice(-2), csv[5].endsWith(',len7,no'), csv[1].includes('"cam, ""left"""')], [['len7', 'yes'], true, true], 'CSV rows');
   checks += 3;
+}
+
+// --- analyses: distortion, ripple and LTC on synthetic records with known answers -------------
+{
+  // Fixed-seed PRNG (mulberry32) and Box-Muller: the same noise every run.
+  let seed = 0x9e3779b9;
+  const rnd = () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t ^= t + Math.imul(t ^ (t >>> 7), 61 | t); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  const gauss = () => Math.sqrt(-2 * Math.log(1 - rnd())) * Math.cos(2 * Math.PI * rnd());
+  const L = 65536, cyc = 0.0187353; // cycles per sample: not a bin, not a sub-multiple of the rate
+  const sine = (k: number, i: number) => Math.sin(2 * Math.PI * k * cyc * i + 0.3 * k);
+
+  const h = harmonics(wave(L, (i) => sine(1, i) + 0.01 * sine(3, i) + 0.005 * sine(5, i)))!;
+  near(h.f0, cyc * 1e6, 0.5, 'harmonics: fundamental');
+  near(h.a1, 1, 0.005, 'harmonics: fundamental level from its lobe');
+  near(h.thdPct, Math.hypot(1, 0.5), 0.05, 'harmonics: THD of 1 % H3 + 0.5 % H5');
+  near(h.rows[2].dBc, -40, 0.2, 'harmonics: H3 dBc');
+  near(h.rows[4].dBc, 20 * Math.log10(0.005), 0.2, 'harmonics: H5 dBc');
+  near(h.rows[2].hz, 3 * h.f0, 1, 'harmonics: H3 found at 3·f0');
+  near(h.sfdrDb, 40, 0.3, 'harmonics: SFDR to the largest spur (H3)');
+  near(h.spurHz, 3 * h.f0, 10, 'harmonics: the spur is H3');
+  assert.deepEqual([h.rows.length, h.notes], [10, []], 'harmonics: 10 rows, nothing to note');
+  checks++;
+
+  const sigma = 0.01, noisy = harmonics(wave(L, (i) => sine(1, i) + sigma * gauss()))!;
+  const want = 10 * Math.log10(0.5 / sigma ** 2);
+  near(noisy.sinadDb, want, 1, 'SINAD of a sine in known white noise');
+  near(noisy.enob, (noisy.sinadDb - 1.76) / 6.02, 1e-9, 'ENOB from SINAD');
+  near(noisy.thdnPct, 100 * 10 ** (-noisy.sinadDb / 20), 1e-9, 'THD+N is SINAD as a ratio');
+  assert.ok(noisy.thdPct < noisy.thdnPct, 'THD (harmonics only) under THD+N');
+  checks++;
+
+  const q8 = harmonics(wave(L, (i) => (Math.round(127.5 + 127.5 * sine(1, i)) - 127.5) / 32))!;
+  near(q8.sinadDb, 49.9, 1.5, 'ideal 8-bit quantised full-scale sine: SINAD ≈ 6.02·8 + 1.76');
+  assert.ok(q8.notes.includes('adc-floor'), '8-bit ENOB above 7 is noted');
+  checks++;
+
+  assert.equal(harmonics(wave(L, (i) => Math.sin((2 * Math.PI * (minPeriods('BLACK') - 1) * i) / L))), null, 'harmonics: too few periods for the window');
+  assert.equal(harmonics(wave(L, () => 0.5)), null, 'harmonics: flat line has no fundamental');
+  const fast = harmonics(wave(L, (i) => Math.sin(2 * Math.PI * 0.15 * i) + sigma * gauss()))!;
+  assert.deepEqual([fast.rows.length, fast.notes], [3, ['aliased']], 'harmonics: past half the rate omitted and noted');
+  const short = harmonics(wave(4096, (i) => Math.sin((2 * Math.PI * 9.3 * i) / 4096) + sigma * gauss()), 'HANN')!;
+  assert.deepEqual(short.notes, ['few-periods'], 'harmonics: under 10 periods noted');
+  checks += 4;
+
+  // Ripple: 5 V DC + 50 mVpp at 100 Hz, 10 kS/s for 1 s.
+  const r = ripple(frame(0, 10_000, 1e-4, (t) => 5 + 0.025 * Math.sin(2 * Math.PI * 100 * t)), 1);
+  near(r.mean, 5, 1e-5, 'ripple mean');
+  near(r.pp, 0.05, 1e-5, 'ripple pp');
+  near(r.rms, 0.025 / Math.SQRT2, 1e-5, 'ripple rms (AC)');
+  near(r.dominantHz!, 100, 0.5, 'ripple frequency');
+  near(r.rmsPct!, (100 * 0.025) / Math.SQRT2 / 5, 1e-4, 'ripple rms % of mean');
+  assert.deepEqual([r.acHint, ripple(frame(0, 10_000, 1e-4, (t) => 5 + 0.025 * Math.sin(2 * Math.PI * 100 * t)), 0.2).acHint], [true, false], 'ripple: AC hint under 2 % of 8 div');
+  assert.equal(ripple(frame(0, 10_000, 1e-4, (t) => 5 + 0.025 * Math.sin(2 * Math.PI * 1.5 * t)), 1).dominantHz, null, 'ripple: 1.5 periods give no frequency');
+  checks += 2;
+
+  // LTC encoder, independent of the decoder: BCD LSB first, sync 0011 1111 1111 1101, biphase mark.
+  type Tc = [h: number, m: number, s: number, f: number];
+  const ltcBits = ([hh, mm, ss, ff]: Tc, drop: boolean, ub: number) => {
+    const b = new Array<number>(80).fill(0);
+    const put = (at: number, n: number, v: number) => { for (let k = 0; k < n; k++) b[at + k] = (v >> k) & 1; };
+    put(0, 4, ff % 10); put(8, 2, Math.floor(ff / 10)); b[10] = drop ? 1 : 0;
+    put(16, 4, ss % 10); put(24, 3, Math.floor(ss / 10)); put(32, 4, mm % 10); put(40, 3, Math.floor(mm / 10));
+    put(48, 4, hh % 10); put(56, 2, Math.floor(hh / 10));
+    [4, 12, 20, 28, 36, 44, 52, 60].forEach((g, k) => put(g, 4, (ub >> (4 * k)) & 15));
+    [0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1].forEach((x, k) => { b[64 + k] = x; });
+    return b;
+  };
+  // Samples from cell `from` to cell `to` (fractions start mid-cell), 1.2 V ± 0.35 V, one-pole rounded
+  // edges as a real LTC output has, plus a little noise.
+  const ltcRecord = (frames: number[][], rate: number, fs: number, from: number, to: number): Frame => {
+    const bits = frames.flat(), ones = [0];
+    for (const x of bits) ones.push(ones.at(-1)! + x);
+    const n = Math.floor(((to - from) / rate) * fs), volts = new Float32Array(n);
+    let y = 0;
+    for (let i = 0; i < n; i++) {
+      const c = from + (i / fs) * rate, k = Math.floor(c), flips = k + ones[k] + (bits[k] && c - k >= 0.5 ? 1 : 0);
+      y += 0.35 * ((flips & 1 ? 1 : -1) - y);
+      volts[i] = 1.2 + 0.35 * y + 0.005 * gauss();
+    }
+    return { ch: 0, seq: 1, xinc: 1 / fs, xorig: 0, volts };
+  };
+  const tcs: Tc[] = Array.from({ length: 12 }, (_, i) => [1, 23, 45, 11 + i]);
+  const rec25 = ltcRecord(tcs.map((t) => ltcBits(t, false, 0x12345678)), 2000, 48_000, 40.37, 12 * 80 - 30);
+  const l = decodeLtc(rec25), wantTc = tcs.slice(1, 11).map(([, , , f]) => `01:23:45:${f}`);
+  assert.deepEqual([l.note, l.direction, l.fpsLabel, l.frames.map((x) => x.tc)], [null, 'forward', '25', wantTc], 'LTC 25 fps: timecodes');
+  assert.ok(l.frames.every((x) => x.ok && x.cont && !x.drop && x.userBits === '87654321'), 'LTC 25 fps: frames intact, continuous, user bits');
+  near(l.fps!, 25, 1e-9, 'LTC fps');
+  near(l.bitRate!, 2000, 2, 'LTC bit rate');
+  near(l.frames[1].t - l.frames[0].t, 0.04, 1e-4, 'LTC frame spacing 40 ms');
+
+  const rev = decodeLtc({ ...rec25, volts: rec25.volts.slice().reverse() });
+  assert.deepEqual([rev.direction, rev.frames.map((x) => x.tc)], ['reverse', [...wantTc].reverse()], 'LTC played backwards');
+  assert.ok(rev.frames.every((x) => x.ok && x.cont), 'LTC backwards: counts down without a break');
+
+  const df: Tc[] = [[0, 0, 59, 27], [0, 0, 59, 28], [0, 0, 59, 29], [0, 1, 0, 2], [0, 1, 0, 3], [0, 1, 0, 4]];
+  const d = decodeLtc(ltcRecord(df.map((t) => ltcBits(t, true, 0)), 2400 / 1.001, 48_000, 50.5, 6 * 80 - 20));
+  assert.deepEqual([d.fpsLabel, d.frames.map((x) => x.tc)], ['29.97 DF', ['00:00:59;28', '00:00:59;29', '00:01:00;02', '00:01:00;03']], 'LTC 29.97 drop frame');
+  assert.ok(d.frames.every((x) => x.cont), 'LTC drop frame: 59;29 → 00;02 is continuous');
+
+  const gapped = decodeLtc(ltcRecord([tcs[0], tcs[1], tcs[3], tcs[4], tcs[5]].map((t) => ltcBits(t, false, 0)), 2000, 48_000, 40.5, 5 * 80 - 10));
+  assert.deepEqual(gapped.frames.map((x) => x.cont), [true, false, true], 'LTC: a skipped frame breaks continuity');
+  assert.deepEqual(decodeLtc(wave(48_000, () => gauss())).frames, [], 'LTC: noise gives no frames');
+  assert.equal(decodeLtc(ltcRecord(tcs.map((t) => ltcBits(t, false, 0)), 2000, 10_000, 40.5, 500)).note, 'slow', 'LTC: 5 samples per cell is too slow');
+  checks += 10;
 }
 
 console.log(`check-logic: ${checks} checks passed`);
