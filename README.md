@@ -65,7 +65,10 @@ install, no backend. Your data never leaves your machine.
   a pair, with automatic levels and baud rate, parity, stop bits, breaks and framing errors.
 - **Read the bytes as studio protocols**: Sony 9-pin, VISCA, Pelco-D, Pelco-P, TSL UMD 3.1/4.0/5.0 and
   DMX512/RDM, with named commands, checksum OK/bad and a 512-slot DMX grid that marks changed
-  slots. Sony 9-pin Status Data replies read as deck state (play, record, servo lock, ...).
+  slots. Sony 9-pin Status Data replies read as deck state (play, record, servo lock, ...), and
+  reply times and byte gaps are checked against the 9 ms / 10 ms protocol limits. RDM discovery
+  answers (no BREAK) are split off and their UID decoded; collisions show as such. A Pelco-P
+  stream opened as Pelco-D gets a hint and a one-click switch.
   Paste hex to try it without a device.
 - **A workbench for undocumented links:** telegram lengths, a field map per shape, a checksum
   hunter (sums, XOR, CRCs) and request/reply latency, exported as JSON or CSV. An A/B diff of two
