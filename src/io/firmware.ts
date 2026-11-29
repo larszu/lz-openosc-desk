@@ -3,7 +3,7 @@
 // SYST:REC, and the Electron main process copies the image onto the Recovery USB drive
 // (electron/firmware.cjs); the user installs it at the device. The pure parts are in src/firmware/image.ts.
 import type { FirmwareChannel as Channel } from '../firmware/channels';
-import { crc32, errCode, parseUplEnd, uploadLine, uploadPlan, uplError, UPL_CHUNK, updatePath, type Release } from '../firmware/image';
+import { crc32, errCode, parseUplEnd, runsImage, uploadLine, uploadPlan, uplError, UPL_CHUNK, updatePath, type Release } from '../firmware/image';
 import { matches, sleep, type Run } from '../link';
 import { get, link, stopLoop } from './core';
 import { connect, enterRecovery, resumeLoop } from './index';
@@ -123,7 +123,7 @@ export async function reconnectAndCheck(version: string): Promise<{ fw: string; 
     await connect();
   }
   const fw = get().idn?.fw ?? '';
-  return { fw, ok: get().link === 'connected' && fw === version };
+  return { fw, ok: get().link === 'connected' && runsImage(fw, version) };
 }
 
 async function until(cond: () => boolean | Promise<boolean>, ms: number) {

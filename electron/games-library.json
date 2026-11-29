@@ -1,0 +1,32 @@
+{
+  "namePattern": "^(?![. ])(?!.*\\.\\.)[^\"*/:<>?\\\\|\\u0000-\\u001f\\u007f]+(?<![. ])$",
+  "nameMax": 255,
+  "romMax": 33554432,
+  "coreMax": 16777216,
+  "cores": [
+    { "id": "a2600", "systems": "Atari 2600", "exts": [".a26", ".a2600"] },
+    { "id": "a7800", "systems": "Atari 7800", "exts": [".a78", ".a7800"] },
+    { "id": "cpc", "systems": "Amstrad CPC6128", "exts": [".dsk"] },
+    { "id": "fceumm", "systems": "NES (FCEUmm)", "exts": [".nes"] },
+    { "id": "gb", "systems": "Game Boy and Game Boy Color (GnuBoy)", "exts": [".gb", ".gbc"] },
+    { "id": "gw", "systems": "Game & Watch LCD", "exts": [".gw"] },
+    { "id": "md", "systems": "Mega Drive and Genesis", "exts": [".md", ".gen"] },
+    { "id": "msx", "systems": "MSX, MSX2 and MSX2+", "exts": [".msx", ".mx2", ".mxp", ".dsk"] },
+    { "id": "nes", "systems": "NES (Nofrendo)", "exts": [".nes"] },
+    { "id": "pce", "systems": "PC Engine and TurboGrafx-16", "exts": [".pce"] },
+    { "id": "sms", "systems": "Master System, Game Gear, SG-1000 and ColecoVision", "exts": [".sms", ".gg", ".sg", ".col"] },
+    { "id": "tama", "systems": "Tamagotchi P1", "exts": [".tama"] },
+    { "id": "tgbdual", "systems": "Game Boy and Game Boy Color (TGB Dual)", "exts": [".gb", ".gbc"] },
+    { "id": "videopac", "systems": "Videopac and Odyssey²", "exts": [".o2", ".videopac"] },
+    { "id": "wsv", "systems": "Watara Supervision", "exts": [".wsv", ".sv"] }
+  ],
+  "bios": [
+    { "system": "Amstrad CPC6128", "core": "cpc", "files": [{ "name": "cpc6128-os.rom", "size": 16384 }, { "name": "cpc6128-basic.rom", "size": 16384 }, { "name": "amsdos.rom", "size": 16384 }] },
+    { "system": "ColecoVision", "core": "sms", "note": "only for .col games", "files": [{ "name": "colecovision.rom", "size": 8192 }] },
+    { "system": "MSX", "core": "msx", "files": [{ "name": "msx.rom", "size": 32768 }] },
+    { "system": "MSX2", "core": "msx", "note": "msx-disk.rom for disks", "files": [{ "name": "msx2.rom", "size": 32768 }, { "name": "msx2-ext.rom", "size": 16384 }, { "name": "msx-disk.rom", "size": 16384 }] },
+    { "system": "MSX2+", "core": "msx", "files": [{ "name": "msx2plus.rom", "size": 32768 }, { "name": "msx2plus-ext.rom", "size": 16384 }] },
+    { "system": "Videopac and Odyssey²", "core": "videopac", "files": [{ "name": "odyssey2.rom", "size": 1024 }, { "name": "odyssey2-vdc.bin", "size": 512 }] },
+    { "system": "Philips Videopac+", "core": "videopac", "note": "a G7400 BIOS as odyssey2.rom", "files": [{ "name": "odyssey2.rom", "size": 1024 }, { "name": "odyssey2-vdc.bin", "size": 512 }, { "name": "videopac-vpp.bin", "size": 2560 }] }
+  ]
+}

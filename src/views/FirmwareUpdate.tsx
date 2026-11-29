@@ -62,11 +62,16 @@ function useSource(channel: Channel) {
     let stale = false;
     pick.current++;
     setReleases(null);
-    take('', null, '');
+    // An image handed over (the Retro-Go build from the Games dialog) wins over the channel's default,
+    // once: a later channel switch picks a release as usual.
+    const preset = useDev.getState().fwPreset;
+    if (preset) useDev.getState().set({ fwPreset: null });
+    take('', preset ? { ...preset, image: parseImage(preset.bytes) } : null, '');
     bridge()!.releases(channel).then((r) => {
       if (stale) return;
       setReleases(channelReleases(channel, r));
       const d = defaultFor(channel, r);
+      if (preset) return;
       if (d) void choose(d); else if (channel === 'lz') setLoading('No LZ build is published yet.');
     }, (e) => { if (!stale) setLoading(`Release list failed: ${errText(e)}`); });
     return () => { stale = true; };

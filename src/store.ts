@@ -33,6 +33,10 @@ export const NO_TRIG: Trig = { key: '', start: null, stop: null, repeat: false }
 
 // Mirrors the device. io.ts writes device state here and turns user edits of the
 // `dmm` / `scope` / `gen` settings into SCPI (diff-based, see io.ts sync()).
+// A downloaded image handed to the firmware dialog (the Retro-Go build, views/Games.tsx). The dialog
+// still runs every check (assess) on it; `sha` is the published SHA-256 and the one of the bytes.
+export type FwPreset = { name: string; bytes: Uint8Array; sha: { want: string | null; got: string }; error?: string; origin: string };
+
 export type State = {
   link: LinkState;
   error: string | null;
@@ -48,6 +52,8 @@ export type State = {
   consoleLog: string[];
   shot: boolean;
   fwUpdate: boolean; // the firmware update dialog (views/FirmwareUpdate.tsx)
+  games: boolean; // the Retro-Go library dialog (views/Games.tsx), open in every shell like fwUpdate
+  fwPreset: FwPreset | null; // an image the firmware dialog opens with instead of the latest release
   stats: string;
   theme: Theme; // set through theme.ts, which also applies and saves it
   // View-only flags: kept out of the dmm/scope slices so toggling them sends no SCPI.
@@ -126,6 +132,8 @@ export const useDev = create<State>((set) => ({
   consoleLog: [],
   shot: false,
   fwUpdate: false,
+  games: false,
+  fwPreset: null,
   update: false,
   offline: false,
   stats: '',

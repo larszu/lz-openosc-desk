@@ -1,7 +1,7 @@
 import { clsx } from 'clsx';
 import {
   Activity, AudioWaveform, Binary, Bot, Camera, ChartSpline, Check, Cpu, Download, Gauge, Info, Loader2, Lock, LockOpen, LogOut,
-  FolderOpen, Gamepad2, MoreVertical, Palette, RefreshCw, RotateCcw, ShieldAlert, SquareTerminal, TriangleAlert, Usb, X,
+  FolderOpen, Gamepad2, Joystick, MoreVertical, Palette, RefreshCw, RotateCcw, ShieldAlert, SquareTerminal, TriangleAlert, Usb, X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
@@ -24,6 +24,7 @@ import { AgentBadge, AgentPanel } from './views/AgentPanel';
 import { useAgent } from './mcp/state';
 import './mcp/bridge';
 import { FirmwareUpdate } from './views/FirmwareUpdate';
+import { Games } from './views/Games';
 
 const TABS: { id: Mode; label: string; icon: React.ReactNode }[] = [
   { id: 'dmm', label: 'Multimeter', icon: <Gauge size={15} /> },
@@ -38,12 +39,13 @@ export function App() {
   const link = useDev((s) => s.link);
   const offline = useDev((s) => s.offline);
   const fwUpdate = useDev((s) => s.fwUpdate);
+  const games = useDev((s) => s.games);
 
   const tabs = offlineTabs(link, offline);
   // The firmware dialog sits at the same place in every shell: a device that leaves for Recovery
   // switches to the connect screen, and the dialog keeps its state across that.
   const shell = tabs === 'protocol' ? <OfflineShell /> : !tabs.length ? <ConnectScreen /> : <Live />;
-  return <>{shell}<FwDialog /><ErrorToast /><UpdateToast />{fwUpdate && <FirmwareUpdate />}</>;
+  return <>{shell}<FwDialog /><ErrorToast /><UpdateToast />{fwUpdate && <FirmwareUpdate />}{games && <Games />}</>;
 }
 
 function Live() {
@@ -144,6 +146,7 @@ function Header() {
               {agentAvailable && <MenuItem icon={<Bot size={14} />} label="Agent access (MCP)" onClick={item(() => useAgent.setState((s) => ({ open: !s.open })))} />}
               <MenuItem icon={<Cpu size={14} />} label="Update firmware…" onClick={item(() => set({ fwUpdate: true }))} />
               <MenuItem icon={<RotateCcw size={14} />} label="Reboot to Recovery (files)" onClick={item(() => void io.rebootToRecovery())} />
+              <MenuItem icon={<Joystick size={14} />} label="Games (Retro-Go)…" onClick={item(() => set({ games: true }))} />
               <MenuItem icon={<LogOut size={14} />} label="Disconnect" danger onClick={item(() => void io.disconnect())} />
             </div>
           )}
@@ -287,6 +290,7 @@ function OfflineShell() {
           <Btn tone="accent" onClick={() => void connect()} disabled={link === 'connecting' || !('serial' in navigator)}>
             {link === 'connecting' ? <><Loader2 size={13} className="animate-spin" /> Connecting…</> : <><Usb size={13} /> Connect device</>}
           </Btn>
+          <Btn onClick={() => useDev.getState().set({ games: true })} title="Retro-Go library on the Recovery drive"><Joystick size={13} /> Games</Btn>
           <ThemePicker />
         </div>
       </header>
@@ -330,6 +334,9 @@ function ConnectScreen() {
           {/* Needs no Web Serial: protocol decoding runs on pasted hex and saved captures. */}
           <Btn className="mt-2 w-full py-2 text-sm" onClick={() => useDev.getState().set({ offline: true })} disabled={link === 'connecting'} title="Protocol panel, saved captures and examples, without a device">
             <FolderOpen size={15} /> Work offline
+          </Btn>
+          <Btn className="mt-2 w-full py-2 text-sm" onClick={() => useDev.getState().set({ games: true })} title="Retro-Go library on the Recovery drive, no connection needed">
+            <Joystick size={15} /> Games (Retro-Go library)
           </Btn>
         </div>
       </div>
