@@ -2,6 +2,7 @@
 // Run: `npm run check`. Covers reply framing, the late-reply resync, tx atomicity, and a poll
 // loop surviving a timeout (each of these broke or was missing before 0.5.0).
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { Link, sleep } from '../src/link.ts';
 import { ctl, link, remote, runLoop, stopLoop } from '../src/io/core.ts';
 import { answerFw, connect, disconnect, setMode } from '../src/io/index.ts'; // also: the store → SCPI subscription (drag coalescing)
@@ -10,6 +11,7 @@ import { REC_MAX } from '../src/recording.ts';
 import { emptyStats } from '../src/dsp.ts';
 import { scopeData, scopeLoop, scopeRun } from '../src/io/scope.ts';
 import { bodeStop, bodeSweep } from '../src/io/bode.ts';
+import { decodeData, decodeLoop } from '../src/io/decode.ts';
 import { NO_TRIG, useDev } from '../src/store.ts';
 
 const enc = new TextEncoder();
@@ -1114,6 +1116,36 @@ async function runBode(setup: (st: ReturnType<typeof fakeBode>['st']) => void, s
   assert.equal(useDev.getState().link, 'connected');
   await disconnect();
   checks += 2;
+}
+
+// --- decoder loop: NAN while there is no result (then *CLS), the CSV fetched once per result and again
+// only for a new one (here: the same record re-decoded, revision 2) ---------------------------------
+{
+  const csv = enc.encode(readFileSync(new URL('../test/fixtures/DEC00001-dmx512.csv', import.meta.url), 'utf8'));
+  const head = enc.encode(`#${String(csv.length).length}${csv.length}`);
+  const block = new Uint8Array([...head, ...csv, 0x0a]);
+  let polls = 0, revision = 1;
+  const res = () => (polls < 2 ? 'NAN' : polls < 3 ? `decoding,DMX512,0,0,0,0,0,0,32768,2,13474,0,1072,0x834A0BE5,0x7AF1BF07,100000000,31,${revision}`
+    : `done,DMX512,3,0,0,0,0,32768,32768,2,13474,1146334648,1072,0x834A0BE5,0x7AF1BF07,100000000,31,${revision}`);
+  const dev = fakePort((c) => {
+    if (c === 'DEC:STAT?') { polls++; return '1'; }
+    return c === 'DEC:PROT?' ? 'DMX512' : c === 'DEC:RES?' ? res() : c === 'DEC:DATA?' ? block : null;
+  });
+  await link.open(dev.port);
+  runLoop('decode', decodeLoop);
+  await until(() => decodeData.csv !== null, 'the CSV arrives once the result is done', 6000);
+  assert.deepEqual([decodeData.protocol, decodeData.result?.status, decodeData.csv?.events.length, decodeData.raw.length], ['DMX512', 'done', 3, csv.length], 'decoder state and raw CSV');
+  assert.equal(useDev.getState().decodeRev, decodeData.version, 'the store follows decodeData');
+  await sleep(1500);
+  const fetches = () => dev.written.filter((c) => c === 'DEC:DATA?').length;
+  assert.equal(fetches(), 1, 'one DEC:DATA? for one result');
+  revision = 2;
+  await until(() => fetches() === 2, 'a re-decode is fetched again', 3000);
+  await stopLoop();
+  await link.close();
+  const first = dev.written.indexOf('DEC:RES?');
+  assert.equal(dev.written[first + 1], '*CLS', 'DEC:RES? is followed by *CLS (NAN queues -230)');
+  checks += 4;
 }
 
 console.log(`check-link: ${checks} checks passed`);

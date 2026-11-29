@@ -2,15 +2,16 @@
 // real ZT703S. Pickers use these lists
 // because the firmware rejects off-step V/div (-222) — never offer free entry for them.
 
-export type Mode = 'dmm' | 'scope' | 'gen' | 'bode';
+export type Mode = 'dmm' | 'scope' | 'gen' | 'bode' | 'decode';
 export type Profile = 'DS1052' | 'XDM1041';
 
-// Generator keeps whatever profile is active (no re-enumeration); Bode needs scope capture.
+// Generator keeps whatever profile is active (no re-enumeration); Bode and the decoder need scope capture.
 export const PROFILE_OF: Record<Mode, Profile | null> = {
   dmm: 'XDM1041',
   scope: 'DS1052',
   gen: null,
   bode: 'DS1052',
+  decode: 'DS1052',
 };
 
 export const SWITCH_MS = 760; // measured scope⇄DMM SYST:MODE → *IDN? answered
