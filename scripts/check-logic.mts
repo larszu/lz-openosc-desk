@@ -4348,13 +4348,17 @@ for (const [type, volts, junction, what] of [
   const pasted = parseHex(`${hexOf(zoom.map((x) => x ^ 0xFF))} | ${hexOf(rec.map((x) => x ^ 0xFF))}`);
   assert.ok('bytes' in pasted);
   assert.deepEqual(interpret('lanc', pasted.bytes).map((p) => [p.name, p.check]), [['Zoom tele, speed 4', 'none'], ['Start/stop (REC toggle)', 'none']], 'lanc: pasted hex names commands, untimed');
+  // Pasted without the |: no timing, so no missing gap either; cut into frames of 8, unchecked.
+  const run = parseHex(hexOf([...zoom, ...rec].map((x) => x ^ 0xFF)));
+  assert.ok('bytes' in run);
+  assert.deepEqual(interpret('lanc', run.bytes).map((p) => [p.name, p.check, p.err]), [['Zoom tele, speed 4', 'none', undefined], ['Start/stop (REC toggle)', 'none', undefined]], 'lanc: pasted frames without | are not "no sync gap"');
   // One frame only: no period, and the note says why.
   const one = lancState(parseLanc(wire([zoom])))[0];
   assert.deepEqual([one.period, one.fieldHz, one.note, lancRows(one).find((r) => r.field === 'Frame period')!.value], [null, null, LANC_SHORT_NOTE, LANC_SHORT_NOTE], 'lanc state: a record shorter than a field');
   assert.equal(LANC_SHORT_NOTE, 'LANC needs a record of at least 20 ms (one field) to see the frame sync', 'lanc: short-record note text');
   // 60 Hz: 16.7 ms period.
   assert.deepEqual([lancState(parseLanc(wire(frames, 1 / 60)))[0].standard], ['60 Hz (NTSC/525)'], 'lanc state: 60 Hz field rate');
-  checks += 7;
+  checks += 8;
 
   // Command and status tables.
   assert.deepEqual([lancCommand(0x28, 0x1E), lancCommand(0x28, 0x10), lancCommand(0x28, 0x39), lancCommand(0x28, 0x34), lancCommand(0x1E, 0x09), lancCommand(0x18, 0x30), lancCommand(0x28, 0x47), lancCommand(0x38, 0x10), lancCommand(0x18, 0x01)],

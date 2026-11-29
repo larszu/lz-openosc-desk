@@ -240,17 +240,20 @@ function draftOf(v: number[], raw: number[], from: number, check: Pick<Draft, 'c
 
 // One sync-to-sync burst as frames. 8 bytes: a frame. Fewer: a frame cut by the record's start or
 // end (first or last burst of the line), else one that lost bytes. More: the sync gap between two
-// frames is missing; it is cut into frames of 8 and every one is bad.
+// frames is missing; it is cut into frames of 8 and every one is bad. Untimed bytes (pasted hex
+// without a | between frames) have no gap to miss: they are cut into frames of 8 unchecked, and only
+// a short remainder is bad.
 function draftsOf(tel: SerialByte[], edge: boolean): Draft[] {
   const raw = tel.map((b) => b.value), v = raw.map((x) => x ^ INVERT), n = v.length;
   if (n === FRAME_BYTES) return [draftOf(v, raw, 0, timingCheck(tel))];
-  if (n < FRAME_BYTES) {
-    return [draftOf(v, raw, 0, { check: 'bad', err: edge ? 'incomplete frame (record cut)' : `incomplete frame: ${n} of 8 bytes` })];
-  }
+  const short = (len: number) => ({ check: 'bad' as const, err: edge ? 'incomplete frame (record cut)' : `incomplete frame: ${len} of 8 bytes` });
+  if (n < FRAME_BYTES) return [draftOf(v, raw, 0, short(n))];
+  const untimed = tel.every((b) => b.t === tel[0].t);
   const err = `no sync gap: ${n} bytes in one burst, a LANC frame is 8`;
   return Array.from({ length: Math.ceil(n / FRAME_BYTES) }, (_, k) => {
     const from = k * FRAME_BYTES, to = Math.min(n, from + FRAME_BYTES);
-    return draftOf(v.slice(from, to), raw.slice(from, to), from, { check: 'bad', err });
+    const check = !untimed ? { check: 'bad' as const, err } : to - from === FRAME_BYTES ? { check: 'none' as const } : short(to - from);
+    return draftOf(v.slice(from, to), raw.slice(from, to), from, check);
   });
 }
 
