@@ -3,7 +3,9 @@
 // while its drive is mounted. The pure rules are in src/games/library.ts.
 import type { Asset } from '../firmware/image';
 import { sha256Hex } from '../firmware/image';
-import { expectedCoreSha, parseShaSums, type Entry } from '../games/library';
+import type { Model } from '../device';
+import { expectedCoreSha, parseShaSums, retroGoImageName, type Entry } from '../games/library';
+import type { FwPreset } from '../store';
 
 export type GamesRelease = { tag: string; name: string; published_at: string; html_url: string; assets: Asset[] };
 export type DriveEntry = Entry & { dir: boolean };
@@ -50,4 +52,14 @@ export async function installCore(rel: GamesRelease, id: string) {
   const bytes = new Uint8Array(await gamesBridge()!.download(asset.name));
   if ((await sha256Hex(bytes)) !== want.sha) throw new Error(`SHA-256 of ${asset.name} does not match the release`);
   return gamesBridge()!.installCore(asset.name, bytes);
+}
+
+// The combined image for `model`, checked against SHA256SUMS and GitHub's digest like a core. A mismatch
+// is not thrown but handed on: the firmware dialog shows it as a blocker next to the image's own checks.
+export async function downloadImage(rel: GamesRelease, model: Model): Promise<FwPreset> {
+  const name = retroGoImageName(model), asset = rel.assets.find((a) => a.name === name);
+  if (!asset) throw new Error(`${rel.tag} has no ${name}`);
+  const want = expectedCoreSha(await shaSums(rel), asset);
+  const bytes = new Uint8Array(await gamesBridge()!.download(name));
+  return { name, bytes, sha: { want: 'sha' in want ? want.sha : null, got: await sha256Hex(bytes) }, error: 'error' in want ? want.error : undefined, origin: rel.name };
 }

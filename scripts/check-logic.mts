@@ -46,12 +46,12 @@ import { viscaTiming, viscaTimingBad, viscaTimingLine } from '../src/protocol/vi
 import { harmonics, minPeriods } from '../src/analysis/harmonics.ts';
 import { decodeLtc } from '../src/analysis/ltc.ts';
 import { ripple } from '../src/analysis/ripple.ts';
-import { assess, BOARD_IDS, crc32, defaultRelease, deviceName, errCode, expectedSha, parseImage, parseShaBlock, parseUplEnd, pickAsset, sha256Hex, updatePath, uploadLine, uploadPlan, uplError, type Release } from '../src/firmware/image.ts';
+import { assess, BOARD_IDS, crc32, defaultRelease, deviceName, errCode, expectedSha, parseImage, parseShaBlock, parseUplEnd, pickAsset, runsImage, sha256Hex, updatePath, uploadLine, uploadPlan, uplError, type Release } from '../src/firmware/image.ts';
 import { CHANNEL_KEY, CHANNELS, channelReleases, defaultFor, installedBuild, installRecord, loadChannel, loadInstall, parseLzTag, recoveryAsset, saveChannel, saveInstall } from '../src/firmware/channels.ts';
 import { REPOS, repoOf } from '../electron/firmware-repos.cjs';
 import { catQuery, dataQuery, delCmd, fileKind, fmtBytes, nextStart, parseCatalog, parseDeviceScopeCsv, parseSessionCsv, skippedName, type Catalog } from '../src/files.ts';
 import { tcCelsius, tcEmf } from '../src/thermocouple.ts';
-import { BIOS, biosCheck, CORE_MAX, CORES, coresFor, destPath, expectedCoreSha, libraryStatus, parseShaSums, romProblems, ROM_MAX, safeGameName } from '../src/games/library.ts';
+import { BIOS, biosCheck, CORE_MAX, CORES, coresFor, destPath, expectedCoreSha, libraryStatus, parseShaSums, retroGoImageName, romFiles, romProblems, ROM_MAX, safeGameName } from '../src/games/library.ts';
 
 let checks = 0;
 const near = (got: number, want: number, tol: number, what: string) => {
@@ -3369,7 +3369,10 @@ for (const [type, volts, junction, what] of [
     assert.ok(!safeGameName(bad), `safeGameName refuses ${JSON.stringify(bad.slice(0, 20))}`);
   }
   assert.ok(safeGameName('x'.repeat(251) + '.nes'), 'safeGameName: 255 characters (FAT long name)');
-  checks += 14;
+  for (const bad of [' x.nes', 'a*b.nes', 'a?b.nes', 'a|b.nes', 'a<b>.nes', 'a\u0001b.nes']) assert.ok(!safeGameName(bad), `safeGameName refuses ${JSON.stringify(bad)}`);
+  // FatFs keeps UTF-8 long names: No-Intro and Unicode names go as they are.
+  for (const ok of ['Pokémon - Red Version (USA, Europe).gb', 'Sonic #1 ~ Rev 1 (Japan) {x} $=@;.md', 'Super Mario Bros. 3 (USA).nes']) assert.ok(safeGameName(ok), `safeGameName takes ${ok}`);
+  checks += 23;
 
   assert.deepEqual(romProblems('Zelda.gb', 32768), [], 'romProblems: fine');
   assert.equal(romProblems('Zelda.txt', 1).length, 1, 'romProblems: no core');
@@ -3438,6 +3441,22 @@ for (const [type, volts, junction, what] of [
   assert.equal(st.bios.find((b) => b.set.system === 'MSX2')!.files[0].state, 'wrong size', 'libraryStatus: wrong size');
   assert.ok(!st.missingBios.some((m) => m.includes('cpc6128')), 'libraryStatus: no CPC core, no CPC BIOS');
   checks += 9;
+
+  // A real drive listing also holds folders and dot files (.DS_Store, .Trashes): Retro-Go lists neither.
+  const real = [{ name: 'Zelda.gbc', size: 1 << 20, dir: false }, { name: 'old', size: 0, dir: true }, { name: '.DS_Store', size: 6148, dir: false }, { name: 'sub.gb', size: 0, dir: true }];
+  assert.deepEqual(romFiles(real).map((e) => e.name), ['Zelda.gbc'], 'romFiles: plain files without a leading dot');
+  const st2 = libraryStatus({ cores: [{ name: 'gb.rgc', size: 39792 }], roms: real, bios: [] });
+  assert.deepEqual([st2.orphanRoms, st2.systems.find((s) => s.core.id === 'gb')!.roms], [[], 1], 'libraryStatus: folders and dot files are neither ROMs nor orphans');
+  assert.ok(!libraryStatus({ cores: [{ name: 'gb.rgc', size: 0, dir: true }], roms: [], bios: [] }).systems.find((s) => s.core.id === 'gb')!.installed, 'libraryStatus: a folder named gb.rgc is no core');
+  assert.equal(retroGoImageName('ZT703S'), 'openosc-retro-go-zt703s.osc', 'retroGoImageName: ZT703S asset');
+  assert.equal(retroGoImageName('ZT706S'), 'openosc-retro-go-zt706s.osc', 'retroGoImageName: ZT706S asset');
+  // The Retro-Go package header carries '0.21.19+RG0.3.0'; *IDN? of the running build says 0.21.19.
+  assert.ok(runsImage('0.21.19', '0.21.19+RG0.3.0'), 'runsImage: build metadata of the package');
+  assert.ok(runsImage('0.22.5', '0.22.5'), 'runsImage: same version');
+  assert.ok(!runsImage('0.22.5', '0.21.19+RG0.3.0'), 'runsImage: still the old firmware');
+  assert.ok(!runsImage('', '0.21.19+RG0.3.0'), 'runsImage: no answer');
+  assert.ok(!runsImage('0.21.1', '0.21.19'), 'runsImage: no prefix match');
+  checks += 10;
 }
 
 console.log(`check-logic: ${checks} checks passed`);

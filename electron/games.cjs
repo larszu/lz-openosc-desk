@@ -15,6 +15,7 @@ const REPO = 'bve/OpenOSC-RetroGo';
 const LATEST = `https://api.github.com/repos/${REPO}/releases/latest`;
 const MAX_JSON = 4 << 20;
 const MAX_SUMS = 64 << 10;
+const MAX_IMAGE = 4 << 20; // as electron/firmware.cjs: an .osc is ~1.5 MB
 const MAX_BACKUP_FILE = 64 << 20; // a save state is a few hundred KB; anything far larger is not one
 const NAME = new RegExp(LIB.namePattern);
 const ROM_EXTS = new Set(LIB.cores.flatMap((c) => c.exts));
@@ -39,13 +40,15 @@ async function release() {
 
 const assetNamed = (name) => latest?.assets.find((a) => a.name === name) ?? null;
 
-// A core (.rgc) or SHA256SUMS; the cap is the size the release lists, never above the hard ceiling.
+// A core (.rgc), SHA256SUMS or the combined firmware image (the renderer checks it and hands it to the
+// firmware dialog); the cap is the size the release lists, never above the hard ceiling of its kind.
 async function download(name) {
   if (!latest) await release();
   const a = assetNamed(String(name));
   const core = /^[a-z0-9]+\.rgc$/.test(a?.name ?? '') && CORE_IDS.has(a.name.slice(0, -4));
-  if (!a || !(core || a.name === 'SHA256SUMS')) throw new Error(`${name} is not a core of ${latest.tag}`);
-  const cap = core ? LIB.coreMax : MAX_SUMS;
+  const image = /^openosc-retro-go-zt70[36]s\.osc$/.test(a?.name ?? '');
+  if (!a || !(core || image || a.name === 'SHA256SUMS')) throw new Error(`${name} is not a core or image of ${latest.tag}`);
+  const cap = core ? LIB.coreMax : image ? MAX_IMAGE : MAX_SUMS;
   if (a.size > cap) throw new Error(`${a.name} is larger than ${cap} bytes`);
   const bytes = await get(a.browser_download_url, a.size, 'application/octet-stream');
   if (bytes.length !== a.size) throw new Error(`${a.name}: got ${bytes.length} bytes, the release lists ${a.size}`);

@@ -6,8 +6,8 @@ import { clsx } from 'clsx';
 import { Archive, ArchiveRestore, CircleCheck, Cpu, Download, ExternalLink, FilePlus, HardDrive, Joystick, Loader2, RotateCcw, ShieldAlert, TriangleAlert, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import * as io from '../io';
-import { gamesBridge, installCore, type Drive, type GamesRelease } from '../io/games';
-import { BIOS, biosCheck, libraryStatus, romProblems, type LibraryStatus } from '../games/library';
+import { downloadImage, gamesBridge, installCore, type Drive, type GamesRelease } from '../io/games';
+import { BIOS, biosCheck, libraryStatus, retroGoImageName, romFiles, romProblems, type LibraryStatus } from '../games/library';
 import { useDev } from '../store';
 import { Btn } from '../ui';
 
@@ -57,7 +57,7 @@ function Library() {
   return (
     <>
       <DriveCard drive={drive} />
-      <FirmwareSteps rel={typeof rel === 'object' ? rel : null} />
+      <FirmwareSteps rel={typeof rel === 'object' ? rel : null} busy={busy} act={act} />
       {typeof rel === 'string' && <p className="text-xs text-danger">{rel}</p>}
       {drive && status && (
         <>
@@ -93,16 +93,24 @@ function DriveCard({ drive }: { drive: Drive | null | undefined }) {
   );
 }
 
-function FirmwareSteps({ rel }: { rel: GamesRelease | null }) {
-  const model = useDev((s) => s.model).toLowerCase();
+// The image is downloaded and checksummed here, then handed to the firmware dialog, which runs its
+// own checks (board, header, SHA-256) and the install. A local file takes the dialog's Open local .OSC.
+function FirmwareSteps({ rel, busy, act }: { rel: GamesRelease | null; busy: boolean; act: Act }) {
+  const model = useDev((s) => s.model);
+  const name = retroGoImageName(model);
   const openUpdate = () => useDev.getState().set({ games: false, fwUpdate: true });
+  const download = () => void act(`Downloading and checking ${name}…`, async () => {
+    const fwPreset = await downloadImage(rel!, model);
+    useDev.getState().set({ games: false, fwUpdate: true, fwPreset });
+    return null;
+  });
   return (
     <Card title="Install the Retro-Go firmware" icon={<Cpu size={14} />}>
-      <ol className="list-decimal space-y-0.5 pl-5">
-        <li>Download <span className="font-mono">openosc-retro-go-{model}.osc</span> from the <a href={rel?.html_url ?? RELEASES_PAGE} target="_blank" rel="noreferrer" className="text-accent hover:underline">release page{rel ? ` (${rel.tag})` : ''}</a>.</li>
-        <li>Open <b>Update firmware</b> and choose <b>Open local .OSC</b> with that file.</li>
-      </ol>
-      <Btn onClick={openUpdate}><Cpu size={13} /> Update firmware…</Btn>
+      <p>The firmware update dialog installs <span className="font-mono">{name}</span>: downloaded from the <a href={rel?.html_url ?? RELEASES_PAGE} target="_blank" rel="noreferrer" className="text-accent hover:underline">release{rel ? ` ${rel.tag}` : ''}</a> and checked against its SHA256SUMS, or a local copy through <b>Open local .OSC</b>.</p>
+      <div className="flex flex-wrap gap-2">
+        <Btn onClick={download} disabled={busy || !rel}><Download size={13} /> Download and install…</Btn>
+        <Btn onClick={openUpdate} disabled={busy}><Cpu size={13} /> Update firmware…</Btn>
+      </div>
     </Card>
   );
 }
@@ -137,7 +145,7 @@ function UserFiles({ drive, status, busy, act }: { drive: Drive; status: Library
     if (refused) throw new Error(`${r.copied.length} copied, refused: ${refused}`);
     return `${r.copied.length} file${r.copied.length > 1 ? 's' : ''} copied and verified`;
   });
-  const romIssues = drive.listing.roms.filter((r) => !r.dir).flatMap((r) => romProblems(r.name, r.size).map((p) => `${r.name}: ${p}`));
+  const romIssues = romFiles(drive.listing.roms).flatMap((r) => romProblems(r.name, r.size).map((p) => `${r.name}: ${p}`));
   const biosIssues = drive.listing.bios.filter((b) => !b.dir).flatMap((b) => { const c = biosCheck(b.name, b.size); return c.ok ? [] : [c.why]; });
   return (
     <Card title="Your ROM and BIOS files" icon={<FilePlus size={14} />}>
@@ -145,7 +153,7 @@ function UserFiles({ drive, status, busy, act }: { drive: Drive; status: Library
       <div className="flex flex-wrap gap-2">
         <Btn onClick={() => add('roms')} disabled={busy}><FilePlus size={13} /> Add ROM files…</Btn>
         <Btn onClick={() => add('bios')} disabled={busy}><FilePlus size={13} /> Add BIOS files…</Btn>
-        <span className="self-center text-muted">{drive.listing.roms.length} in roms, {drive.listing.bios.length} in bios</span>
+        <span className="self-center text-muted">{romFiles(drive.listing.roms).length} in roms, {drive.listing.bios.length} in bios</span>
       </div>
       <BiosTable status={status} />
       <Issues items={[...romIssues, ...biosIssues, ...status.orphanRoms.map((n) => `${n}: no installed core opens it`)]} />

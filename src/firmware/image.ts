@@ -175,6 +175,10 @@ export function assess(a: Assess): { blockers: string[]; warnings: string[] } {
   return { blockers, warnings };
 }
 
+// Whether the device runs the image: *IDN? reports the application's own version, while a package
+// may add SemVer build metadata to its header (the Retro-Go build: '0.21.19+RG0.3.0' runs as 0.21.19).
+export const runsImage = (fw: string, imageVersion: string) => !!fw && (fw === imageVersion || fw === imageVersion.replace(/\+.*$/, ''));
+
 export async function sha256Hex(bytes: Uint8Array): Promise<string> {
   const d = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>));
   return Array.from(d, (b) => b.toString(16).padStart(2, '0')).join('');

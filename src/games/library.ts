@@ -3,12 +3,13 @@
 // The tables live in electron/games-library.json so that main (electron/games.cjs) checks every file it
 // copies against the same rules the view shows. Source: bve/OpenOSC-RetroGo README, retrogo-v0.3.0.
 import LIB from '../../electron/games-library.json' with { type: 'json' };
+import type { Model } from '../device';
 import type { Asset } from '../firmware/image';
 
 export type Core = { id: string; systems: string; exts: string[] };
 export type BiosFile = { name: string; size: number };
 export type BiosSet = { system: string; core: string; note?: string; files: BiosFile[] };
-export type Entry = { name: string; size: number };
+export type Entry = { name: string; size: number; dir?: boolean };
 
 export const CORES: readonly Core[] = LIB.cores;
 export const BIOS: readonly BiosSet[] = LIB.bios;
@@ -21,15 +22,16 @@ const ext = (name: string) => { const i = name.lastIndexOf('.'); return i < 0 ? 
 // The ids of the cores that open `fileName`, by its extension; two for .gb/.gbc, .nes and .dsk.
 export const coresFor = (fileName: string) => CORES.filter((c) => c.exts.includes(ext(fileName))).map((c) => c.id);
 
-// A plain file name for the FAT volume: no path separator, no '..', no leading dot (that also refuses
-// macOS AppleDouble '._' files, which Retro-Go would list as games), no trailing dot or space (Windows
-// drops them), within FAT's 255-character long name.
+// A plain file name for the FAT volume: none of the characters FAT forbids (path separators among
+// them), no '..', no leading dot (that also refuses macOS AppleDouble '._' files; Retro-Go skips dot
+// names) or space, no trailing dot or space (Windows drops them), within FAT's 255-character long name.
+// Other Unicode stays: the firmware's FatFs keeps UTF-8 long names (OpenOSC include/ffconf.h).
 export const safeGameName = (name: string) => name.length <= LIB.nameMax && NAME.test(name);
 
 // Why a ROM file cannot go into games/roms; empty when it can.
 export function romProblems(name: string, size: number): string[] {
   const out: string[] = [];
-  if (!safeGameName(name)) out.push('Unsafe file name (path, leading dot or unusual characters)');
+  if (!safeGameName(name)) out.push('Unsafe file name (path, leading dot or a character FAT forbids)');
   if (!coresFor(name).length) out.push(`No core reads ${ext(name) || 'files without an extension'}`);
   if (size <= 0) out.push('Empty file');
   else if (size > ROM_MAX) out.push(`Larger than ${ROM_MAX >> 20} MiB`);
@@ -46,6 +48,13 @@ export function biosCheck(name: string, size: number): { ok: true; systems: stri
   if (size !== want) return { ok: false, why: `${name} must be ${want} bytes, this one has ${size}` };
   return { ok: true, systems: BIOS.filter((s) => s.files.some((f) => f.name === name.toLowerCase())).map((s) => s.system) };
 }
+
+// The combined OpenOSC + Retro-Go image of the release for a model; it goes through the firmware dialog.
+export const retroGoImageName = (model: Model) => `openosc-retro-go-${model.toLowerCase()}.osc`;
+
+// What the library lists of games/roms: Retro-Go reads plain files only (no folders) and skips dot names
+// (src/main.cpp romEntry), so neither counts as a ROM nor as one no core opens.
+export const romFiles = (list: Entry[]) => list.filter((e) => !e.dir && !e.name.startsWith('.'));
 
 const WRITABLE: readonly string[] = ['cores', 'roms', 'bios'];
 
@@ -92,14 +101,14 @@ function biosStatus(set: BiosSet, bios: Map<string, Entry>, needed: boolean): Bi
 // What the drive's games folder can play: each core with its ROM count, and the BIOS each installed
 // core still lacks. A BIOS set counts only when its core is installed.
 export function libraryStatus(listing: Listing): LibraryStatus {
-  const cores = byName(listing.cores), bios = byName(listing.bios);
+  const cores = byName(listing.cores.filter((e) => !e.dir)), bios = byName(listing.bios.filter((e) => !e.dir)), roms = romFiles(listing.roms);
   const systems = CORES.map((core) => ({
     core, installed: cores.get(`${core.id}.rgc`) ?? null,
-    roms: listing.roms.filter((r) => coresFor(r.name).includes(core.id)).length,
+    roms: roms.filter((r) => coresFor(r.name).includes(core.id)).length,
   }));
   const have = new Set(systems.filter((s) => s.installed).map((s) => s.core.id));
   const sets = BIOS.map((s) => biosStatus(s, bios, have.has(s.core)));
   const missingBios = sets.filter((s) => s.needed).flatMap((s) => s.files.filter((f) => f.state !== 'ok').map((f) => `${f.name} (${s.set.system})`));
-  const orphanRoms = listing.roms.filter((r) => !coresFor(r.name).some((id) => have.has(id))).map((r) => r.name);
+  const orphanRoms = roms.filter((r) => !coresFor(r.name).some((id) => have.has(id))).map((r) => r.name);
   return { systems, bios: sets, missingBios, orphanRoms };
 }
