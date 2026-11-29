@@ -26,6 +26,7 @@ import { RdmTable } from './RdmTable';
 import { PelcoTable } from './PelcoTable';
 import { ViscaTable } from './ViscaTable';
 import { IdentifyBar } from './IdentifyBar';
+import { SonyDeckLine } from './SonyDeckLine';
 import { SonyTcLine } from './SonyTcLine';
 import { SonyLtcLine } from './SonyLtcLine';
 
@@ -129,6 +130,7 @@ export const ProtocolPanel = memo(function ProtocolPanel(live: { streams: Stream
 
         {!info && <ExploreSection bytes={bytes} baud={baud ?? pickBaud} />}
         {info && <PacketTable shown={shown} />}
+        {proto === 'sony9' && <SonyDeckLine packets={packets} pairs={timing?.pairs} />}
         <SonyTimingLine timing={timing} />
         <ReplyCheckLine check={replies} />
         <SonyTcLine track={tc} rate={tcRate} onRate={setTcRate} />

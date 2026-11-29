@@ -28,6 +28,7 @@ import { parsePelcoD } from '../src/protocol/pelcod.ts';
 import { parsePelcoP } from '../src/protocol/pelcop.ts';
 import { identifyProtocol } from '../src/protocol/identify.ts';
 import { parseSony9, sonyTimeOf } from '../src/protocol/sony9.ts';
+import { SONY9_DEVICES, sonyDeckOf, sonyDeviceName, unsupportedNotes } from '../src/protocol/sony9devices.ts';
 import { sonyTiming, timingLine } from '../src/protocol/sony9timing.ts';
 import { replyCheckLine, sonyReplyCheck } from '../src/protocol/sony9reply.ts';
 import { tcLine, timecodeTrack } from '../src/protocol/sony9tc.ts';
@@ -1126,6 +1127,46 @@ for (const [s, want, what] of [
   const badSense = [...sb('61 20 21 00', 'TX', 0, bt), ...sb(tg('71 20 01'), 'RX', 0.005, bt)];
   assert.equal(parseSony9(badSense)[1].detail, 'LOCAL · start assumed 0', 'sony status: a bad sense is not used');
   checks += 11;
+
+  // Device Type (#82): 12 11 DATA-1 DATA-2 named from the sourced table, the 525/625 variant in
+  // DATA-1's low nibble; an ID the table lacks stays hex; a reply short of two bytes says so.
+  p = one(parseSony9(sb(tg('12 11 20 25'))), 'sony device type');
+  assert.deepEqual([p.name, p.kind, p.check, p.detail], ['Device Type', 'reply', 'ok', 'Sony BVW-75, 525 (0x2025)'], 'sony 12 11 20 25 = BVW-75');
+  assert.equal(one(parseSony9(sb(tg('12 11 21 25'))), 'sony 625').detail, 'Sony BVW-75, 625 (0x2125)', 'sony device type: X = 1 is the 625 model');
+  assert.equal(one(parseSony9(sb(tg('12 11 AB CD'))), 'sony unknown').detail, 'unknown (0xABCD)', 'sony device type: unknown ID in hex');
+  p = one(parseSony9(sb(tg('11 11 20'))), 'sony short device type');
+  assert.equal(p.detail, 'Device Type reply too short (1 of 2 bytes)', 'sony device type: one data byte flagged');
+  assert.deepEqual([sonyDeviceName([0x20]).short, sonyDeviceName([0x20, 0x25]).short, sonyDeviceName([0xAB, 0xCD]).known], [true, false, false], 'sonyDeviceName flags');
+  // Paired with its request, the reply check marks the short reply's length once; the deck line still reads it.
+  const devAt = (hex: string, line: string, t: number) => sb(tg(hex), line, t, bt);
+  const shortPair = [...devAt('00 11', 'TX', 0), ...devAt('11 11 20', 'RX', 0.005)];
+  const shortT = sonyTiming(parseSony9(shortPair), shortPair);
+  const shortR = sonyReplyCheck(shortT);
+  assert.deepEqual([shortR.summary?.wrongLength, shortR.packets[1].check, sonyDeckOf(shortR.packets)?.short], [1, 'bad', true], 'sony device type: short reply is one wrong length, deck line says short');
+  // HyperDeck (PAL) NAKs Local Enable and leaves Local Disable unanswered: both are outside its
+  // documented command list and get the note; the NAK to Stop (a command it takes) does not.
+  const hd = [
+    ...devAt('00 11', 'TX', 0), ...devAt('12 11 F1 E0', 'RX', 0.005),
+    ...devAt('00 1D', 'TX', 0.02), ...devAt('11 12 01', 'RX', 0.025),
+    ...devAt('20 00', 'TX', 0.04), ...devAt('11 12 01', 'RX', 0.045),
+    ...devAt('00 0C', 'TX', 0.06), ...devAt('20 01', 'TX', 0.08),
+  ];
+  const hdT = sonyTiming(parseSony9(hd), hd);
+  const hdR = sonyReplyCheck(hdT);
+  const deck = sonyDeckOf(hdR.packets);
+  assert.equal(deck?.text, 'Blackmagic HyperDeck, PAL (0xF1E0)', 'sony deck: last Device Type reply');
+  assert.deepEqual(unsupportedNotes(deck?.entry, hdR.packets, hdT.pairs), [
+    'Local Enable: NAK x1 (not supported by Blackmagic HyperDeck, PAL per Blackmagic HyperDeck manual, Supported RS-422 Commands)',
+    'Local Disable: no reply x1 (not supported by Blackmagic HyperDeck, PAL per Blackmagic HyperDeck manual, Supported RS-422 Commands)',
+  ], 'sony deck: unsupported note for listed commands only');
+  assert.deepEqual(unsupportedNotes(sonyDeviceName([0x20, 0x25]).entry, hdR.packets, hdT.pairs), [], 'sony deck: no note for a deck without a documented list');
+  assert.equal(sonyDeckOf(parseSony9(sb('20 01 21'))), null, 'sony deck: none without a Device Type reply');
+  // Table integrity: one entry per ID, each with a source; a documented list has its source named.
+  const ids = SONY9_DEVICES.map((d) => d.id);
+  assert.equal(new Set(ids).size, ids.length, `sony devices: duplicate id ${ids.find((id, i) => ids.indexOf(id) !== i)?.toString(16)}`);
+  assert.ok(SONY9_DEVICES.every((d) => d.source.trim() && d.name.trim() && d.id >= 0 && d.id <= 0xFFFF), 'sony devices: every entry has a name, a 16-bit id and a source');
+  assert.ok(SONY9_DEVICES.every((d) => !d.unsupported?.length || d.unsupportedPer), 'sony devices: unsupported lists name their source');
+  checks += 14;
 
   // VISCA
   p = one(parseVisca(sb('81 01 04 00 02 FF')), 'visca power');

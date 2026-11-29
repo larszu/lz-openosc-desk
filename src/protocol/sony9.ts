@@ -4,6 +4,7 @@
 // bytes and a checksum: the low byte of the sum of all bytes before it.
 import type { SerialByte } from '../decode/bytes';
 import { byteTime, hexOf, hx, resync, sum8, telegrams, toPackets, whyBad, type Draft } from './frame';
+import { sonyDeviceName } from './sony9devices';
 import type { Packet, PacketKind } from './types';
 
 export const SONY9_LINE = { baud: 38400, frame: '8O1' } as const;
@@ -26,8 +27,11 @@ const NAMES = new Map<number, string>([
   [key(2, 0x11), 'Jog Fwd'], [key(2, 0x12), 'Var Fwd'], [key(2, 0x13), 'Shuttle Fwd'],
   [key(2, 0x21), 'Jog Rev'], [key(2, 0x22), 'Var Rev'], [key(2, 0x23), 'Shuttle Rev'],
   [key(2, 0x30), 'Preroll'], [key(2, 0x31), 'Cue Up With Data'],
-  [key(4, 0x04), 'Preset Timecode'],
-  [key(6, 0x0C), 'Current Time Sense'], [key(6, 0x20), 'Status Sense'],
+  // 20.6A FREEZE OFF, 20.6B FREEZE ON, 41.35 COLOR FRAME SELECT, 61.0A TC GEN DATA SENSE: named so
+  // the device table (sony9devices.ts) can say which decks NAK them (Sony 9-967-242-01, pp. 5-6).
+  [key(2, 0x6A), 'Freeze Off'], [key(2, 0x6B), 'Freeze On'],
+  [key(4, 0x04), 'Preset Timecode'], [key(4, 0x35), 'Color Frame Select'],
+  [key(6, 0x0A), 'TC Gen Sense'], [key(6, 0x0C), 'Current Time Sense'], [key(6, 0x20), 'Status Sense'],
   // 74 00 / 74 04 / 74 06 as in the Sony table (Timer-1, LTC, VITC). An earlier note had 74 06 as
   // Timer-1; the protocol document lists it as VITC Time Data.
   [key(7, 0x00), 'Timer-1 Data'], [key(7, 0x04), 'LTC Time Data'], [key(7, 0x06), 'VITC Time Data'],
@@ -141,7 +145,10 @@ function detailOf(group: number, cmd2: number, data: number[]): string {
     const start = data[0] >> 4, n = data[0] & 0x0F;
     return n ? `status bytes ${start}..${start + n - 1}` : `status from byte ${start}, none asked`;
   }
-  if (k === key(1, 0x11) && data.length >= 2) return `device ID 0x${hx(data[0])}${hx(data[1])}`;
+  // The deck's name from its ID. A reply short of the two ID bytes keeps check 'ok' here, like a
+  // Status Data count that differs from its sense: paired with its request, the reply check marks
+  // the wrong length; this detail says it either way.
+  if (k === key(1, 0x11)) return sonyDeviceName(data).text + (data.length < 2 ? ` (${data.length} of 2 bytes)` : '');
   return data.length ? `data ${hexOf(data)}` : '';
 }
 
