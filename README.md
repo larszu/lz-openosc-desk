@@ -31,6 +31,12 @@ install, no backend. Your data never leaves your machine.
   voltage below a value you set, once or every time it happens. No need to watch the meter.
 - Trend chart, histogram and statistics describe exactly the readings you logged; one click
   exports them as CSV.
+- **Battery capacity and drain tests**: a DC current log counts the charge in mAh / Ah, by the
+  same rule as the meter's own counter.
+- **Thermocouple types B, E, J, N, R, S and T**, besides the meter's own type K: the panel converts
+  the meter's millivolts (NIST ITS-90) with a cold-junction temperature you enter.
+- **Safety reminders**: a red warning above 60 V DC or 30 V AC, and a reminder to move the red lead
+  when you leave the current ranges.
 
 ### Oscilloscope
 

@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import type { DmmFunc, HoldMode, Mode, Model, Profile, Shape, TrigType, TrigWhen } from './device';
 import { emptyStats, type DmmStats, type FftSpan, type FftWindow } from './dsp';
+import type { TcType } from './thermocouple';
 
 // Colour themes; their colours are in index.css. The first is the default.
 export const THEMES = [
@@ -66,13 +67,18 @@ export type State = {
   dmm: { func: DmmFunc; auto: boolean; range: number; hold: boolean; holdMode: HoldMode; rel: boolean; cj: number | null };
   ranges: number[]; // SI maxima from SYST:DMM:RANG:LIST?
   fahrenheit: boolean; // SYST:DMM:TEMP:UNIT?
-  reading: { v: number | null; over: boolean; blank: boolean; sec: number | null; seq: number } | null;
+  // App-only: the thermocouple type the app converts DC mV as (null = none; type K is the meter's TEMP),
+  // and its cold junction in °C (never sent: the meter's CJUN is for its own type K).
+  tc: TcType | null;
+  tcCj: number;
+  // `func`/`tc`: what the meter measured it as (`RES?` field 0, the app type), which lags a click by the CONF.
+  reading: { v: number | null; over: boolean; blank: boolean; sec: number | null; seq: number; func?: DmmFunc; tc?: TcType | null } | null;
   decodeRev: number; // moves on every change of the decoder state (io/decode.ts `decodeData`, kept out of the store)
   recRev: number; // moves on every change of the recording (io/dmm.ts `dmmRec`, kept out of the store)
   dstats: DmmStats; // of every recorded reading; `n` is the recording's count
-  recorded: { func: DmmFunc; fahrenheit: boolean; rangeMax?: number } | null; // what the recording holds
+  recorded: { func: DmmFunc; fahrenheit: boolean; rangeMax?: number; tc?: TcType } | null; // what the recording holds (no `tc`: type K)
   // A recording found in storage at page load, not restored or discarded yet (io/saved.ts).
-  savedOffer: { func: DmmFunc; fahrenheit: boolean; valid: number; last: number; known: boolean } | null;
+  savedOffer: { func: DmmFunc; fahrenheit: boolean; tc?: TcType; valid: number; last: number; known: boolean } | null;
   saveState: { kind: 'idle' } | { kind: 'saved'; at: number } | { kind: 'off'; why: SaveOff };
   junctionNeeded: boolean; // CONF:TEMP was refused: Type K has no cold junction configured
 
@@ -137,6 +143,8 @@ export const useDev = create<State>((set) => ({
   dmm: { func: 'VDC', auto: true, range: 0, hold: false, holdMode: 'MAN', rel: false, cj: null },
   ranges: [],
   fahrenheit: false,
+  tc: null,
+  tcCj: 25,
   reading: null,
   recRev: 0,
   decodeRev: 0,

@@ -2,7 +2,7 @@
 // scope measurements and generator command order. Run: `npm run check`.
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
-import { bodeEta, bodePlan, bodeSlow, decidesHigh, dmmScale, fmtStable, fwAtLeast, fwHas, genMaxHz, interleaveBlockers, parseHz, parseSI, scaleFor, startsFreqEntry, VDIV_MV, type TrigType } from '../src/device.ts';
+import { bodeEta, bodePlan, bodeSlow, decidesHigh, dmmScale, fmtCharge, fmtStable, hazard, fwAtLeast, fwHas, genMaxHz, interleaveBlockers, parseHz, parseSI, scaleFor, startsFreqEntry, VDIV_MV, type TrigType } from '../src/device.ts';
 import { addStat, bodeResults, emptyStats, FFT_WINDOWS, fftNotes, fftSpanHz, bodeTone, findPeak, histogram, spanAtLeast, unwrapPhase, measure, peakIn, peakNear, spectrum, spectrumOf, stdDev, yFloor, windowExtent, heldIdx, type FftWindow, type Frame } from '../src/dsp.ts';
 import { parseFrame, parseMeas, screenWindow, trigDiff } from '../src/io/scope.ts';
 import { pointCmds, rerange, scopeRestore, sweepScope } from '../src/io/bode.ts';
@@ -44,6 +44,7 @@ import { harmonics, minPeriods } from '../src/analysis/harmonics.ts';
 import { decodeLtc } from '../src/analysis/ltc.ts';
 import { ripple } from '../src/analysis/ripple.ts';
 import { catQuery, dataQuery, delCmd, fileKind, fmtBytes, nextStart, parseCatalog, parseDeviceScopeCsv, parseSessionCsv, skippedName, type Catalog } from '../src/files.ts';
+import { tcCelsius, tcEmf } from '../src/thermocouple.ts';
 
 let checks = 0;
 const near = (got: number, want: number, tol: number, what: string) => {
@@ -2891,6 +2892,74 @@ for (const [s, want, what] of [
   assert.equal(fwHas('0.21.15', 'panelKeys'), true, 'fwHas: SYST:KEY from 0.21.15');
   assert.equal(fwHas('0.21.19', 'panelKeys'), true, 'fwHas: SYST:KEY on 0.21.19');
   checks += 8;
+}
+
+// --- Charge: the meter's rule (firmware dmm/charge.hpp): trapezoid between valid readings ≤ 2 s apart ---
+{
+  const r = new Recording();
+  r.push(0, 1); r.push(1, 1); r.push(2, 3);
+  near(r.coulombs, 3, 1e-12, 'trapezoid: 1 A·s + 2 A·s');
+  r.push(5, 3);
+  near(r.coulombs, 3, 1e-12, 'a 3 s step adds nothing');
+  r.push(5.5, NaN); r.push(6, 3);
+  near(r.coulombs, 3, 1e-12, 'a gap breaks both intervals next to it');
+  r.push(7, 3, false);
+  near(r.coulombs, 3, 1e-12, 'joins = false (REL / HOLD) adds nothing');
+  r.push(8, 1);
+  near(r.coulombs, 3, 1e-12, 'a REL / HOLD reading ends the run: the next one starts a new one');
+  r.push(9, 1);
+  near(r.coulombs, 4, 1e-12, 'and joins the one after it');
+  const copy = new Recording();
+  copy.load([r.chunk(0)]);
+  near(copy.coulombs, 9, 1e-12, 'a restored copy joins every pair, REL / HOLD included (flags are not saved)');
+  // Firmware ChargeCounter::observe on the same input (independent review): REL / HOLD unlink both sides.
+  const run = (pts: [number, number, boolean?][]) => { const x = new Recording(); for (const [t, v, j] of pts) x.push(t, v, j); return x.coulombs; };
+  near(run([[0, 1], [1, 0.2, false], [2, 0.2, false], [3, 1], [4, 1]]), 1, 1e-12, 'REL stretch: only the run after it counts');
+  near(run([[0, 2], [1, 2, false], [2, 2]]), 0, 1e-12, 'one HOLD reading breaks both intervals');
+  near(run([[10, 1], [5, 1], [6, 1]]), 1, 1e-12, 'a clock step back skips that interval only');
+  near(run([[0, 1], [2, 1], [4.0001, 1]]), 2, 1e-12, 'exactly 2 s joins, a hair over does not');
+  near(run([[0, -1], [1, 1]]), 0, 1e-12, 'a sign change through zero integrates to the mean');
+  r.clear();
+  assert.equal(r.coulombs, 0, 'clear resets the charge');
+  checks++;
+  for (const [ah, text] of [
+    [0.0012346, '1 mAh'], [0.0004, '0 mAh'], [-0.0004, '0 mAh'], [0.0005474, '1 mAh'], [-0.0216, '-22 mAh'], [0.5, '500 mAh'],
+    [0.9994, '999 mAh'], [0.9996, '1.000 Ah'], [0.0005, '1 mAh'], [-0.0005, '-1 mAh'], [0.9995, '1.000 Ah'], [-0.9995, '-1.000 Ah'], [-1.5, '-1.500 Ah'], [0, '0 mAh'], [12.3456, '12.346 Ah'], [1234.5678, '1234.568 Ah'],
+  ] as const) {
+    assert.equal(fmtCharge(ah), text, `fmtCharge(${ah})`);
+    checks++;
+  }
+}
+
+// --- hazard: 60 V DC / 30 V AC rms, or OL on the top V range; never on other functions ---------------
+for (const [func, v, over, top, want] of [
+  ['VDC', -75, false, false, '60 V DC'], ['VAC', 230, false, false, '30 V AC rms'], ['VDC', 60, false, false, null],
+  ['VDC', 12, false, false, null], ['VAC', 24, false, false, null], ['VDC', null, true, true, '60 V DC'],
+  ['VAC', null, true, true, '30 V AC rms'], ['VDC', null, true, false, null], ['MVDC', 0.2, false, false, null],
+  ['ADC', 100, false, false, null], ['RES', 1e6, false, false, null], ['MVAC', null, true, true, null],
+] as const) {
+  const got = hazard(func, v, over, top);
+  if (want === null) assert.equal(got, null, `hazard(${func}, ${v}, ${over}, ${top})`);
+  else assert.ok(got?.includes(want), `hazard(${func}, ${v}, ${over}, ${top}) names ${want}: ${got}`);
+  checks++;
+}
+
+// --- thermocouples the app converts: NIST ITS-90 table values (SRD 60), junction compensation, limits ---
+for (const [type, c, mv] of [['J', 100, 5.269], ['T', 100, 4.279], ['E', 100, 6.319], ['N', 100, 2.774], ['R', 100, 0.647], ['S', 100, 0.646], ['B', 1000, 4.834], ['J', -100, -4.633], ['T', -100, -3.379], ['E', 900, 68.787], ['N', 1200, 43.846], ['R', 1700, 20.222], ['S', 1500, 15.582], ['J', 1000, 57.953]] as const) {
+  near(tcEmf(type, c), mv, 0.0006, `type ${type} at ${c} °C`);
+  // The table rounds to 1 µV: its inverse is good to 0.6 µV over the sensitivity (type R: ~6 µV/°C at 100 °C).
+  const perC = (tcEmf(type, c + 1) - tcEmf(type, c - 1)) / 2;
+  near(tcCelsius(type, mv / 1000, 0) ?? NaN, c, 0.0006 / perC, `type ${type} ${mv} mV inverts`);
+  near(tcCelsius(type, tcEmf(type, c) / 1000, 0) ?? NaN, c, 0.01, `type ${type} ${c} °C round trip`);
+}
+near(tcCelsius('T', (tcEmf('T', 100) - tcEmf('T', 25)) / 1000, 25) ?? NaN, 100, 0.01, 'type T with the junction at 25 °C');
+near(tcCelsius('J', (tcEmf('J', -50) - tcEmf('J', 22.4)) / 1000, 22.4) ?? NaN, -50, 0.01, 'type J below the junction');
+for (const [type, volts, junction, what] of [
+  ['B', tcEmf('B', 100) / 1000, 25, 'type B below 250 °C'], ['J', 0.1, 25, 'type J above 1200 °C'], ['T', 0.03, 0, 'type T above 400 °C'],
+  ['R', -0.001, 25, 'type R below −50 °C'], ['J', NaN, 25, 'no reading'],
+] as const) {
+  assert.equal(tcCelsius(type, volts, junction), null, what);
+  checks++;
 }
 
 console.log(`check-logic: ${checks} checks passed`);

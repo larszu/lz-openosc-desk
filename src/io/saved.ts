@@ -3,7 +3,7 @@
 // owns it (Web Lock); a failure only changes `saveState`, the recording in memory never depends on it.
 import type { DmmStats } from '../dsp';
 import { flushPlan, type SavedChunk } from '../recording';
-import type { SaveOff, State } from '../store';
+import { useDev, type SaveOff, type State } from '../store';
 import { errText, fail, get, set } from './core';
 import { dmmRec, recChanged } from './dmm';
 
@@ -46,6 +46,7 @@ function holdLock(): Promise<boolean> {
 // One transaction from one moment: the chunk slices and the statistics are read before any await.
 function flush() {
   if (!db || writing || get().savedOffer) return;
+  flushedAt = performance.now();
   const plan = flushPlan(mark, dmmRec);
   if (!plan) return;
   const tx = db.transaction(['chunks', 'meta'], 'readwrite');
@@ -67,6 +68,12 @@ function flush() {
 
 const onHide = () => { if (document.visibilityState === 'hidden') flush(); };
 
+// Hidden, Chrome runs the interval about once a minute, while the readings keep coming (dmmLoop's
+// READ?): each one that finds the last save FLUSH_MS old saves too.
+let flushedAt = 0;
+const onRecording = (s: State, prev: State) => { if (s.recRev !== prev.recRev && performance.now() - flushedAt >= FLUSH_MS) flush(); };
+let unsubscribe = () => {};
+
 async function start() {
   if (typeof indexedDB === 'undefined') return off('unavailable');
   if (!(await holdLock())) return off('other-tab');
@@ -74,12 +81,13 @@ async function start() {
     db = await openDb();
     const m = await readMeta(db.transaction('meta'));
     mark = { gen: dmmRec.gen, length: m?.length ?? 0 };
-    if (m && m.valid > 0) set({ savedOffer: { func: m.recorded.func, fahrenheit: m.recorded.fahrenheit, valid: m.valid, last: m.last, known: m.schema === SCHEMA } });
+    if (m && m.valid > 0) set({ savedOffer: { func: m.recorded.func, fahrenheit: m.recorded.fahrenheit, tc: m.recorded.tc, valid: m.valid, last: m.last, known: m.schema === SCHEMA } });
   } catch {
     db = null;
     return off('unavailable');
   }
   timer = window.setInterval(flush, FLUSH_MS);
+  unsubscribe = useDev.subscribe(onRecording);
   addEventListener('pagehide', flush);
   document.addEventListener('visibilitychange', onHide);
 }
@@ -122,6 +130,7 @@ void start();
 // report itself as another tab.
 import.meta.hot?.dispose(() => {
   clearInterval(timer);
+  unsubscribe();
   removeEventListener('pagehide', flush);
   document.removeEventListener('visibilitychange', onHide);
   db?.close();

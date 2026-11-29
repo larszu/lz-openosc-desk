@@ -169,9 +169,11 @@ async function sweepPoint(f: number, vdiv: number[], probe: number[], prevF?: nu
 }
 
 // What the sweep changes, read before it starts; the trigger type only where the firmware has it.
+// WAV:SEQ? first holds a record, so the reads run in the held-frame window (~1 ms each, ~42 ms without);
+// the setup commands after them release it. With no newer record it waits ≤ 1 s (-230: ctl's *CLS).
 async function readSaved(qual: boolean): Promise<Saved> {
   const keys = Object.keys(SAVE_Q) as (keyof typeof SAVE_Q)[];
-  const vals = await link.texts([...Object.values(SAVE_Q), ...(qual ? ['TRIG:MODE?'] : [])]);
+  const vals = (await link.texts(['WAV:SEQ?', ...Object.values(SAVE_Q), ...(qual ? ['TRIG:MODE?'] : [])])).slice(1);
   return { ...Object.fromEntries(keys.map((k, i) => [k, vals[i]])), mode: qual ? vals[keys.length] : '' } as Saved;
 }
 
@@ -192,7 +194,6 @@ export async function bodeSweep() {
     const probe = [num(saved.p1) || 1, num(saved.p2) || 1];
     const vdiv = probe.map((p) => nearest(VDIV_MV.map((m) => (m * p) / 1000), p));
     forgetWav();
-    await link.run(['WAV:MODE RAW', 'WAV:FORM BYTE']);
     if (!(await ctl([`SOUR:FREQ ${freqs[0]}`, 'SOUR:FUNC SINusoid', 'OUTP ON', ...sweepScope(qual), `CHAN1:SCAL ${vdiv[0]}`, `CHAN2:SCAL ${vdiv[1]}`]))) return;
     for (let k = 0; k < freqs.length && sweeping(); k++) {
       get().patch('bode', { at: freqs[k] });

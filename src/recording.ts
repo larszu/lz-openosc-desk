@@ -5,6 +5,8 @@ export const REC_MAX = 1_800_000; // valid readings: ~7 days at 3/s, ~29 MB
 const SHIFT = 10, CHUNK = 1 << SHIFT;
 // Per-block min/max lets a wide chart column skip the block's readings.
 const BSHIFT = 6, BLOCK = 1 << BSHIFT;
+// The meter's charge counter joins two readings at most this far apart (firmware dmm/charge.hpp).
+const MAX_GAP_S = 2;
 
 type Chunk = {
   t: Float64Array; v: Float64Array; // v NaN = gap (OL, blank or pause)
@@ -26,18 +28,25 @@ export class Recording {
   length = 0;
   valid = 0;
   gen = 0; // moves when the contents are replaced (clear, load), not when they grow
+  coulombs = 0; // the meter's rule: trapezoid between valid readings ≤ MAX_GAP_S apart
+  // The charge run (firmware ChargeCounter's `linked_`): the last joining reading's raw time (NaN = no run:
+  // start, gap, REL / HOLD) and current. Raw, not the clamped `t`: a clock step back skips one interval only.
+  private runT = NaN;
+  private runA = 0;
 
   t(i: number) { return this.chunks[i >> SHIFT].t[i & (CHUNK - 1)]; }
   v(i: number) { return this.chunks[i >> SHIFT].v[i & (CHUNK - 1)]; }
   get first(): number | undefined { return this.length ? this.t(0) : undefined; }
   get last(): number | undefined { return this.length ? this.t(this.length - 1) : undefined; }
 
-  // Ties keep the earlier minimum and the later maximum, as `decimate` scans.
-  push(time: number, v: number) {
+  // Ties keep the earlier minimum and the later maximum, as `decimate` scans. `joins` false (a reading
+  // under REL or HOLD) ends the charge run, as a gap does.
+  push(time: number, v: number, joins = true) {
     const i = this.length, slot = i & (CHUNK - 1);
     if (!slot) this.chunks.push(newChunk());
     const c = this.chunks[i >> SHIFT], b = slot >> BSHIFT;
     const t = i ? Math.max(time, this.t(i - 1)) : time; // sorted through a clock step: windows binary-search
+    this.charge(time, v, joins);
     c.t[slot] = t;
     c.v[slot] = v;
     if (!(slot & (BLOCK - 1))) c.t0[b] = t;
@@ -49,6 +58,13 @@ export class Recording {
     if (v >= c.hi[b]) { c.hi[b] = v; c.thi[b] = t; }
   }
 
+  private charge(time: number, a: number, joins: boolean) {
+    const links = joins && !Number.isNaN(a), dt = time - this.runT; // NaN without a run: fails the test
+    if (links && dt >= 0 && dt <= MAX_GAP_S) this.coulombs += ((this.runA + a) / 2) * dt;
+    this.runT = links ? time : NaN;
+    this.runA = a;
+  }
+
   // A break after the last value; false when there is none to break.
   gap(t: number) {
     if (!this.length || Number.isNaN(this.v(this.length - 1))) return false;
@@ -58,7 +74,8 @@ export class Recording {
 
   clear() {
     this.chunks = [];
-    this.length = this.valid = 0;
+    this.length = this.valid = this.coulombs = 0;
+    this.runT = NaN;
     this.gen++;
   }
 

@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { Link, sleep } from '../src/link.ts';
 import { ctl, link, remote, runLoop, stopLoop } from '../src/io/core.ts';
 import { answerFw, connect, disconnect, setMode } from '../src/io/index.ts'; // also: the store → SCPI subscription (drag coalescing)
-import { clearDmmData, dmmCsvParts, dmmLoop, dmmRec, flushDmm, logMatches, setTrig, startDmmLog, stopDmmLog } from '../src/io/dmm.ts';
+import { clearDmmData, dmmCsvParts, dmmLoop, dmmRec, flushDmm, liveReading, logMatches, setDmmFunc, setThermocouple, setTrig, startDmmLog, stopDmmLog } from '../src/io/dmm.ts';
 import { REC_MAX } from '../src/recording.ts';
 import { emptyStats } from '../src/dsp.ts';
 import { scopeData, scopeLoop, scopeRun } from '../src/io/scope.ts';
@@ -216,6 +216,48 @@ const lastValue = () => dmmRec.v(dmmRec.length - 1);
   checks++;
 }
 
+// --- a hidden tab: READ? (answered at the meter's next reading) paces the loop, not the 100 ms timer,
+// which a hidden tab runs about once a second; never while visible (an edit would wait behind it) or
+// under HOLD (the meter answers -221 at once)
+{
+  let seq = 200, hold = '0';
+  const cfg: Record<string, string> = {
+    'FUNC?': '"VOLT"', 'SYST:DMM:RANG:LIST?': '3,2.5,25,250', 'AUTO?': '1', 'SYST:DMM:HOLD?': '0', 'SYST:DMM:REL?': '0',
+    'SYST:DMM:HOLD:MODE?': 'MAN', 'SYST:DMM:TEMP:CJUN?': 'NAN', 'SYST:DMM:TEMP:UNIT?': 'C', 'SYST:ERR?': '0,"No error"', '*IDN?': IDN, 'SYST:REM?': '0',
+  };
+  const dev = fakePort((c) => {
+    if (c === 'READ?') return { after: 30, reply: '1.5' };
+    return c === 'SYST:DMM:RES?' ? `0,1.5,0,NAN,0,1,1,${hold},0,${++seq},0` : cfg[c] ?? null;
+  });
+  const page = { hidden: true };
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: page });
+  const passes = async (ms: number) => {
+    const from = dev.written.length;
+    await sleep(ms);
+    const sent = dev.written.slice(from);
+    return { read: sent.filter((c) => c === 'READ?').length, res: sent.filter((c) => c === 'SYST:DMM:RES?').length };
+  };
+  await link.open(dev.port);
+  runLoop('dmm', dmmLoop);
+  await sleep(200); // the config read
+  const hidden = await passes(900);
+  page.hidden = false;
+  await sleep(150);
+  const visible = await passes(500);
+  page.hidden = true;
+  hold = '1';
+  await sleep(300); // RES? reports HOLD, the store follows
+  const held = await passes(500);
+  await stopLoop();
+  await link.close();
+  Reflect.deleteProperty(globalThis, 'document');
+  assert.ok(hidden.read >= 10 && hidden.res >= hidden.read, `hidden: READ? paces the loop (${hidden.read} READ?, ${hidden.res} RES? in 0.9 s; the timer gives ~9)`);
+  assert.equal(visible.read, 0, 'visible: no READ?');
+  assert.ok(visible.res >= 2, 'visible: the timed poll goes on');
+  assert.equal(held.read, 0, 'under HOLD: no READ?');
+  checks += 4;
+}
+
 // --- °F: RES? stays in °C (the meter converts only its screen), so the panel converts, without the
 // +32 under REL; a unit change on the meter stops logging and the data stays in °F
 {
@@ -252,6 +294,150 @@ const lastValue = () => dmmRec.v(dmmRec.length - 1);
   await link.close();
   await freshDmm();
   checks += 9;
+}
+
+// --- charge: readings under REL (a difference, not the current) add nothing, the total stays -------
+{
+  let seq = 300, rel = 0;
+  const dev = fakePort((c) => {
+    const cfg: Record<string, string> = {
+      'FUNC?': '"CURR"', 'SYST:DMM:RANG:LIST?': '2,2.5,10', 'AUTO?': '1', 'SYST:DMM:HOLD?': '0', 'SYST:DMM:REL?': String(rel),
+      'SYST:DMM:HOLD:MODE?': 'MAN', 'SYST:DMM:TEMP:CJUN?': 'NAN', 'SYST:DMM:TEMP:UNIT?': 'C',
+      'SYST:ERR?': '0,"No error"', '*IDN?': IDN, 'SYST:REM?': '0',
+    };
+    return c === 'SYST:DMM:RES?' ? `6,0.5,0,NAN,0,1,1,0,${rel},${++seq},0` : cfg[c] ?? null;
+  });
+  await freshDmm();
+  startDmmLog();
+  await link.open(dev.port);
+  runLoop('dmm', dmmLoop);
+  await sleep(600);
+  assert.ok(dmmRec.coulombs > 0.1, `0.5 A for 0.6 s counts (${dmmRec.coulombs} A·s)`);
+  rel = 1;
+  await sleep(300); // a reading already on the wire may still join
+  const kept = dmmRec.coulombs, rows = dmmRec.valid;
+  await sleep(500);
+  assert.ok(dmmRec.valid > rows, 'REL readings are still recorded');
+  assert.equal(dmmRec.coulombs, kept, 'REL readings add no charge');
+  await stopLoop();
+  await link.close();
+  await freshDmm();
+  checks += 3;
+}
+
+// --- thermocouple types the app converts: DC mV + the app's junction → °C; REL blank, out of range OL;
+// a type is its own function; the meter leaving DC mV drops the type ----------------------------------
+{
+  let seq = 400, rel = 0, value = '0.005269', id = 8, func = 'VOLT';
+  const dev = fakePort((c) => {
+    const cfg: Record<string, string> = {
+      'FUNC?': `"${func}"`, 'SYST:DMM:RANG:LIST?': id === 8 ? '2,0.025,0.25' : '0', 'AUTO?': '1', 'SYST:DMM:HOLD?': '0', 'SYST:DMM:REL?': String(rel),
+      'SYST:DMM:HOLD:MODE?': 'MAN', 'SYST:DMM:TEMP:CJUN?': 'NAN', 'SYST:DMM:TEMP:UNIT?': 'C',
+      'SYST:ERR?': '0,"No error"', '*IDN?': IDN, 'SYST:REM?': '0',
+    };
+    return c === 'SYST:DMM:RES?' ? `${id},${value},0,NAN,0,1,1,0,${rel},${++seq},0` : cfg[c] ?? null;
+  });
+  const until = async (ok: () => boolean, what: string) => {
+    for (const end = performance.now() + 4000; !ok() && performance.now() < end;) await sleep(50);
+    assert.ok(ok(), what);
+  };
+  await freshDmm();
+  useDev.setState({ reading: null, tc: 'J', tcCj: 0, dmm: { ...useDev.getState().dmm, func: 'MVDC' } });
+  startDmmLog();
+  await link.open(dev.port);
+  runLoop('dmm', dmmLoop);
+  await until(() => Math.abs((useDev.getState().reading?.v ?? 0) - 100) < 0.01, 'type J: 5.269 mV with the junction at 0 °C reads 100 °C');
+  assert.equal(useDev.getState().reading?.sec, 0.005269, 'the measured mV is the secondary value');
+  assert.deepEqual([useDev.getState().recorded?.func, useDev.getState().recorded?.tc], ['TEMP', 'J'], 'recorded as temperature of type J');
+  assert.match(dmmCsv().trim().split('\n').at(-1)!, /,Temperature \(type J\),\d+\.?\d*,°C$/);
+  rel = 1;
+  await until(() => useDev.getState().reading?.blank === true, 'REL: a mV difference is no temperature (blank)');
+  rel = 0; value = '0.1';
+  await until(() => useDev.getState().reading?.over === true, '100 mV is above type J: OL');
+  const n = useDev.getState().dstats.n;
+  await sleep(300);
+  assert.equal(useDev.getState().dstats.n, n, 'OL and blank are not counted');
+  value = '0.005269';
+  useDev.setState({ tc: 'T' });
+  await until(() => !useDev.getState().logging, 'another type stops logging');
+  assert.ok(useDev.getState().recorded?.tc === 'J' && (useDev.getState().reading?.v ?? 0) > 120, 'the data stays type J, the readout is type T');
+  assert.equal(logMatches(useDev.getState().recorded, 'TEMP', false, 'T'), false, 'type T does not match type J data');
+  id = 12; func = 'TEMP'; value = '21.5';
+  await until(() => useDev.getState().tc === null, 'the meter leaving DC mV drops the type');
+  await until(() => useDev.getState().reading?.v === 21.5, 'then the readout is the meter\'s own type K');
+  await stopLoop();
+  await link.close();
+  useDev.setState({ tc: null, tcCj: 25 });
+  await freshDmm();
+  checks += 11;
+}
+
+// --- a meter whose CONF settles in 1 s (answered through ctl's SYST:ERR?): a type picked meanwhile is
+// sent, not undone by the readback; the old function's reading never shows under the new one; °F set on
+// the meter reaches an app type (independent review, 0.21.0) -----------------------------------------
+{
+  const CONFS: Record<string, { id: number; func: string; value: string }> = {
+    'CONF:TEMP': { id: 12, func: 'TEMP', value: '21.5' }, 'CONF:MVOL:DC': { id: 8, func: 'VOLT', value: '0.005269' },
+    'CONF:VOLT:DC': { id: 0, func: 'VOLT', value: '0.001' }, 'CONF:RES': { id: 2, func: 'RES', value: '1000' },
+  };
+  const m = { ...CONFS['CONF:RES'], unit: 'C', seq: 600, pending: null as null | (typeof CONFS)[string] };
+  const dev = fakePort((c) => {
+    if (CONFS[c]) { m.pending = CONFS[c]; return null; }
+    if (c === 'SYST:ERR?' && m.pending) {
+      const p = m.pending;
+      m.pending = null;
+      return { after: 1000, reply: (Object.assign(m, p), '0,"No error"') };
+    }
+    const cfg: Record<string, string> = {
+      'FUNC?': `"${m.func}"`, 'SYST:DMM:RANG:LIST?': m.id === 8 ? '2,0.025,0.25' : m.id === 12 ? '0' : '3,250,2500,25000', 'AUTO?': '1',
+      'SYST:DMM:HOLD?': '0', 'SYST:DMM:REL?': '0', 'SYST:DMM:HOLD:MODE?': 'MAN', 'SYST:DMM:TEMP:CJUN?': '25', 'SYST:DMM:TEMP:UNIT?': m.unit,
+      'SYST:ERR?': '0,"No error"', '*IDN?': IDN, 'SYST:REM?': '0',
+    };
+    return c === 'SYST:DMM:RES?' ? `${m.id},${m.value},0,NAN,0,1,1,0,0,${++m.seq},0` : cfg[c] ?? null;
+  });
+  const s = () => useDev.getState();
+  const until = async (ok: () => boolean, what: string) => {
+    for (const end = performance.now() + 5000; !ok() && performance.now() < end;) await sleep(50);
+    assert.ok(ok(), what);
+  };
+  await freshDmm();
+  useDev.setState({ reading: null, tc: null, tcCj: 0, fahrenheit: false, link: 'connected' });
+  remote('dmm', { func: 'RES' }, true); // as connect leaves it: store and lastSent agree
+  await link.open(dev.port);
+  runLoop('dmm', dmmLoop);
+  await until(() => s().reading?.v === 1000, '1 kΩ before the click');
+  setDmmFunc('VDC');
+  await sleep(300);
+  assert.equal(liveReading(s()), null, 'while CONF:VOLT:DC settles, the 1 kΩ reading is not shown as volts (nor warned about)');
+  await until(() => liveReading(s())?.v === 0.001, 'DC V once the meter switched');
+  setDmmFunc('TEMP');
+  await sleep(300);
+  setThermocouple('J');
+  await until(() => Math.abs((liveReading(s())?.v ?? 0) - 100) < 0.01, 'type J picked while CONF:TEMP settled: sent after it, reads 100 °C');
+  assert.ok(dev.written.includes('CONF:MVOL:DC') && s().tc === 'J', 'the pick survives the readback of the CONF before it');
+  startDmmLog();
+  await until(() => s().recorded?.tc === 'J', 'logging type J');
+  m.unit = 'F';
+  await until(() => Math.abs((liveReading(s())?.v ?? 0) - 212) < 0.02, '°F set on the meter: type J reads 212 °F');
+  assert.equal(s().logging, false, 'and the unit change stops logging');
+  await stopLoop();
+  await link.close();
+  useDev.setState({ tc: null, tcCj: 25, fahrenheit: false });
+  await freshDmm();
+  checks += 8;
+}
+
+// --- picking a type: K is the meter's TEMP, any other switches to DC mV; any function click drops it -----
+{
+  setThermocouple('E');
+  assert.deepEqual([useDev.getState().dmm.func, useDev.getState().tc], ['MVDC', 'E']);
+  setDmmFunc('MVDC');
+  assert.deepEqual([useDev.getState().dmm.func, useDev.getState().tc], ['MVDC', null], 'the mV button drops the type');
+  setThermocouple('N');
+  setThermocouple('K');
+  assert.deepEqual([useDev.getState().dmm.func, useDev.getState().tc], ['TEMP', null], 'K is the meter\'s own');
+  useDev.setState({ dmm: { ...useDev.getState().dmm, func: 'VDC' } });
+  checks += 3;
 }
 
 // A fake meter the test turns: function, ranges and reading. `seq` stands still while `held`.
@@ -679,7 +865,9 @@ async function runScope(fw: string, fft: boolean, samples?: number) {
   assert.deepEqual(useDev.getState().scopeStatus.fcnt.map(String), ['1000.5', 'NaN'], 'counter per channel');
   assert.deepEqual(useDev.getState().scopeStatus.interleave, { active: false, blockers: 12 });
   assert.equal(sent.at(-1), 'WAV:SNAP', 'held frame released on stop');
-  checks += 9;
+  assert.equal(sent[0], 'WAV:SEQ?', 'the first settings read holds a record first (cheap reads)');
+  assert.ok(!sent.some((c) => /^WAV:(MODE|FORM) /.test(c)), 'no no-op WAV:MODE / WAV:FORM');
+  checks += 11;
 
   const scale = { yinc: 0.01, zero: 0, yref: 128 }, win = { first: 22768, end: 42768, interval: 1e-8 };
   assert.deepEqual(scopeData.frames.map((x) => [x.win, x.scale]), [[win, scale], [win, scale]], 'WAV:FRAM? frames say where they sit and how they scale');

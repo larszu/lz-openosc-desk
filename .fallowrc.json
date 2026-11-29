@@ -38,7 +38,7 @@
   "boundaries": {
     "zones": [
       { "name": "io", "patterns": ["src/io/**", "src/link.ts"] },
-      { "name": "core", "patterns": ["src/device.ts", "src/store.ts", "src/dsp.ts"] },
+      { "name": "core", "patterns": ["src/device.ts", "src/store.ts", "src/dsp.ts", "src/thermocouple.ts"] },
       { "name": "ui", "patterns": ["src/**/*.tsx"] }
     ],
     "rules": [

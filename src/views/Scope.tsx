@@ -33,7 +33,9 @@ function nearestLine(c: Cur, mode: CursorMode, x: number, y: number, w: number, 
 
 export function Scope() {
   const s = useDev((st) => st.scope);
-  const status = useDev((st) => st.scopeStatus);
+  // Not the whole scopeStatus: it is a new object every status poll (500 ms), and this is the whole view.
+  const stat = useDev((st) => st.scopeStatus.stat);
+  const srate = useDev((st) => st.scopeStatus.srate);
   const halved = genHalvesScope(useDev((st) => st.model), useDev((st) => st.gen));
   const patch = useDev((st) => st.patch);
   const cursors = useDev((st) => st.cursors);
@@ -51,7 +53,7 @@ export function Scope() {
     ch[i] = { ...ch[i], ...p };
     set({ ch });
   };
-  const stopped = status.stat === 'STOP';
+  const stopped = stat === 'STOP';
   const say = (m: string, ms = 3000) => { setToast(m); setTimeout(() => setToast((t) => (t === m ? null : t)), ms); };
   const auto = async () => { setToast('Auto setup… (frame reads paused)'); say(await io.scopeAuto(), 4000); };
   const csv = async () => { setToast('Fetching full record…'); await io.exportScopeCsv(); setToast(null); };
@@ -59,7 +61,6 @@ export function Scope() {
   useDrawLoop(canvas, cur);
 
   const tb = TIMEBASES[s.tb];
-  const recordS = s.mdepth / status.srate;
 
   const onPointer = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (cursors === 'OFF') return;
@@ -85,11 +86,11 @@ export function Scope() {
             {stopped ? <><Square size={12} /> Stopped</> : <><Play size={12} /> Running</>}
           </Btn>
           <Btn onClick={() => void io.scopeSingle()} active={s.sweep === 'SING'}><StepForward size={13} /> Single</Btn>
-          <Btn onClick={() => void io.scopeForce()} disabled={status.stat !== 'WAIT'} title="TFORce"><Zap size={13} /> Force</Btn>
+          <Btn onClick={() => void io.scopeForce()} disabled={stat !== 'WAIT'} title="TFORce"><Zap size={13} /> Force</Btn>
           <Btn onClick={() => void auto()}><Sparkles size={13} /> Auto</Btn>
           <span className={clsx('rounded border px-2 py-0.5 font-mono text-xs font-semibold', {
             TD: 'border-success/40 text-success', RUN: 'border-success/40 text-success', AUTO: 'border-amber/40 text-amber', WAIT: 'border-amber/40 text-amber', STOP: 'border-danger/40 text-danger',
-          }[status.stat] ?? 'border-border text-muted')}>{status.stat}</span>
+          }[stat] ?? 'border-border text-muted')}>{stat}</span>
           {toast && <span className="text-xs text-muted">{toast}</span>}
           <div className="ml-auto flex flex-wrap items-center gap-2">
             <span className="flex items-center gap-1.5 text-xs text-muted"><Crosshair size={13} /><Seg size="xs" value={cursors} options={CURSOR_MODES} onChange={(c) => setView({ cursors: c })} /></span>
@@ -102,10 +103,8 @@ export function Scope() {
         <div className="relative overflow-hidden rounded-lg border border-border bg-plot">
           <div className="pointer-events-none absolute inset-x-0 top-0 z-10 flex justify-between px-3 py-1.5 font-mono text-[11px] text-muted">
             <span>
-              {fmtTime(tb)}/div · {fmtSps(status.srate)}{halved && <span className="text-amber" title={HALVED_NOTE}> (GEN: max /2)</span>} · {(s.mdepth / 1024).toFixed(0)}K pts
-              {status.capture.active && !isRolling(s) && recordS > 1 && (
-                <span className="text-amber"> · {status.stat === 'WAIT' ? 'waiting' : 'capturing'} {Math.round((performance.now() - status.capture.since) / 1000)} s</span>
-              )}
+              {fmtTime(tb)}/div · {fmtSps(srate)}{halved && <span className="text-amber" title={HALVED_NOTE}> (GEN: max /2)</span>} · {(s.mdepth / 1024).toFixed(0)}K pts
+              {!isRolling(s) && s.mdepth / srate > 1 && <CaptureAge />}
             </span>
             <span>T {trigText(s.trig)}</span>
           </div>
@@ -136,6 +135,14 @@ export function Scope() {
   );
 }
 
+
+// A slow record's progress; re-renders with each status poll, which is what moves the seconds.
+function CaptureAge() {
+  const capture = useDev((st) => st.scopeStatus.capture);
+  const waiting = useDev((st) => st.scopeStatus.stat === 'WAIT');
+  if (!capture.active) return null;
+  return <span className="text-amber"> · {waiting ? 'waiting' : 'capturing'} {Math.round((performance.now() - capture.since) / 1000)} s</span>;
+}
 
 function InterleaveState({ requested, state }: { requested: State['scope']['interleave']; state: State['scopeStatus']['interleave'] }) {
   if (requested === 'OFF' || !state) return null;
