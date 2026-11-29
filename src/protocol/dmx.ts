@@ -83,6 +83,17 @@ function tailDraft(v: number[], framed: boolean): Omit<Draft, 'from' | 'to'> {
   return { kind: 'reply', name, detail: `UID ${uidOf(d.uid)}`, check: 'ok', info: `${d.pre} preamble bytes` };
 }
 
+// E1.20 clause 7.5: only DISC_UNIQUE_BRANCH is answered without a BREAK. Any other request's
+// response starts with its own BREAK, so bytes right behind it are not a discovery answer.
+// v is the RDM message from the START code: command class at 20, PID at 21..22 (Table A-3).
+const isDub = (v: number[]) => v[20] === 0x10 && ((v[21] << 8) | v[22]) === 0x0001;
+
+// Bytes behind a message other than DISC_UNIQUE_BRANCH: never decoded as a discovery answer.
+// kind 'unknown' keeps them out of the universe (dmxSlots reads only NULL 'data' packets).
+function strayTail(n: number, framed: boolean): Omit<Draft, 'from' | 'to'> {
+  return { kind: 'unknown', name: 'Unexpected bytes after RDM', detail: `${n} bytes${framed ? ' · framing error' : ''}`, check: 'bad', err: 'bytes after a non-discovery RDM message, no BREAK (only DISC_UNIQUE_BRANCH is answered without one)' };
+}
+
 function describe(v: number[]): Pick<Draft, 'name' | 'detail' | 'check' | 'err'> {
   const sc = v[0], slots = v.length - 1, name = START[sc] ?? `Alternate START code 0x${hx(sc)}`;
   if (sc === 0xCC) return { name, ...rdm(v) };
@@ -112,7 +123,11 @@ function draftOf({ brk, body, stop, tail }: Pending): { tel: SerialByte[]; draft
   const tel = [{ ...body[0], t: brk.t }, ...body.slice(1), ...(tail ?? [])], d = describe(body.map((b) => b.value));
   const errs = [stop, body.length > SLOTS + 1 && `${body.length - 1} slots, more than ${SLOTS}`, d.err].filter((e): e is string => !!e);
   const drafts: Draft[] = [{ from: 0, to: body.length, kind: 'data', ...d, ...(errs.length ? { check: 'bad', err: errs.join('; ') } : {}) }];
-  if (tail?.length) drafts.push({ from: body.length, to: tel.length, ...tailDraft(tail.map((b) => b.value), tail.some((b) => b.err === 'framing' || b.err === 'parity')) });
+  if (tail?.length) {
+    const framed = tail.some((b) => b.err === 'framing' || b.err === 'parity');
+    const t = isDub(body.map((b) => b.value)) ? tailDraft(tail.map((b) => b.value), framed) : strayTail(tail.length, framed);
+    drafts.push({ from: body.length, to: tel.length, ...t });
+  }
   return { tel, drafts };
 }
 
