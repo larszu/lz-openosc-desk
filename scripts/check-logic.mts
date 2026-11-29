@@ -1704,6 +1704,22 @@ for (const [s, want, what] of [
   assert.throws(() => phyCheck([fr(0, volts(dmxLv, 1, 0)), { ...fr(1, volts(dmxLv, 0, 1)), seq: 4 }], 'dmx'), /records differ/, 'phyCheck: mismatched records throw');
   assert.equal(phyCheck([fr(0, volts(dmxLv, 1, 0))], 'dmx', undefined).rows.length > 1, true, 'phyCheck: single wire gives timing and levels');
   checks += 5;
+
+  // A and B swapped: a long MBB reads as a SPACE past the BREAK length, so without the polarity
+  // check the swapped line would grade false BREAKs. It fails Polarity and grades the fixed line.
+  const longMbb = bitsOf(dmxSegs({ mbb: 200e-6, packets: 3 }), dtP);
+  const crossed = phyCheck([fr(0, volts(longMbb, 0.5, 4.5)), fr(1, volts(longMbb, 4.5, 0.5))], 'dmx');
+  assert.deepEqual([byId(crossed.rows, 'polarity').grade, byId(crossed.rows, 'break').grade, byId(crossed.rows, 'slots').value, byId(crossed.rows, 'mbb').grade],
+    ['fail', 'pass', 24, 'pass'], 'phyCheck: swapped DMX pair fails polarity, timing graded as fixed');
+  const straight = phyCheck([fr(0, volts(longMbb, 4.5, 0.5)), fr(1, volts(longMbb, 0.5, 4.5))], 'dmx');
+  assert.equal(straight.rows.some((r) => r.id === 'polarity'), false, 'phyCheck: straight DMX pair has no polarity row');
+  // Serial with idle gaps: swapped idles in SPACE.
+  const T = 1 / 38400, txt = [...'AB'].map((c) => c.charCodeAt(0));
+  const ser = bitsOf([[true, 30 * T], ...txt.flatMap((c) => charSegs(c, T, 1)), [true, 30 * T], ...txt.flatMap((c) => charSegs(c, T, 1)), [true, 30 * T]], dtP);
+  const serX = phyCheck([fr(0, volts(ser, -2, 2)), fr(1, volts(ser, 2, -2))], 'rs422', 38400);
+  assert.deepEqual([byId(serX.rows, 'polarity').grade, byId(serX.rows, 'baud').grade], ['fail', 'pass'], 'phyCheck: swapped serial pair fails polarity');
+  assert.equal(phyCheck([fr(0, volts(ser, 2, -2)), fr(1, volts(ser, -2, 2))], 'rs422', 38400).rows.some((r) => r.id === 'polarity'), false, 'phyCheck: straight serial pair');
+  checks += 4;
 }
 
 console.log(`check-logic: ${checks} checks passed`);

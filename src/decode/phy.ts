@@ -316,13 +316,48 @@ function source(frames: Frame[]): Source {
   return { line: a ? 'CH1 (A only)' : 'CH2 (B only, inverted)', v: one.volts, dt: one.xinc, inverted: !a, a: one.volts, b: null };
 }
 
+// Valid (error-free) 8N2 characters at 250 kbit/s: a line read with the wrong polarity has its stop
+// bits as SPACE, so nearly every character is a framing error.
+const dmxValid = (lv: Uint8Array, dt: number) =>
+  decodeUart(lv, dt, { baud: DMX.baud, bits: 8, parity: 'N', stop: 2, inverted: false, threshold: 0, hysteresis: 0 }, 'pol').filter((x) => !x.err).length;
+
+// Longest run of each state, the record-cut first and last runs included (that is where idle sits).
+function longestRuns(lv: Uint8Array): [space: number, mark: number] {
+  const m = [0, 0];
+  for (const r of runs(lv)) m[r.state] = Math.max(m[r.state], r.end - r.start);
+  return [m[0], m[1]];
+}
+
+// A swapped pair (A and B crossed, or the probe on B) reads every bit inverted. DMX: the other
+// polarity decodes clearly more valid slots. Async serial: no character holds SPACE for more than
+// start + 8 data + parity = 10 bits, so a SPACE run past SERIAL_SPACE_BITS that outlasts every MARK
+// run is the idle line upside down (or a BREAK, which RS-422 deck and camera protocols never send).
+const SERIAL_SPACE_BITS = 12;
+const POL_MIN_CHARS = 4;
+function reversed(lv: Uint8Array, dt: number, mode: PhyMode, baud: number): boolean {
+  const flip = lv.map((x) => 1 - x);
+  if (mode === 'dmx') {
+    const ok = dmxValid(lv, dt), alt = dmxValid(flip, dt);
+    return alt >= POL_MIN_CHARS && alt > 2 * ok;
+  }
+  const [space, mark] = longestRuns(lv);
+  return space > (SERIAL_SPACE_BITS / baud) / dt && space > mark;
+}
+
 export function phyCheck(frames: Frame[], mode: PhyMode, baud = 38400): PhyResult {
   const { line, v, dt, inverted, a, b } = source(frames), th = autoLevels(v);
-  if (th.hysteresis < 0.1 * MIN_SWING) return { line, rows: [na('idle', 'No traffic', '', '—', `${line} swings under ${MIN_SWING} V`)] };
-  const lv = levels(v, th.threshold, th.hysteresis, inverted);
+  // Under RS-485's 200 mV receiver threshold a real line fails anyway; the decoder can't read it either.
+  if (th.hysteresis < 0.1 * MIN_SWING) return { line, rows: [na('idle', 'No traffic', '', '—', `${line} swings under ${MIN_SWING} V: idle, unconnected, or below the RS-485 receiver threshold`)] };
+  let lv = levels(v, th.threshold, th.hysteresis, inverted);
+  const pol: PhyRow[] = [];
+  if (reversed(lv, dt, mode, baud)) {
+    // Grade the timing as the receiver would see it after fixing the wiring.
+    lv = lv.map((x) => 1 - x);
+    pol.push(row('polarity', 'Polarity', null, '', 'MARK = A > B', 'fail', b ? 'line reads inverted: A and B are swapped (at the probes or in the cable)' : 'line reads inverted: is the probe on B (Data−)?'));
+  }
   const timing = mode === 'dmx' ? dmxTiming(lv, dt).rows : serialLine(lv, dt, baud);
   if (timing[0]?.id === 'slow') return { line, rows: timing };
-  return { line, rows: [...timing, ...pairLevels(a, b, dt, mode === 'dmx' ? DMX.bit : 1 / baud)] };
+  return { line, rows: [...pol, ...timing, ...pairLevels(a, b, dt, mode === 'dmx' ? DMX.bit : 1 / baud)] };
 }
 
 // The measured value as the table shows it: four significant digits, whole numbers from 1000 up.
