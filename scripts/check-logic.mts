@@ -15,6 +15,7 @@ import { autoBaud, autoLevels, decodeLine, decodeUart, differential, fmtByte, le
 import type { SerialByte } from '../src/decode/bytes.ts';
 import { dmxSlots, parseDmx } from '../src/protocol/dmx.ts';
 import { gapS, telegrams } from '../src/protocol/frame.ts';
+import { ALGOS, analyze, clusters, csvField, exportCsv, exportJson, fieldMap, firstByteStats, huntChecksum, latencyStats, lengthHistogram, lineCount, pairReplies, splitTelegrams } from '../src/protocol/explore.ts';
 import { parseHex } from '../src/protocol/hex.ts';
 import { interpret, PROTOCOLS } from '../src/protocol/index.ts';
 import { parsePelcoD } from '../src/protocol/pelcod.ts';
@@ -1150,6 +1151,108 @@ for (const [s, want, what] of [
   assert.deepEqual(parseHex('0x20,01 2101'), { bytes: [0x20, 0x01, 0x21, 0x01].map((value) => ({ t: 0, value, line: 'paste' })) }, 'paste hex forms');
   assert.deepEqual(parseHex('20 1'), { error: 'not hex bytes: 1' }, 'paste hex: odd digits');
   checks += 4;
+}
+
+// --- unknown-protocol workbench (src/protocol/explore.ts): lengths, field map, checksum hunt -----
+{
+  // mulberry32: a fixed seed, so a chance checksum hit would fail the check every run, not once.
+  let st = 0x2026;
+  const rnd = () => {
+    st = (st + 0x6D2B79F5) | 0;
+    let z = Math.imul(st ^ (st >>> 15), 1 | st);
+    z = (z + Math.imul(z ^ (z >>> 7), 61 | z)) ^ z;
+    return ((z ^ (z >>> 14)) >>> 0) / 2 ** 32;
+  };
+  const rb = (lo = 0, hi = 255) => lo + Math.floor(rnd() * (hi - lo + 1));
+  const s8 = (v: number[]) => v.reduce((a, b) => a + b, 0) & 0xFF;
+  // Telegrams on one line, 50 ms apart, characters back to back at 9600 8N1.
+  const BYTE = 10 / 9600;
+  const stream = (tels: number[][], line = 'A', t0 = 0): SerialByte[] =>
+    tels.flatMap((v, k) => v.map((value, i) => ({ t: t0 + k * 0.05 + i * BYTE, value, line })));
+  const asSb = (v: number[]): SerialByte[] => v.map((value, i) => ({ t: i * BYTE, value, line: 'A' }));
+  const hits = (c: number[][]) => huntChecksum(c).map((h) => [h.algo, h.start, h.checkAt]);
+
+  // CRC reference vectors: "123456789" (CRC catalogue check values).
+  const ascii = [...'123456789'].map((c) => c.charCodeAt(0));
+  const crc = (id: string) => ALGOS.find((a) => a.id === id)!.fn(ascii);
+  assert.deepEqual(['crc8', 'crc8maxim', 'ccitt', 'modbus', 'kermit'].map(crc), [0xF4, 0xA1, 0x29B1, 0x4B37, 0x2189], 'CRC reference vectors');
+  checks++;
+
+  // Sony 9-pin: cmd1 (group | 2 data bytes), cmd2, 2 data, sum8 of all four. The decoder agrees.
+  const sony = Array.from({ length: 20 }, () => {
+    const v = [(rb(0, 7) << 4) | 2, rb(), rb(), rb()];
+    return [...v, s8(v)];
+  });
+  assert.ok(sony.every((v) => parseSony9(asSb(v))[0].check === 'ok'), 'synthetic Sony 9-pin frames are valid');
+  assert.deepEqual(hits(sony), [['sum8', 0, 4]], 'hunt: Sony 9-pin sum8 over bytes 0..3');
+  // Pelco-D: sync 0xFF, sum8 of bytes 1..5 at byte 6.
+  const pelco = Array.from({ length: 20 }, () => {
+    const v = [rb(1, 254), rb(), rb(), rb(), rb()];
+    return [0xFF, ...v, s8(v)];
+  });
+  assert.ok(pelco.every((v) => parsePelcoD(asSb(v))[0].check === 'ok'), 'synthetic Pelco-D frames are valid');
+  assert.deepEqual(hits(pelco), [['sum8', 1, 6]], 'hunt: Pelco-D sum8 leaves the sync out');
+  // TSL V4.0: header (0x80 + address), CTRL, 16 characters, -(sum) mod 128, then VBC 0x02 and two
+  // display bytes: the check sits 3 bytes before the end.
+  const tsl = Array.from({ length: 20 }, () => {
+    const v = [0x80 + rb(1, 126), rb(0, 0x3F), ...Array.from({ length: 16 }, () => rb(0x20, 0x7E))];
+    return [...v, -v.reduce((a, b) => a + b, 0) & 0x7F, 0x02, rb(0, 0x3F), rb(0, 0x3F)];
+  });
+  assert.ok(tsl.every((v) => parseTsl(asSb(v))[0].check === 'ok' && parseTsl(asSb(v))[0].proto === 'tsl4'), 'synthetic TSL 4.0 frames are valid');
+  assert.deepEqual(hits(tsl), [['neg7', 0, 18]], 'hunt: TSL 4.0 two\'s complement mod 128 before a 3-byte trailer');
+  // A MODBUS-style frame: CRC-16 low byte first.
+  const mb = Array.from({ length: 10 }, () => {
+    const v = [rb(1, 247), 3, rb(), rb(), 0, rb(1, 8)];
+    const c = ALGOS.find((a) => a.id === 'modbus')!.fn(v);
+    return [...v, c & 0xFF, c >> 8];
+  });
+  const mh = huntChecksum(mb)[0];
+  assert.deepEqual([mh.algo, mh.start, mh.checkAt, mh.width, mh.order], ['modbus', 0, 6, 2, 'le'], 'hunt: MODBUS CRC, low byte first');
+  // Random bytes: no algorithm holds by chance. Constant telegrams: none either (one check value).
+  const noise = Array.from({ length: 50 }, () => Array.from({ length: 8 }, () => rb()));
+  assert.deepEqual(huntChecksum(noise), [], 'hunt: random bytes give no 100 % candidate');
+  assert.deepEqual(huntChecksum([[1, 2, 3], [1, 2, 3], [1, 2, 3]]), [], 'hunt: constant telegrams give no candidate');
+  assert.deepEqual(huntChecksum(sony.slice(0, 2)), [], 'hunt: fewer than minTelegrams');
+  checks += 10;
+
+  // Lengths and first bytes on a mixed stream, split by the decoders' gap rule.
+  const mixed = splitTelegrams(stream([...pelco.slice(0, 3), [0x20, 1, 2, 3, 4], [0x20, 9, 9, 9, 9]]), 9600);
+  assert.deepEqual(lengthHistogram(mixed), [{ len: 7, count: 3 }, { len: 5, count: 2 }], 'length histogram');
+  assert.deepEqual(firstByteStats(mixed), [{ value: 0xFF, count: 3, share: 0.6 }, { value: 0x20, count: 2, share: 0.4 }], 'first-byte stats');
+  assert.deepEqual([...clusters(mixed).keys()], [7, 5], 'clusters by length');
+  checks += 3;
+
+  // Field map: constant sync, counter with wrap, an enum of 3 codes, a varying byte.
+  const fm = fieldMap(splitTelegrams(stream(Array.from({ length: 10 }, (_, k) => [0xAA, (0xFC + k) & 0xFF, [1, 2, 3][k % 3], (k * 37) & 0xFF])), 9600));
+  assert.deepEqual(fm.map((f) => f.kind), ['constant', 'counter', 'enum', 'varying'], 'field map kinds');
+  assert.deepEqual([fm[0].values, fm[2].values], [[0xAA], [1, 2, 3]], 'field map values');
+  checks += 2;
+
+  // Pairing: line A asks, line B answers 2 ms after the request's last character.
+  const req = [0x81, 0x09, 0x04, 0x00, 0xFF], rep = [0x90, 0x50, 0x02, 0xFF];
+  const two = [
+    ...Array.from({ length: 5 }, (_, k) => req.map((value, i) => ({ t: k * 0.05 + i * BYTE, value, line: 'A' }))).flat(),
+    ...Array.from({ length: 5 }, (_, k) => rep.map((value, i) => ({ t: k * 0.05 + 5 * BYTE + 0.002 + i * BYTE, value, line: 'B' }))).flat(),
+  ];
+  const tt = splitTelegrams(two, 9600);
+  const pairs = pairReplies(tt);
+  assert.deepEqual(pairs.map((p) => [p.req.line, p.reply.line]), Array(5).fill(['A', 'B']), 'pairs: every request with its reply, no reply taken as a request');
+  const ls = latencyStats(pairs)!;
+  near(ls.min, 0.002, 1e-9, 'latency min'); near(ls.median, 0.002, 1e-9, 'latency median'); near(ls.max, 0.002, 1e-9, 'latency max');
+  assert.equal(ls.n, 5, 'latency n');
+  assert.equal(latencyStats([]), null, 'latency without pairs');
+  const an = analyze(tt, 9600, '8N1', lineCount(two));
+  assert.deepEqual([an.lines, an.latency?.n, an.clusters.map((c) => c.len)], [2, 5, [4, 5]], 'analysis: two lines, pairs, clusters');
+  assert.equal(JSON.parse(exportJson(an)).clusters[0].fields.length, 4, 'JSON export round-trips');
+  checks += 4;
+
+  // CSV: RFC 4180 quoting, checksum_ok from the cluster's best candidate.
+  assert.deepEqual([csvField('A'), csvField('A,B'), csvField('say "hi"'), csvField('x\ny')], ['A', '"A,B"', '"say ""hi"""', '"x\ny"'], 'CSV quoting');
+  const pt = splitTelegrams(stream([...pelco.slice(0, 4), [0xFF, 1, 2, 3, 4, 5, 0]], 'cam, "left"'), 2400);
+  const csv = exportCsv(pt, analyze(pt.slice(0, 4), 2400, '8N1', 1).clusters).trimEnd().split('\r\n');
+  assert.equal(csv[0], 'time_s,line,len,hex,cluster,checksum_ok', 'CSV header');
+  assert.deepEqual([csv[1].split(',').slice(-2), csv[5].endsWith(',len7,no'), csv[1].includes('"cam, ""left"""')], [['len7', 'yes'], true, true], 'CSV rows');
+  checks += 3;
 }
 
 console.log(`check-logic: ${checks} checks passed`);
