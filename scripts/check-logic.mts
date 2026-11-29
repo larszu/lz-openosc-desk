@@ -10,7 +10,7 @@ import { dmmDiff } from '../src/io/dmm.ts';
 import { genDiff } from '../src/io/gen.ts';
 import { initialTheme, THEMES, unsavedData, useDev } from '../src/store.ts';
 import { decimate, flushPlan, Recording, REC_MAX } from '../src/recording.ts';
-import { csvBaud, eventBytes, lineRoles, parseDecodeCsv, parseDecodeResult, saveState } from '../src/decode/devcsv.ts';
+import { csvBaud, decodeStreams, eventBytes, lineRoles, parseDecodeCsv, parseDecodeResult, saveState } from '../src/decode/devcsv.ts';
 import { dmxTiming, pairLevels, phyCheck, phyValue, serialLine, type PhyRow } from '../src/decode/phy.ts';
 import { autoBaud, autoLevels, decodeLine, decodeUart, differential, fmtByte, levels, lineSources, samplesPerBit, slowNote, type UartCfg } from '../src/decode/uart.ts';
 import type { SerialByte } from '../src/decode/bytes.ts';
@@ -18,6 +18,7 @@ import { dmxSlots, parseDmx } from '../src/protocol/dmx.ts';
 import { gapS, hexOf, hx, telegrams } from '../src/protocol/frame.ts';
 import { ALGOS, analyze, clusters, csvField, diffCaptures, diffEmpty, exportCsv, exportJson, fieldMap, firstByteStats, huntChecksum, latencyStats, lengthHistogram, lineCount, pairReplies, splitTelegrams } from '../src/protocol/explore.ts';
 import { parseHex, PASTE_LINE } from '../src/protocol/hex.ts';
+import { CAPTURE_FORMAT, CAPTURE_VERSION, fromCapture, openCapture, toCapture } from '../src/protocol/capture.ts';
 import { noPortText } from '../src/link.ts';
 import { interpret, PROTOCOLS } from '../src/protocol/index.ts';
 import { parsePelcoD } from '../src/protocol/pelcod.ts';
@@ -2421,6 +2422,86 @@ for (const [s, want, what] of [
   const single = sonyReplyCheck(sonyTiming(parseSony9(alone), alone));
   assert.deepEqual([single.summary, replyCheckLine(single.summary)], [null, ''], 'reply check: nothing without pairs');
   checks += 2;
+}
+
+// --- timed byte capture (src/protocol/capture.ts): save, open, and the timing checks offline -----
+{
+  const bytes: SerialByte[] = [
+    { t: 0.001, value: 0x61, line: 'CH1' }, { t: 1 / 3, value: 0x20, line: 'CH1', err: 'framing' },
+    { t: 0.0005, value: 0x10, line: 'CH2', err: 'parity' }, { t: 0.1 + 0.2, value: 0, line: 'CH2', err: 'break' },
+    { t: 2, value: 255, line: 'paste' },
+  ];
+  const text = toCapture(bytes, { created: '2026-11-29T00:00:00.000Z', firmware: '0.21.19', protocol: 'sony9', lines: [{ name: 'CH1', baud: 38400, frame: '8O1' }, { name: 'CH2' }] });
+  const back = fromCapture(text);
+  assert.ok('bytes' in back, `capture: round trip opens (${'error' in back ? back.error : ''})`);
+  assert.deepEqual(back.bytes, bytes, 'capture: bytes, lines and errors come back the same');
+  assert.ok(back.bytes.every((b, i) => Object.is(b.t, bytes[i].t)), 'capture: times are bit-identical');
+  assert.deepEqual(back.meta, { created: '2026-11-29T00:00:00.000Z', firmware: '0.21.19', protocol: 'sony9', lines: [{ name: 'CH1', baud: 38400, frame: '8O1' }, { name: 'CH2' }, { name: 'paste' }] }, 'capture: meta, a line the meta did not name added');
+  checks += 4;
+
+  // A capture from rows, for the rejections.
+  const doc = (rows: unknown[], over: Record<string, unknown> = {}) =>
+    JSON.stringify({ format: CAPTURE_FORMAT, version: CAPTURE_VERSION, created: '', lines: [{ name: 'CH1' }, { name: 'CH2' }], bytes: rows, ...over });
+  const refused: [string, string, RegExp][] = [
+    ['version 2', doc([], { version: 2 }), /version 2/],
+    ['wrong format', doc([], { format: 'something-else' }), /something-else/],
+    ['value 300', doc([[0, 300, 0]]), /Row 1: value 300/],
+    ['unknown err', doc([[0, 1, 0], [0.1, 1, 0, 'noise']]), /Row 2: unknown error "noise"/],
+    ['line index 5', doc([[0, 1, 5]]), /Row 1: line index 5/],
+    ['t not finite', doc([[null, 1, 0]]), /Row 1: the time/],
+    ['decreasing t', doc([[0.2, 1, 0], [0.1, 2, 1], [0.1, 3, 0]]), /Row 3: the time goes back on line CH1/],
+    ['not JSON', 'hello', /not JSON/],
+  ];
+  for (const [what, t, msg] of refused) {
+    let r: ReturnType<typeof fromCapture> | undefined;
+    assert.doesNotThrow(() => { r = fromCapture(t); }, `capture: ${what} does not throw`);
+    assert.ok(r && 'error' in r && r.error.length > 0, `capture: ${what} is refused`);
+    assert.match((r as { error: string }).error, msg, `capture: ${what} says why`);
+    checks += 3;
+  }
+  // Times may interleave across lines.
+  assert.ok('bytes' in fromCapture(doc([[0.2, 1, 0], [0.1, 2, 1], [0.3, 3, 0]])), 'capture: lines interleave');
+  checks++;
+
+  // The examples: each opens; the Sony one has one late Status Data, the VISCA one is clean, the
+  // DMX one splits into three packets at its BREAKs.
+  const example = (name: string) => {
+    const r = fromCapture(readFileSync(new URL(`../examples/${name}`, import.meta.url), 'utf8'));
+    assert.ok('bytes' in r, `example ${name}: ${'error' in r ? r.error : ''}`);
+    checks++;
+    return r;
+  };
+  const sony = example('sony9-play-status.json');
+  const sonyT = sonyTiming(parseSony9(sony.bytes), sony.bytes);
+  assert.deepEqual([sonyT.summary?.late, sonyT.summary?.missing, sonyT.summary?.pairs, sonyT.note], [1, 0, 17, undefined], 'capture: the late Sony reply is found offline');
+  const tc = timecodeTrack(sonyT.packets, 25, false);
+  assert.deepEqual([tc.summary?.replies, tc.summary?.jumps, tc.summary?.frozen, tc.untimed], [8, 0, 0, undefined], 'capture: timecode runs one frame per 40 ms');
+  const visca = example('visca-zoom.json');
+  const viscaT = viscaTiming(parseVisca(visca.bytes), visca.bytes);
+  assert.deepEqual([viscaTimingBad(viscaT), viscaT.cams[0]?.commands, viscaT.cams[0]?.inquiries], [false, 1, 1], 'capture: VISCA example is on time');
+  const dmx = example('dmx-breaks.json');
+  const dmxP = parseDmx(dmx.bytes);
+  assert.deepEqual(dmxP.map((p) => p.bytes.length), [17, 17, 17], 'capture: DMX example, three packets of START + 16 slots');
+  checks += 4;
+
+  // VISCA with the Completion missing: the camera ACKs, then nothing for over 5 s.
+  const noDone = fromCapture(doc([[0, 0x81, 0], [0.001, 0x01, 0], [0.002, 0x04, 0], [0.003, 0x07, 0], [0.004, 0x02, 0], [0.005, 0xFF, 0],
+    [0.010, 0x90, 1], [0.011, 0x41, 1], [0.012, 0xFF, 1], [6, 0x90, 1], [6.001, 0x50, 1], [6.002, 0xFF, 1]]));
+  assert.ok('bytes' in noDone);
+  const noDoneT = viscaTiming(parseVisca(noDone.bytes), noDone.bytes);
+  assert.ok(viscaTimingBad(noDoneT) && viscaTimingLine(noDoneT).includes('1 missing'), `capture: VISCA missing Completion reported: ${viscaTimingLine(noDoneT)}`);
+  checks += 2;
+
+  // A device decoder CSV opens as the decoder view would read it; a capture keeps its line names.
+  const csvText = readFileSync(new URL('../test/fixtures/DEC00001-dmx512.csv', import.meta.url), 'utf8');
+  const fromCsv = openCapture(csvText, 'DEC00001.CSV');
+  assert.ok('streams' in fromCsv);
+  assert.deepEqual(fromCsv, { streams: decodeStreams(parseDecodeCsv(csvText)), baud: 250_000, protocol: 'dmx', name: 'DEC00001.CSV' }, 'openCapture: a decoder CSV');
+  const opened = openCapture(readFileSync(new URL('../examples/sony9-play-status.json', import.meta.url), 'utf8'), 'x.json');
+  assert.ok('streams' in opened);
+  assert.deepEqual([opened.streams.map((s) => s.line), opened.baud, opened.protocol], [['CH1', 'CH2'], 38400, 'sony9'], 'openCapture: real line names, baud, protocol');
+  assert.ok('error' in openCapture('# format=openosc-decode-events-csv-v9\n', 'x.csv'), 'openCapture: a bad CSV is an error, not a throw');
+  checks += 5;
 }
 
 console.log(`check-logic: ${checks} checks passed`);

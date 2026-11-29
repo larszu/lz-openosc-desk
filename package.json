@@ -37,6 +37,7 @@
     "preview": "vite preview",
     "fallow": "fallow",
     "typecheck": "tsc --noEmit",
+    "examples": "node --import ./scripts/ts-resolve.mjs scripts/examples/make-captures.mts",
     "check": "node scripts/check-asserts.mjs && node --import ./scripts/ts-resolve.mjs scripts/check-logic.mts && node --import ./scripts/ts-resolve.mjs scripts/check-link.mts",
     "desktop": "npm run build && electron .",
     "desktop:dev": "OPENOSC_DEV_URL=http://localhost:4199 electron .",

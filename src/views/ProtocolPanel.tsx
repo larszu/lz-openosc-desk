@@ -1,6 +1,9 @@
 import { clsx } from 'clsx';
-import { memo, useMemo, useState } from 'react';
+import { Download, FolderOpen, X } from 'lucide-react';
+import { memo, useMemo, useRef, useState } from 'react';
 import type { SerialByte } from '../decode/bytes';
+import * as io from '../io';
+import { openCapture, toCapture } from '../protocol/capture';
 import { dmxSlots } from '../protocol/dmx';
 import { hexOf } from '../protocol/frame';
 import { parseHex } from '../protocol/hex';
@@ -11,7 +14,8 @@ import { tallyText, tslState } from '../protocol/tsl';
 import { viscaTiming, viscaTimingBad, viscaTimingLine, type ViscaTiming } from '../protocol/viscatiming';
 import { interpret, PROTOCOLS } from '../protocol';
 import type { Packet, PacketKind } from '../protocol/types';
-import { Panel, Select } from '../ui';
+import { useDev } from '../store';
+import { Btn, Panel, Select } from '../ui';
 import { ExploreSection } from './ExploreSection';
 import { RdmTable } from './RdmTable';
 import { ViscaTable } from './ViscaTable';
@@ -45,11 +49,17 @@ function merge(streams: { line: string; bytes: SerialByte[] }[]): SerialByte[] {
   return streams.flatMap((s) => (s.bytes.every((b) => b.line === s.line) ? s.bytes : s.bytes.map((b) => ({ ...b, line: s.line }))));
 }
 
+type Stream = { line: string; bytes: SerialByte[] };
+// A capture file opened offline: it stands in for the live streams until closed.
+type Offline = { name: string; streams: Stream[]; baud?: number; protocol?: string };
+
 // Reads decoded serial lines as a broadcast/AV protocol. Pasted hex replaces the streams, so a
 // protocol can be tried without a device. baud: the lines' rate, for the idle gap between telegrams.
 // memo: the Scope view re-renders on every status poll; the table and the DMX grid need not.
-export const ProtocolPanel = memo(function ProtocolPanel({ streams, baud }: { streams: { line: string; bytes: SerialByte[] }[]; baud?: number }) {
+export const ProtocolPanel = memo(function ProtocolPanel(live: { streams: Stream[]; baud?: number }) {
   const [proto, setProto] = useState<ProtoChoice>('sony9');
+  const { offline, open, close } = useOffline(setProto);
+  const { streams, baud } = offline ?? live;
   const [kind, setKind] = useState<PacketKind | 'all'>('all');
   const [paste, setPaste] = useState('');
   const [pickBaud, setPickBaud] = useState(9600);
@@ -89,7 +99,10 @@ export const ProtocolPanel = memo(function ProtocolPanel({ streams, baud }: { st
             placeholder="Paste hex to test offline, e.g. 20 01 21 | 20 02 22 (| = next telegram, BRK = DMX break, FE! = framing error)"
             className="min-w-0 flex-1 rounded-md border border-border bg-canvas px-2 py-1 font-mono text-xs text-fg"
           />
-          <Status pasted={!!pasted} bytes={bytes.length} lines={streams.length} info={info} baud={baud} packets={packets} />
+          <Status pasted={!!pasted} offline={!!offline} bytes={bytes.length} lines={streams.length} info={info} baud={baud} packets={packets} />
+          <CaptureBar
+            bytes={bytes} streams={streams} baud={baud} pickBaud={pickBaud} proto={proto} offline={offline} onOpen={open} onClose={close}
+          />
         </div>
         {pasted && 'error' in pasted && <p className="text-xs text-danger">{pasted.error}</p>}
         {/* Pasted hex has no line rate, so no baud note for it. */}
@@ -113,17 +126,71 @@ export const ProtocolPanel = memo(function ProtocolPanel({ streams, baud }: { st
 });
 
 // What the panel is reading: the source, the line rate and, for a decoder, the packet counts.
-function Status({ pasted, bytes, lines, info, baud, packets }: {
-  pasted: boolean; bytes: number; lines: number; info?: (typeof PROTOCOLS)[number]; baud?: number; packets: Packet[];
+function Status({ pasted, offline, bytes, lines, info, baud, packets }: {
+  pasted: boolean; offline: boolean; bytes: number; lines: number; info?: (typeof PROTOCOLS)[number]; baud?: number; packets: Packet[];
 }) {
   const bad = packets.filter((p) => p.check === 'bad').length;
   return (
     <span className="text-muted">
-      {pasted ? 'pasted bytes' : `${bytes} bytes, ${lines} line${lines === 1 ? '' : 's'}`}
+      {pasted ? 'pasted bytes' : `${offline ? 'offline capture: ' : ''}${bytes} bytes, ${lines} line${lines === 1 ? '' : 's'}`}
       {info && <>{' · '}{rateText(info, baud)}
       {' · '}{packets.length} packets{bad > 0 && <span className="text-danger"> · {bad} bad</span>}</>}
     </span>
   );
+}
+
+// Save the bytes on screen with their times, or open a saved capture (or a device decoder CSV) in
+// place of the live lines: the timing checks then run offline. Firmware goes into the file as a
+// note on where it came from.
+function CaptureBar({ bytes, streams, baud, pickBaud, proto, offline, onOpen, onClose }: {
+  bytes: SerialByte[]; streams: Stream[]; baud?: number; pickBaud: number; proto: ProtoChoice; offline: Offline | null;
+  onOpen: (c: Offline) => void; onClose: () => void;
+}) {
+  const firmware = useDev((s) => s.idn?.fw);
+  const pick = useRef<HTMLInputElement>(null);
+  const [error, setError] = useState('');
+  const save = () => {
+    // The rate the decoders used: the lines' own, else the protocol's default, else the workbench pick.
+    const info = PROTOCOLS.find((p) => p.id === proto);
+    const line = { baud: baud ?? info?.defaultBaud ?? pickBaud, frame: info?.frame };
+    const meta = { created: new Date().toISOString(), firmware, protocol: proto, lines: streams.map((s) => ({ name: s.line, ...line })) };
+    io.download(`bytes-${proto}-${Date.now()}.json`, new Blob([toCapture(bytes, meta)], { type: 'application/json' }));
+  };
+  const open = async (file: File | undefined) => {
+    if (!file) return;
+    const c = openCapture(await file.text(), file.name);
+    setError('error' in c ? c.error : '');
+    if (!('error' in c)) onOpen(c);
+  };
+  return (
+    <>
+      <Btn onClick={save} disabled={!bytes.length} title="Save these bytes with their times as JSON, to check the timing again offline"><Download size={13} /> Save capture</Btn>
+      <Btn onClick={() => pick.current?.click()} title="Open a saved capture or a device decoder CSV in place of the live lines"><FolderOpen size={13} /> Open capture…</Btn>
+      <input
+        ref={pick} type="file" accept=".json,.csv" className="hidden" aria-label="Capture file"
+        onChange={(e) => { void open(e.target.files?.[0]); e.target.value = ''; }}
+      />
+      {offline && (
+        <span className="inline-flex items-center gap-1 rounded border border-amber/40 bg-amber/10 px-1.5 py-0.5 text-amber">
+          Offline capture: {offline.name}
+          <button onClick={onClose} title="Close the capture and return to the live lines" className="inline-flex items-center"><X size={12} /> Close</button>
+        </span>
+      )}
+      {error && <p className="basis-full text-xs text-danger">{error}</p>}
+    </>
+  );
+}
+
+// The opened capture, and what opening one does: its protocol becomes the panel's choice when the
+// panel has a decoder (or the workbench) for it.
+function useOffline(setProto: (p: ProtoChoice) => void) {
+  const [offline, setOffline] = useState<Offline | null>(null);
+  const open = (c: Offline) => {
+    setOffline(c);
+    const known = CHOICES.find((x) => x.id === c.protocol);
+    if (known) setProto(known.id);
+  };
+  return { offline, open, close: () => setOffline(null) };
 }
 
 // The decoded packets, newest last.
