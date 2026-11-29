@@ -70,7 +70,10 @@ install, no backend. Your data never leaves your machine.
   reply times and byte gaps are checked against the 9 ms / 10 ms protocol limits. Each reply is
   checked against its command (expected reply type and length, NAK reasons). The timecode the
   deck reports (LTC, VITC, Timer-1) is checked against its transport state at 24, 25, 29.97 DF or
-  30 fps: jumps, frozen time in PLAY, time running in STOP, invalid values and DF violations. VISCA commands
+  30 fps: jumps, frozen time in PLAY, time running in STOP, invalid values and DF violations. With
+  house LTC on the other channel, the deck's reported time is compared with it (offset, lag, drift,
+  freezes and LTC dropouts). The Device Type reply names the deck (Sony, Blackmagic HyperDeck and
+  others) with its 525/625 standard and notes the commands that deck does not support. VISCA commands
   are paired with their ACK and Completion per camera and socket (also on one shared RS-485
   line), with reply times, missing replies and error replies such as Command buffer full. Pan/tilt
   position commands and inquiry replies fill a per-camera state table. RDM discovery
