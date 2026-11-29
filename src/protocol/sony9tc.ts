@@ -3,6 +3,7 @@
 // timecode reader fault or a deck that answers from a stale buffer. Pure: reads the packets of
 // parseSony9 and their times; one line (the deck's) is enough.
 import { addMark, withMarks, type Mark } from './frame';
+import { PASTE_LINE } from './hex';
 import { isTimeReply, sonyTimeOf, type SonyTime } from './sony9';
 import type { Packet } from './types';
 
@@ -15,7 +16,8 @@ export const TC_RATES: { id: TcRate; fps: TcFps; df: boolean }[] = [
 ];
 
 export type TcSummary = { replies: number; jumps: number; frozen: number; moving: number; backwards: number; invalid: number; dfBad: number };
-export type TcTrack = { packets: Packet[]; summary: TcSummary | null; guess?: TcRate };
+// untimed: pasted hex, whose times are part numbers; only the per-reply checks ran.
+export type TcTrack = { packets: Packet[]; summary: TcSummary | null; guess?: TcRate; untimed?: boolean };
 
 // Deviation from the expected advance that still counts as continuous: the deck latches its time
 // once a frame and the reply goes out some ms later, so one poll can read a frame early or late.
@@ -160,18 +162,25 @@ export function timecodeTrack(packets: Packet[], fps: TcFps, dropFrame: boolean)
     }
   }
 
+  // Pasted hex has no byte times (one second per part), so any step would read as a jump or a hold.
+  const untimed = rs.some((r) => r.p.line === PASTE_LINE);
+  if (untimed) return { packets: withMarks(packets, marks), summary: s, untimed };
+
   for (const line of byCommand(rs)) {
     // The first reply that showed the current value: a deck polled faster than its frame rate
-    // repeats a value now and then, so frozen is judged over the whole hold, not one step.
-    let heldSince = line[0];
+    // repeats a value now and then, so frozen is judged over the whole hold, not one step. Every
+    // reply of a frozen hold is marked, but the hold counts once: a deck polled every 10 ms would
+    // otherwise report a hundred freezes for one frozen second.
+    let heldSince = line[0], holdCounted = false;
     line.slice(1).forEach((b, i) => {
       const a = line[i];
       // An invalid time has no frame count to compare; the next valid one starts afresh.
-      if (bad(a) || bad(b)) { heldSince = b; return; }
-      if (advance(a.t, b.t, fps, c.df) !== 0 || a.transport !== b.transport) heldSince = b;
+      if (bad(a) || bad(b)) { heldSince = b; holdCounted = false; return; }
+      if (advance(a.t, b.t, fps, c.df) !== 0 || a.transport !== b.transport) { heldSince = b; holdCounted = false; }
       const f = stepFlag(a, b, heldSince, c);
       if (!f) return;
-      s[f.key]++;
+      if (f.key !== 'frozen' || !holdCounted) s[f.key]++;
+      if (f.key === 'frozen') holdCounted = true;
       addMark(marks, b.p, f.detail, f.info);
     });
   }

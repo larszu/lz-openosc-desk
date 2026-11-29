@@ -15,6 +15,7 @@ export function SonyTcLine({ track, rate, onRate }: { track: TcTrack | null; rat
       <Select label="Timecode rate" value={rate} options={RATE_OPTIONS} onChange={onRate} />
       <span className={tcBad(track.summary) ? 'text-danger' : 'text-muted'}>{text}</span>
       {guess && <span className="text-amber">· looks like {rateLabel(guess)}</span>}
+      {track.untimed && <span className="text-muted">· jumps and freezes need captured byte times; pasted hex has none</span>}
     </div>
   );
 }

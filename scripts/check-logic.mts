@@ -17,7 +17,7 @@ import type { SerialByte } from '../src/decode/bytes.ts';
 import { dmxSlots, parseDmx } from '../src/protocol/dmx.ts';
 import { gapS, hexOf, hx, telegrams } from '../src/protocol/frame.ts';
 import { ALGOS, analyze, clusters, csvField, diffCaptures, diffEmpty, exportCsv, exportJson, fieldMap, firstByteStats, huntChecksum, latencyStats, lengthHistogram, lineCount, pairReplies, splitTelegrams } from '../src/protocol/explore.ts';
-import { parseHex } from '../src/protocol/hex.ts';
+import { parseHex, PASTE_LINE } from '../src/protocol/hex.ts';
 import { noPortText } from '../src/link.ts';
 import { interpret, PROTOCOLS } from '../src/protocol/index.ts';
 import { parsePelcoD } from '../src/protocol/pelcod.ts';
@@ -2235,6 +2235,11 @@ for (const [s, want, what] of [
 
   const frozenBytes = [...status(PLAY, 0, 0), ...run25(5), ...[5, 6, 7].map((k) => ltc(10, 0, 0, 4, 0.02 + k * 0.04)).flat()];
   assert.equal(track(frozenBytes).summary?.frozen, 1, 'tc: a value held over three frames of PLAY is frozen');
+  // Polled every 10 ms, a value held for one second in PLAY is one freeze, though many replies are marked.
+  const fastHold = [...status(PLAY, 0, 0), ...Array.from({ length: 100 }, (_, k) => ltc(10, 0, 0, 4, 0.02 + k * 0.01)).flat()];
+  const fastTrack = track(fastHold);
+  assert.deepEqual([fastTrack.summary?.frozen, fastTrack.packets.filter((p) => p.detail.includes('TC frozen')).length > 50], [1, true], 'tc: one long hold counts once');
+  checks += 1;
   assert.equal(track([...status(STOP, 0, 0), ...run25(10, 0)]).summary?.moving, 0, 'tc: STOP with a steady value passes');
   assert.equal(track([...status(STOP, 0, 0), ...run25(10)]).summary?.moving, 9, 'tc: time running in STOP is flagged');
   assert.equal(track([...status(PLAY, 0, 0), ...run25(5, 1, 10), ...ltc(10, 0, 0, 2, 0.3)]).summary?.backwards, 1, 'tc: backwards in PLAY');
@@ -2267,6 +2272,13 @@ for (const [s, want, what] of [
   assert.equal(tcLine({ packets: [], summary: { replies: 1, jumps: 1, frozen: 0, moving: 0, backwards: 0, invalid: 0, dfBad: 0 } }), '1 time reply, 1 jump, 0 frozen', 'tcLine: singular');
   assert.equal(tcLine(timecodeTrack(parseSony9(tel([0x20, 0x01], 'A', 0)), 25, false)), '', 'tcLine: no time replies, no line');
   checks += 3;
+
+  // Pasted hex: one second per part, so only the per-reply checks run.
+  const pasted = timecodeTrack(parseSony9([...status(PLAY, 0, 0), ...[1, 2, 3, 4].flatMap((k) => ltc(10, 0, 0, 0, k))].map((b) => ({ ...b, line: PASTE_LINE }))), 25, false);
+  assert.deepEqual([pasted.untimed, pasted.summary?.frozen, pasted.summary?.replies, pasted.guess], [true, 0, 4, undefined], 'tc: pasted hex in PLAY checks no motion');
+  const pastedBad = timecodeTrack(parseSony9(tel([0x74, 0x04, 0x0A, 0, 0, 0x10], PASTE_LINE, 0)), 25, false);
+  assert.equal(pastedBad.summary?.invalid, 1, 'tc: pasted hex still checks the value');
+  checks += 2;
 }
 
 // --- connect with no device: only the desktop shell (no picker) reports it ----------------------
