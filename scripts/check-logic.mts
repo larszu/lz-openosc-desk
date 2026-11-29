@@ -2400,10 +2400,11 @@ for (const [s, want, what] of [
   assert.deepEqual([st[0].preset, st[0].pan.dir], [{ op: 'goto', n: 5 }, 'left'], 'pelco state: D go to preset 5, motion kept');
   assert.deepEqual(pState(pTel(2, 0, 0x07, 0, 5))[0].preset, { op: 'goto', n: 5 }, 'pelco state: P go to preset 5');
   assert.equal(pState(pTel(0, 0, 0x07, 0, 0x21))[0].preset, null, 'pelco state: P Flip is not a preset');
+  assert.deepEqual([dState(dTel(1, 0, 0x07, 0, 0x21))[0].preset, dState(dTel(1, 0, 0x07, 0, 0x22))[0].last?.name], [null, 'Zero Pan Position'], 'pelco state: D Flip / Zero Pan are not presets');
   st = dState(dTel(1, 0, 0x09, 0, 2), dTel(1, 0, 0x09, 0, 3), dTel(1, 0, 0x0B, 0, 2));
   assert.deepEqual(st[0].aux, { 2: false, 3: true }, 'pelco state: D aux set and clear');
   assert.deepEqual(pState(pTel(0, 0, 0x09, 0, 2))[0].aux, {}, 'pelco state: P 0x09 is auto scan, not aux');
-  checks += 5;
+  checks += 6;
 
   // A bad checksum changes nothing and counts against its address.
   st = dState(dTel(1, 0, 0x04, 0x10, 0), dTel(1, 0, 0, 0, 0, true), dTel(3, 0, 0x02, 0x10, 0, true));

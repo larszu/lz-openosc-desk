@@ -3,6 +3,7 @@
 // sum of bytes 2..6 (the sync byte is left out).
 import type { SerialByte } from '../decode/bytes';
 import { byteTime, hx, resync, sum8, telegrams, toPackets, whyBad, type Draft } from './frame';
+import { GOTO_SPECIAL } from './pelcop';
 import type { Packet } from './types';
 
 export const PELCOD_LINE = { baud: 2400, frame: '8N1' } as const;
@@ -29,6 +30,8 @@ const speed = (s: number) => (s === PELCOD_TURBO ? 'turbo' : `0x${hx(s)}`);
 
 function describe([, addr, c1, c2, d1, d2]: number[]): { name: string; detail: string } {
   const at = `address ${addr}`;
+  // Go To Preset 0x21/0x22 are Flip and Go To Zero Pan in the D manual's extended table too.
+  if (c2 === 0x07 && GOTO_SPECIAL[d2]) return { name: GOTO_SPECIAL[d2], detail: at };
   if (c2 & 0x01) {
     const name = PELCOD_EXTENDED[c2] ?? `Extended 0x${hx(c2)}`;
     return { name, detail: [at, ARG[c2] ? `${ARG[c2]} ${d2}` : `data 0x${hx(d1)} 0x${hx(d2)}`].join(' · ') };

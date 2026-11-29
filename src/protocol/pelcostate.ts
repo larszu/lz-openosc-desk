@@ -74,6 +74,10 @@ const PL = {
 // Pelco-P only on pan, its tilt speed has no turbo value.
 const spd = (moving: boolean, s: number, turbo: number | null): Speed => (!moving ? null : s === turbo ? 'turbo' : s);
 
+// An extended command (odd code byte) and its argument. Go To Preset 0x21/0x22 are Flip and Zero
+// Pan in both manuals, fixed functions rather than stored presets: code -1 matches no field.
+const ext = (c: number, arg: number, gotoCode: number) => (!(c & 0x01) ? null : c === gotoCode && P.GOTO_SPECIAL[arg] ? { code: -1, arg } : { code: c, arg });
+
 const LAYOUTS: Record<'pelcod' | 'pelcop', Layout> = {
   // FF addr c1 c2 d1 d2 sum; extended: c2 odd, argument in d2.
   pelcod: {
@@ -86,7 +90,7 @@ const LAYOUTS: Record<'pelcod' | 'pelcop', Layout> = {
         iris: dir(c1, [DL.open, 'open'], [DL.close, 'close']),
       };
     },
-    extended: ([, , , c2, , d2]) => (c2 & 0x01 ? { code: c2, arg: d2 } : null),
+    extended: ([, , , c2, , d2]) => ext(c2, d2, code(D.PELCOD_EXTENDED, 'Go To Preset')),
     presetOps: { [code(D.PELCOD_EXTENDED, 'Set Preset')]: 'set', [code(D.PELCOD_EXTENDED, 'Clear Preset')]: 'clear', [code(D.PELCOD_EXTENDED, 'Go To Preset')]: 'goto' },
     aux: { [code(D.PELCOD_EXTENDED, 'Set Aux')]: true, [code(D.PELCOD_EXTENDED, 'Clear Aux')]: false },
   },
@@ -101,8 +105,7 @@ const LAYOUTS: Record<'pelcod' | 'pelcop', Layout> = {
         iris: dir(d1, [PL.open, 'open'], [PL.close, 'close']),
       };
     },
-    // Go To Preset 0x21/0x22 are Flip and Zero Pan, fixed functions rather than stored presets.
-    extended: ([, , , d2, , d4]) => (!(d2 & 0x01) ? null : d2 === code(P.PELCOP_EXTENDED, 'Go To Preset') && P.GOTO_SPECIAL[d4] ? { code: -1, arg: d4 } : { code: d2, arg: d4 }),
+    extended: ([, , , d2, , d4]) => ext(d2, d4, code(P.PELCOP_EXTENDED, 'Go To Preset')),
     presetOps: { [code(P.PELCOP_EXTENDED, 'Set Preset')]: 'set', [code(P.PELCOP_EXTENDED, 'Clear Preset')]: 'clear', [code(P.PELCOP_EXTENDED, 'Go To Preset')]: 'goto' },
     aux: {},
   },
