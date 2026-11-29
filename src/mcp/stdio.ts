@@ -115,13 +115,13 @@ async function main() {
   if (!(await serial.getPorts()).length) die('No ZT703S/ZT706S found on USB (VID 0483, PID 572A). Check the cable and Settings → Files & USB on the device, or pass --port <path>.', 2);
 
   const fw = declineOldFirmware();
-  logErrors();
   await connect();
   if (get().link !== 'connected') {
     const busy = serial.ports.map((p) => busyMessage(p.lastError)).find(Boolean);
     die(busy ?? fw.reason ?? get().error ?? 'Connect failed.', busy ? 3 : 1);
   }
   log(`connected: ${describe()}`);
+  logErrors(); // from here on: a failed connect is reported once, by die()
   keepConnected();
 
   const { version } = JSON.parse(await readFile(path.join(ROOT, 'package.json'), 'utf8')) as { version: string };

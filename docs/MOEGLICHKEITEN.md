@@ -36,6 +36,7 @@ Teardown: [Kerry Wong](http://www.kerrywong.com/2024/05/11/teardown-pictures-of-
 ## Fremdsoftware
 
 - Agenten (Claude Code, Claude Desktop) über den MCP-Server der Desktop-App: 127.0.0.1:4200, Token, Schreibsperre; Werkzeuge siehe README „Use with Claude (MCP)“.
+- Ohne App: derselbe Werkzeugsatz als stdio-Server (`dist-mcp/stdio.mjs`, öffnet den USB-Port selbst, `LZ_OSC_MCP_READONLY=1` als Schreibsperre). App und stdio-Server schließen sich aus: der Port ist exklusiv.
 - ngscopeclient über die Rigol-DS1052-Emulation (verifiziert seit 0.20.2). HKJ TestController (OWON XDM1041) und sigrok `rigol-ds` denkbar, ungetestet.
 - Kein sigrok-Treiber für den ZT703S.
 
