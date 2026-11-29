@@ -1,29 +1,36 @@
 // Remote front panel (#7): panel keys over SYSTem:KEY and the device screen (DISP:DATA?) for the mirror.
-import { holdMs, keyCommand, type PanelKeyId } from '../panel';
+import { TIMEBASES } from '../device';
+import { holdMs, keyCommand, keyTimeout, type PanelKeyId } from '../panel';
 import { ctl, errText, fail, get, link } from './core';
 import { readGen } from './gen';
 import { rereadScope, withReadsPaused } from './scope';
 
 // One press at a time: the firmware refuses a second SYSTem:KEY (-221) until the first is released and
 // handled, and *OPC? answers exactly then. The batch holds the link for the key's hold time.
+// In the scope the live reads pause and the held frame is let go (WAV:SNAP) first: while the USB host holds
+// a frame the AUTO key's Auto Setup is refused ("release USB waveform"), and frames read during it make it fail.
 export async function pressKey(key: PanelKeyId, long: boolean): Promise<boolean> {
   const ms = holdMs(key, long);
   const cmd = keyCommand(key, long, ms);
-  if (key === 'MODE') return pressMode(cmd);
-  const ok = await ctl([cmd, '*OPC?'], ms + 3000);
-  // The key acted behind the app: read the device's settings back instead of trusting the store.
-  rereadScope();
-  if (get().mode === 'gen') await readGen(true);
-  return ok;
+  const scope = get().profile === 'DS1052';
+  const send = async () => {
+    if (key === 'MODE') return pressMode(scope ? ['WAV:SNAP', cmd] : [cmd]);
+    const ok = await ctl([...(scope ? ['WAV:SNAP'] : []), cmd, '*OPC?'], keyTimeout(ms, TIMEBASES[get().scope.tb] * 10 * 1000));
+    // The key acted behind the app: read the device's settings back instead of trusting the store.
+    rereadScope();
+    if (get().mode === 'gen') await readGen(true);
+    return ok;
+  };
+  return scope ? withReadsPaused(send) : send();
 }
 
-// MODE switching the instrument re-enumerates USB, so its reply (and SYST:ERR?) may never come: sent
-// alone, a timeout is no error. A dropped port then reports itself through the link's close.
-async function pressMode(cmd: string): Promise<boolean> {
+// MODE switching the instrument re-enumerates USB, so no reply (not even SYST:ERR?) is asked for: the
+// lines go out and the press is done. A dropped port then reports itself through the link's close.
+async function pressMode(cmds: string[]): Promise<boolean> {
   try {
-    await link.run([cmd], 2000);
+    await link.run(cmds);
   } catch {
-    // reply lost to the reconnect
+    // the port went away under the write
   }
   return true;
 }

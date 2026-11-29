@@ -41,9 +41,20 @@ export function keyCommand(key: PanelKeyId, long: boolean, ms = holdMs(key, long
 // REL held past the device's power-off hold (1, 1.5 or 2 s in Settings → Device → Power) powers it off;
 // MODE switching the instrument re-enumerates USB, and the reply is lost.
 export function needsConfirm(key: PanelKeyId, ms: number): string | null {
+  // From LongHoldMs on, REL's long press itself powers off, whatever the setting (controller.cpp).
+  if (key === 'REL' && ms >= 2000) return `A long REL press (${(ms / 1000).toFixed(1)} s) powers the device off. Press it anyway?`;
   if (key === 'REL' && ms >= 1000) return `Holding REL for ${(ms / 1000).toFixed(1)} s can power the device off (power-off hold is 1, 1.5 or 2 s on the device). Press it anyway?`;
   if (key === 'MODE') return 'MODE can switch the instrument and reconnect USB: the reply is lost and the link may drop, then connect again. Press MODE anyway?';
   return null;
+}
+
+// How long to wait for '*OPC?' after a press. The firmware parses *OPC? while the key is still held, so its
+// deadline is max(10 s, sweep + 2 s, KeyMaxMs + 2 s) (scpi/common.cpp, backend operationTimeoutMs): a key
+// that starts Auto Setup or a meter restore keeps *OPC? open that long. Waiting less would time out a press
+// that worked and resync the link; 3 s of margin on top. sweepMs: the scope's 10 divisions.
+export function keyTimeout(ms: number, sweepMs: number): number {
+  const sweep = Number.isFinite(sweepMs) ? Math.max(0, sweepMs) : 0;
+  return Math.max(10000, sweep + 2000, KEY_MAX_MS + 2000, ms) + 3000;
 }
 
 // What a keydown presses: Shift makes it a long press. Keys typed into a field, held-down repeats and
