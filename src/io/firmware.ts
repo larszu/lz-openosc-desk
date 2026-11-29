@@ -5,7 +5,7 @@
 import { crc32, errCode, parseUplEnd, uploadLine, uploadPlan, uplError, UPL_CHUNK, updatePath, type Release } from '../firmware/image';
 import { matches, sleep, type Run } from '../link';
 import { get, link, stopLoop } from './core';
-import { connect, enterRecovery } from './index';
+import { connect, enterRecovery, resumeLoop } from './index';
 
 export type StageResult = { volume: string; ejected: boolean; note?: string };
 // What electron/preload.cjs exposes; absent in the browser / PWA build.
@@ -38,13 +38,17 @@ const RETRIES = 200;
 // talk between the blocks (the scope loop is stopped first). Never stops in the middle of a block.
 async function sendBlocks(run: Run, name: string, bytes: Uint8Array, progress: Progress) {
   const plan = uploadPlan(bytes.length);
-  let retries = 0, restarts = 0;
+  let retries = 0, restarts = 0, busy = false;
   for (let i = 0; i < plan.length;) {
     const at = plan[i];
     const [e] = await run([uploadLine(name, at, bytes.subarray(at, at + UPL_CHUNK)), 'SYST:ERR?'], 10000);
     const { action, text } = uplError(errCode(e.text ?? ''));
-    if (action === 'ok') { progress('Uploading', ++i, plan.length); continue; }
+    if (action === 'ok') { busy = false; progress('Uploading', ++i, plan.length); continue; }
     await run(['*CLS']); // the next SYST:ERR? answers for the next block only
+    // -200 is also a failed FAT write (a full volume), which cancels the upload: the retry then gets
+    // -222. Uploading the whole image again would only fill the volume again.
+    if (action === 'restart' && busy) throw new Error(`The device could not write the file (full volume?) (block at ${at}: ${e.text})`);
+    busy = action === 'retry';
     if (action === 'retry' && ++retries <= RETRIES) { await sleep(RETRY_MS); continue; }
     if (action === 'restart' && ++restarts <= 2) { i = 0; continue; } // offset 0 starts the .TMP afresh
     throw new Error(`${text} (block at ${at}: ${e.text})`);
@@ -68,12 +72,17 @@ async function closeUpload(run: Run, bytes: Uint8Array) {
 
 export async function uploadImage(name: string, bytes: Uint8Array, progress: Progress) {
   await stopLoop();
-  await link.tx(async (run) => {
-    await run(['*CLS']);
-    await sendBlocks(run, name, bytes, progress);
-    progress('Checking on the device');
-    await closeUpload(run, bytes);
-  });
+  try {
+    await link.tx(async (run) => {
+      await run(['*CLS']);
+      await sendBlocks(run, name, bytes, progress);
+      progress('Checking on the device');
+      await closeUpload(run, bytes);
+    });
+  } catch (e) {
+    resumeLoop(); // nothing was installed: the views poll again
+    throw e;
+  }
 }
 
 const OLD_RECOVERY = 'Your Recovery is older than this command and stopped in its menu: press UPDATE FIRMWARE → file → F3 → START APPLICATION';
@@ -85,7 +94,7 @@ export async function installA(name: string, bytes: Uint8Array, progress: Progre
   const old = link.port;
   const err = await enterRecovery(`SYST:REC:INST "${name}"`);
   if (err && !err.startsWith('0,')) throw new Error(`Install refused: ${err}`);
-  if (!(await until(() => link.closed, 30000))) throw new Error('The device did not restart into Recovery');
+  if (!(await until(() => link.closed, 30000))) { resumeLoop(); throw new Error('The device did not restart into Recovery'); }
   progress('Recovery installs the image (up to 2 minutes)');
   const back = await until(async () => (await navigator.serial!.getPorts()).some((p) => p !== old && matches(p)), 120000);
   if (!back) throw new Error(OLD_RECOVERY);
