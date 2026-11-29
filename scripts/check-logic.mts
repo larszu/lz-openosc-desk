@@ -23,8 +23,9 @@ import { interpret, PROTOCOLS } from '../src/protocol/index.ts';
 import { parsePelcoD } from '../src/protocol/pelcod.ts';
 import { parsePelcoP } from '../src/protocol/pelcop.ts';
 import { identifyProtocol } from '../src/protocol/identify.ts';
-import { parseSony9 } from '../src/protocol/sony9.ts';
+import { parseSony9, sonyTimeOf } from '../src/protocol/sony9.ts';
 import { sonyTiming, timingLine } from '../src/protocol/sony9timing.ts';
+import { tcLine, timecodeTrack } from '../src/protocol/sony9tc.ts';
 import { parseTsl, parseTsl5, tallyText, TSL_RECENT, tslState } from '../src/protocol/tsl.ts';
 import { parseVisca } from '../src/protocol/visca.ts';
 import { rdmParam, rdmResponders } from '../src/protocol/rdmparam.ts';
@@ -2199,6 +2200,73 @@ for (const [s, want, what] of [
   const fe = sb(fixtures[0][1]); fe[1].err = 'parity';
   assert.match(identifyProtocol(fe).candidates[0].reason, /1 parity\/framing error: check the line's baud and frame setting$/, 'identify: line errors hint at the frame setting');
   checks += 10;
+}
+
+// --- Sony 9-pin timecode continuity (src/protocol/sony9tc.ts): the deck's time against its transport
+{
+  const bt = 11 / 38400;
+  // A telegram with its sum8 checksum, as timed bytes on one line.
+  const tel = (v: number[], line: string, t0: number): SerialByte[] =>
+    [...v, v.reduce((a, b) => a + b, 0) & 0xFF].map((value, i) => ({ value, line, t: t0 + i * bt }));
+  const bcd = (n: number) => ((n / 10) | 0) << 4 | n % 10;
+  // 74 04 LTC time; flags: 0x40 drop frame, 0x80 colour frame on the frames byte.
+  const ltc = (h: number, m: number, s: number, f: number, t: number, flags = 0) =>
+    tel([0x74, 0x04, bcd(f) | flags, bcd(s), bcd(m), bcd(h)], 'B', t);
+  // 61 20 03 (bytes 0..2) from the controller, 73 20 with status bytes 1 and 2 from the deck.
+  const status = (b1: number, b2: number, t: number) => [...tel([0x61, 0x20, 0x03], 'A', t), ...tel([0x73, 0x20, 0x00, b1, b2], 'B', t + 0.005)];
+  const PLAY = 0x01, STOP = 0x20;
+  // n replies 40 ms apart from 10:00:00:00 at 25 fps, frame k at step k * per.
+  const run25 = (n: number, per = 1, f0 = 0) => Array.from({ length: n }, (_, k) => {
+    const fr = f0 + k * per;
+    return ltc(10, 0, Math.floor(fr / 25) % 60, fr % 25, 0.02 + k * 0.04);
+  }).flat();
+  const track = (bytes: SerialByte[], fps: 24 | 25 | 30 = 25, df = false) => timecodeTrack(parseSony9(bytes), fps, df);
+
+  const clean = track([...status(PLAY, 0, 0), ...run25(50)]);
+  assert.deepEqual(clean.summary, { replies: 50, jumps: 0, frozen: 0, moving: 0, backwards: 0, invalid: 0, dfBad: 0 }, 'tc: clean 25 fps PLAY run');
+  assert.equal(clean.guess, '25', 'tc: guess 25 from a 25 fps PLAY run');
+  checks += 2;
+
+  // One second missing after reply 10.
+  const jumpBytes = [...status(PLAY, 0, 0), ...run25(10), ...run25(10, 1, 35).map((b) => ({ ...b, t: b.t + 0.4 }))];
+  const jumped = track(jumpBytes);
+  assert.deepEqual([jumped.summary?.jumps, jumped.packets.filter((p) => p.detail.includes('TC jump')).map((p) => p.detail)], [1, ['10:00:01:10 · TC jump +25 fr']], 'tc: one-second jump flagged');
+  checks++;
+
+  const frozenBytes = [...status(PLAY, 0, 0), ...run25(5), ...[5, 6, 7].map((k) => ltc(10, 0, 0, 4, 0.02 + k * 0.04)).flat()];
+  assert.equal(track(frozenBytes).summary?.frozen, 1, 'tc: a value held over three frames of PLAY is frozen');
+  assert.equal(track([...status(STOP, 0, 0), ...run25(10, 0)]).summary?.moving, 0, 'tc: STOP with a steady value passes');
+  assert.equal(track([...status(STOP, 0, 0), ...run25(10)]).summary?.moving, 9, 'tc: time running in STOP is flagged');
+  assert.equal(track([...status(PLAY, 0, 0), ...run25(5, 1, 10), ...ltc(10, 0, 0, 2, 0.3)]).summary?.backwards, 1, 'tc: backwards in PLAY');
+  // No status yet: only the per-reply checks.
+  assert.deepEqual(track(run25(10, 0)).summary, { replies: 10, jumps: 0, frozen: 0, moving: 0, backwards: 0, invalid: 0, dfBad: 0 }, 'tc: unknown transport checks no motion');
+  checks += 5;
+
+  // 29.97 DF across the minute: 00:00:59;28, ;29, 00:01:00;02 (00 and 01 are left out), 33.4 ms apart.
+  const dfStep = 1001 / 30000, DF = 0x40;
+  const dfRun = [...status(PLAY, 0, 0), ...ltc(0, 0, 59, 28, 0.02, DF), ...ltc(0, 0, 59, 29, 0.02 + dfStep, DF), ...ltc(0, 1, 0, 2, 0.02 + 2 * dfStep, DF), ...ltc(0, 1, 0, 3, 0.02 + 3 * dfStep, DF)];
+  const dfTrack = track(dfRun, 30, true);
+  assert.deepEqual([dfTrack.summary?.jumps, dfTrack.summary?.dfBad, dfTrack.summary?.invalid], [0, 0, 0], 'tc: 29.97 DF across a minute passes');
+  assert.equal(dfTrack.guess, '29.97 DF', 'tc: DF flag and a 29.97 rate guess 29.97 DF');
+  assert.equal(track([...status(PLAY, 0, 0), ...ltc(0, 1, 0, 0, 0.02, DF)], 30, true).summary?.dfBad, 1, 'tc: DF frame 00 at minute 1 is flagged');
+  assert.equal(track(ltc(0, 10, 0, 0, 0.02, DF), 30, true).summary?.dfBad, 0, 'tc: DF frame 00 at minute 10 exists');
+  checks += 4;
+
+  // Frames byte 0x0A: units digit 10.
+  const badBcd = track(tel([0x74, 0x04, 0x0A, 0x00, 0x00, 0x10], 'B', 0));
+  assert.deepEqual([badBcd.summary?.invalid, badBcd.packets[0].detail], [1, '10:00:00:10 · TC invalid'], 'tc: invalid BCD flagged');
+  assert.equal(track(ltc(1, 0, 0, 27, 0)).summary?.invalid, 1, 'tc: frame 27 is invalid at 25 fps');
+  checks += 2;
+
+  assert.deepEqual(sonyTimeOf([0x40 | 0x12, 0x80 | 0x34, 0x56, 0x07]), { h: 7, m: 56, s: 34, f: 12, df: true, cf: false, field: true, badBcd: false }, 'sonyTimeOf: DF and field flags');
+  assert.deepEqual([sonyTimeOf([0x80, 0, 0, 0]).cf, sonyTimeOf([0x80, 0, 0, 0]).df], [true, false], 'sonyTimeOf: CF flag');
+  assert.equal(parseSony9(ltc(1, 2, 3, 4, 0, DF | 0x80))[0].detail, '01:02:03:04 DF CF', 'sony time text names the flags');
+  checks += 3;
+
+  assert.equal(tcLine({ packets: [], summary: { replies: 312, jumps: 2, frozen: 0, moving: 0, backwards: 1, invalid: 0, dfBad: 3 } }), '312 time replies, 2 jumps, 0 frozen, 1 backwards, 3 DF violations', 'tcLine: nonzero extras only');
+  assert.equal(tcLine({ packets: [], summary: { replies: 1, jumps: 1, frozen: 0, moving: 0, backwards: 0, invalid: 0, dfBad: 0 } }), '1 time reply, 1 jump, 0 frozen', 'tcLine: singular');
+  assert.equal(tcLine(timecodeTrack(parseSony9(tel([0x20, 0x01], 'A', 0)), 25, false)), '', 'tcLine: no time replies, no line');
+  checks += 3;
 }
 
 // --- connect with no device: only the desktop shell (no picker) reports it ----------------------
