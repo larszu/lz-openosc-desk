@@ -3093,12 +3093,15 @@ for (const [s, want, what] of [
   const tsl5 = apart(Array(3).fill([0xFE, 0x02, 0x0C, 0, 0, 0, 0, 0, 0x01, 0, 0xC9, 0, 0x02, 0, 0x41, 0x42]));
   const hello = on(Array(6).fill(asc('hello world\r\n')).flat(), 'A', 0);
   const ptzText = on(Array(4).fill(pt('PRESET 1 READY')).flat(), 'A', 0);
-  for (const [name, bytes] of [['TSL 3.1/4.0', tsl31], ['TSL 5.0', tsl5], ['hello world', hello], ['upper-case text', ptzText]] as const) {
+  // VISCA Pan-tiltDrive (81 01 06 01 …): its 06h byte reads as a Panasonic ACK on its own, the rest
+  // of each telegram as rejected bytes, so the score stays 0.
+  const visca = apart(Array(4).fill([0x81, 0x01, 0x06, 0x01, 0x18, 0x14, 0x03, 0x01, 0xFF]));
+  for (const [name, bytes] of [['TSL 3.1/4.0', tsl31], ['TSL 5.0', tsl5], ['hello world', hello], ['upper-case text', ptzText], ['VISCA', visca]] as const) {
     const r = identifyProtocol(bytes);
     assert.ok(r.verdict === 'not-enough' || r.candidates[0].id !== 'panaptz', `panaptz identify: ${name} is not Panasonic PTZ (${r.candidates[0].id} ${r.candidates[0].score})`);
     assert.equal(r.candidates.find((c) => c.id === 'panaptz')?.score, 0, `panaptz identify: ${name} scores 0 as Panasonic PTZ`);
   }
-  checks += 8;
+  checks += 10;
 
   // interpret() through pasted hex, as the panel and the MCP interpret tool call it.
   const hexIn = parseHex(`${hexOf(pt('#PTS7550'))} | ${hexOf(pt('pTS7550'))}`);
