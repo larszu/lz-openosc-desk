@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import type { SerialByte } from '../decode/bytes';
 import { identifyProtocol, NOT_ENOUGH_TEXT, type Candidate } from '../protocol/identify';
 import { Btn } from '../ui';
+import { SetupDecoderButton } from './DecoderSetup';
 
 type Id = Candidate['id'];
 
@@ -29,6 +30,7 @@ export function IdentifyBar({ bytes, baud, current, onPick }: {
           <span className="text-muted">{c.reason}</span>
           {c.baudNote && <span className="text-amber">{c.baudNote}</span>}
           <Btn onClick={() => onPick(c.id)} disabled={c.id === current}>Switch</Btn>
+          <SetupDecoderButton id={c.id} label={c.label} baud={asked?.baud} />
         </div>
       ))}
     </div>

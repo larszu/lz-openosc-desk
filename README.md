@@ -67,6 +67,10 @@ install, no backend. Your data never leaves your machine.
 - **The device's own decoder on a big screen** (UART, RS-232, RS-485, DMX512 and more): status,
   counters, an event table and timeline, with plain hints when the record can't be decoded.
   Export the result as the same CSV the device writes, or save it on the device.
+- **Set up the device's decoder from the app** on firmware that takes `DEC:` settings over SCPI
+  (bve/OpenOSC a9afd46 and later): protocol, framing, thresholds and presets for Sony 9-pin, VISCA,
+  Pelco-D, TSL 3.1 and DMX512, with the exact commands shown. On 0.21.19 the decoder is set up on
+  the instrument (Analyze → Decoder) and the app reads it.
 - **Decode both directions of an RS-422 link at once**: CH1 and CH2 as two lines, or CH1−CH2 as
   a pair, with automatic levels and baud rate, parity, stop bits, breaks and framing errors.
 - **Read the bytes as studio protocols**: Sony 9-pin, VISCA, Pelco-D, Pelco-P, TSL UMD 3.1/4.0/5.0 and
@@ -163,7 +167,7 @@ Claude Desktop (`claude_desktop_config.json`, through the `mcp-remote` bridge):
 - **This computer only.** The server listens on 127.0.0.1 and refuses requests without the token.
 - **Tools:** `identify`, `set_mode`, `dmm_read`, `dmm_configure`, `dmm_log`, `scope_settings`,
   `scope_capture`, `scope_measure`, `screenshot`, `files_list`, `files_get` (read-only),
-  `press_key`, `decoder_results`, `interpret`, `generator_set` and `scpi` (raw).
+  `press_key`, `decoder_results`, `decoder_setup`, `interpret`, `generator_set` and `scpi` (raw).
 - **Safety:** **Block agent writes** in the panel makes every changing call fail; reads keep
   working. Switching the generator output on and pressing MODE need the agent's explicit
   `confirm`, a long REL press (power off) is refused, and raw SCPI runs queries freely but needs

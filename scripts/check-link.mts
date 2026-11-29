@@ -1352,6 +1352,7 @@ async function runBode(setup: (st: ReturnType<typeof fakeBode>['st']) => void, s
   const dev = fakePort((c) => {
     if (c === 'DEC:STAT?') { polls++; return '1'; }
     if (c === 'SYST:ERR?') { const e = lastErr; lastErr = '0,"No error"'; return e; }
+    if (c === 'DEC:UART:BAUD?') { lastErr = '-113,"Undefined header"'; return 'NAN'; } // the setup probe, as 0.21.19 answers it
     return c === 'DEC:PROT?' ? 'DMX512' : c === 'DEC:RES?' ? res() : c === 'DEC:DATA?' ? data() : null;
   });
   const fetches = () => dev.written.filter((c) => c === 'DEC:DATA?').length;
@@ -1473,6 +1474,69 @@ async function runBode(setup: (st: ReturnType<typeof fakeBode>['st']) => void, s
   await link.close();
   useDev.setState({ link: 'disconnected' });
   checks += 21;
+}
+
+// --- decoder_setup (#104): 0.21.19 refuses DEC: settings (-113) and the tool sends none; firmware with the
+// setter gets only the changed lines, the protocol last, one SYST:ERR? each; a refusal stops the batch ---
+{
+  const DEFAULTS: Record<string, string> = {
+    'DEC:STAT': '0', 'DEC:PROT': 'OFF', 'DEC:THR:CHAN1': '1.650', 'DEC:THR:CHAN2': '1.650', 'DEC:HYST:MODE': 'AUTO', 'DEC:HYST': '0.200',
+    'DEC:UART:BAUD': '115200', 'DEC:UART:BITS': '8', 'DEC:UART:PAR': 'NONE', 'DEC:UART:STOP': '1', 'DEC:UART:BITO': 'LSBF',
+    'DEC:RS485:SOUR': 'DIFF', 'DEC:RS485:POL': 'NORM', 'DEC:RS485:THR': '0.000',
+  };
+  let setter = false, refuse = '';
+  const state = { ...DEFAULTS }, OK = '0,"No error"';
+  const queue: string[] = []; // the error queue, newest last; SYST:ERR? reads the oldest
+  const dev = fakePort((c) => {
+    switch (c) {
+      case '*CLS': queue.length = 0; return null;
+      case 'SYST:ERR?': return queue.shift() ?? OK;
+      case 'DEC:RES?': queue.push('-230,"Data corrupt or stale"'); return 'NAN';
+    }
+    const [head, arg] = c.split(' ');
+    if (head.endsWith('?')) {
+      const k = head.slice(0, -1);
+      if (k === 'DEC:STAT' || k === 'DEC:PROT') return state[k];
+      if (!setter || !(k in state)) { queue.push('-113,"Undefined header"'); return 'NAN'; }
+      return state[k];
+    }
+    if (!setter) { queue.push('-113,"Undefined header"'); return null; }
+    if (head === refuse) { queue.push('-222,"Data out of range"'); return null; }
+    if (head === 'DEC:PROT') Object.assign(state, arg === 'OFF' ? { 'DEC:STAT': '0', 'DEC:PROT': 'OFF' } : { 'DEC:STAT': '1', 'DEC:PROT': arg });
+    else state[head] = arg;
+    return null;
+  });
+  const body = (r: { content: { type: string; text?: string }[] }) => JSON.parse(r.content[0].text!);
+  await link.open(dev.port);
+  useDev.setState({ link: 'connected', profile: 'DS1052', model: 'ZT703S', mode: 'decode', idn: { model: 'DS1052', serial: 'T', fw: '0.21.19' } });
+  const old = await runTool('decoder_setup', { preset: 'sony9' });
+  assert.ok(old.isError && /0\.21\.19\) cannot set up the decoder/.test(old.content[0].text!), 'decoder_setup on 0.21.19: a clear refusal');
+  assert.ok(!dev.written.some((c) => /^DEC:\S+ /.test(c)), 'decoder_setup on 0.21.19: no DEC: write was sent');
+  assert.equal(decodeData.setup, false, 'probe on 0.21.19: read-only');
+
+  setter = true;
+  useDev.setState({ idn: { model: 'DS1052', serial: 'T', fw: '0.21.19' } }); // a new connection: probed again
+  useAgent.setState({ locked: true });
+  const locked = await runTool('decoder_setup', { preset: 'sony9' });
+  assert.ok(locked.isError && /blocked/.test(locked.content[0].text!), 'decoder_setup: blocked by the lock');
+  useAgent.setState({ locked: false });
+  const n = dev.written.length;
+  const sony = await runTool('decoder_setup', { preset: 'sony9' });
+  assert.equal(sony.isError, undefined, `decoder_setup sony9: ${sony.content[0].text}`);
+  assert.equal(decodeData.setup, true, 'probe with the setter: setup supported');
+  assert.deepEqual(body(sony).sent, ['*CLS', 'DEC:UART:BAUD 38400', 'SYST:ERR?', 'DEC:UART:PAR ODD', 'SYST:ERR?', 'DEC:PROT RS485', 'SYST:ERR?'], 'decoder_setup: the exact lines, protocol last');
+  assert.deepEqual([body(sony).readback.protocol, body(sony).readback.on, body(sony).readback.baud, body(sony).readback.parity], ['RS485', true, 38400, 'ODD'], 'decoder_setup: the readback');
+  assert.ok(dev.written.slice(n).includes('DEC:UART:BAUD?'), 'decoder_setup reads the device before the diff');
+  const same = await runTool('decoder_setup', { preset: 'sony9' });
+  assert.deepEqual([same.isError, body(same).commands], [undefined, []], 'decoder_setup: nothing to send when the device has it');
+  refuse = 'DEC:UART:BAUD';
+  const bad = await runTool('decoder_setup', { protocol: 'RS485', baud: 9600, parity: 'EVEN', on: false });
+  assert.ok(bad.isError && /DEC:UART:BAUD 9600 refused \(-222\)/.test(bad.content[0].text!), 'decoder_setup: the refused line and its error');
+  assert.ok(!dev.written.includes('DEC:UART:PAR EVEN'), 'decoder_setup: nothing after a refusal');
+  assert.equal(dev.written.filter((c) => c === 'DEC:PROT OFF').length, 1, 'decoder_setup: switching off went first');
+  await link.close();
+  useDev.setState({ link: 'disconnected' });
+  checks += 12;
 }
 
 // --- binary lines (#88): a block is written verbatim and is never a query, whatever its bytes ------

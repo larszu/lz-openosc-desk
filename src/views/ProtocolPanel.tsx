@@ -26,6 +26,7 @@ import { RdmTable } from './RdmTable';
 import { PelcoTable } from './PelcoTable';
 import { ViscaTable } from './ViscaTable';
 import { IdentifyBar } from './IdentifyBar';
+import { SetupDecoderButton } from './DecoderSetup';
 import { SonyDeckLine } from './SonyDeckLine';
 import { SonyTcLine } from './SonyTcLine';
 import { SonyLtcLine } from './SonyLtcLine';
@@ -127,6 +128,7 @@ export const ProtocolPanel = memo(function ProtocolPanel(live: { streams: Stream
         </div>
         {pasted && 'error' in pasted && <p className="text-xs text-danger">{pasted.error}</p>}
         <IdentifyBar bytes={bytes} baud={baud} current={proto} onPick={setProto} />
+        {info && <SetupDecoderButton id={proto} label={info.label} baud={baud} />}
 
         {!info && <ExploreSection bytes={bytes} baud={baud ?? pickBaud} />}
         {info && <PacketTable shown={shown} />}

@@ -41,5 +41,5 @@ Teardown: [Kerry Wong](http://www.kerrywong.com/2024/05/11/teardown-pictures-of-
 
 ## Grenzen der Firmware, die die App umgeht
 
-- Decoder per SCPI nur **lesend** (`DEC:*`), Umweg über `SYST:KEY`. Vorschlag upstream offen.
+- Decoder auf 0.21.19 per SCPI nur **lesend** (`DEC:*`), Einrichtung am Gerät. Firmware mit `DEC:`-Setzbefehlen (bve/OpenOSC a9afd46) richtet die App selbst ein (Decoder-Tab, MCP `decoder_setup`).
 - Der Firmware-Decoder dekodiert eine Leitung bzw. ein Paar. Zwei Richtungen dekodiert die App selbst.

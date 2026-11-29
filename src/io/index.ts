@@ -14,7 +14,7 @@ import { flushScope, forgetWav, scopeLoop } from './scope';
 
 export { download } from './core';
 export { atLimit, clearDmmData, dmmRec, exportDmmLog, liveReading, liveTrig, logMatches, setDmmFunc, setThermocouple, setTrig, shownFunc, startDmmLog, stopDmmLog } from './dmm';
-export { decodeData, exportDecodeCsv, saveDecodeOnDevice } from './decode';
+export { applyPreset, applySetup, decodeData, ensureSetupProbe, exportDecodeCsv, readSetup, saveDecodeOnDevice, type SetupReport } from './decode';
 export { discardSaved, restoreSaved } from './saved';
 export { exportScopeCsv, fetchRecord, scopeAuto, scopeData, scopeForce, scopeRun, scopeSingle, scopeStop } from './scope';
 export { bodeStop, bodeSweep } from './bode';

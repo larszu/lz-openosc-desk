@@ -52,6 +52,7 @@ import { REPOS, repoOf } from '../electron/firmware-repos.cjs';
 import { catQuery, dataQuery, delCmd, fileKind, fmtBytes, nextStart, parseCatalog, parseDeviceScopeCsv, parseSessionCsv, skippedName, type Catalog } from '../src/files.ts';
 import { tcCelsius, tcEmf } from '../src/thermocouple.ts';
 import { BIOS, biosCheck, CORE_MAX, CORES, coresFor, destPath, expectedCoreSha, libraryStatus, parseShaSums, retroGoImageName, romFiles, romProblems, ROM_MAX, safeGameName } from '../src/games/library.ts';
+import { argText, asProtocol, DEC_DEFAULTS, FIELDS, parseFieldInput, parseSetupReplies, PRESETS, presetEdits, presetForProtocol, probeSupports, SETUP_ARGS, setupCommands, setupError, setupFromArgs, setupQueries, shownFields, validateSetup, type DecSettings } from '../src/decode/setup.ts';
 
 let checks = 0;
 const near = (got: number, want: number, tol: number, what: string) => {
@@ -2983,7 +2984,7 @@ for (const [type, volts, junction, what] of [
     for (const [k, p] of Object.entries(t.inputSchema.properties)) assert.ok(p.description, `MCP catalog: ${t.name}.${k} is described`);
     assert.equal(t.annotations.readOnlyHint, !isWrite(t.name, { action: 'set', command: 'RUN' }), `MCP catalog: ${t.name} readOnlyHint matches isWrite`);
   }
-  for (const n of ['identify', 'set_mode', 'dmm_read', 'dmm_configure', 'dmm_log', 'scope_settings', 'scope_capture', 'scope_measure', 'screenshot', 'files_list', 'files_get', 'press_key', 'decoder_results', 'interpret', 'generator_set', 'scpi']) {
+  for (const n of ['identify', 'set_mode', 'dmm_read', 'dmm_configure', 'dmm_log', 'scope_settings', 'scope_capture', 'scope_measure', 'screenshot', 'files_list', 'files_get', 'press_key', 'decoder_results', 'decoder_setup', 'interpret', 'generator_set', 'scpi']) {
     assert.ok(names.includes(n), `MCP catalog: has ${n}`);
   }
   assert.ok(CATALOG.find((t) => t.name === 'dmm_log')!._meta!['lz-openosc-desk/timeoutS'] > 600, 'MCP catalog: dmm_log outlasts its 600 s maximum');
@@ -3459,6 +3460,141 @@ for (const [type, volts, junction, what] of [
   assert.ok(!runsImage('', '0.21.19+RG0.3.0'), 'runsImage: no answer');
   assert.ok(!runsImage('0.21.1', '0.21.19'), 'runsImage: no prefix match');
   checks += 10;
+}
+
+// ---------------------------------------------------------------- decoder setup (DEC:* writes, #104)
+{
+  const from = (edits: Partial<DecSettings>, base: DecSettings = DEC_DEFAULTS) => setupCommands(base, { ...base, ...edits });
+  const preset = (id: string) => presetEdits(PRESETS.find((p) => p.id === id)!);
+  // Each preset from the firmware's defaults: only the lines that differ, the protocol last.
+  const WANT: Record<string, string[]> = {
+    sony9: ['DEC:UART:BAUD 38400', 'DEC:UART:PAR ODD', 'DEC:PROT RS485'],
+    visca: ['DEC:UART:BAUD 9600', 'DEC:PROT RS232'],
+    'pelcod-2400': ['DEC:UART:BAUD 2400', 'DEC:PROT RS485'],
+    'pelcod-4800': ['DEC:UART:BAUD 4800', 'DEC:PROT RS485'],
+    'pelcod-9600': ['DEC:UART:BAUD 9600', 'DEC:PROT RS485'],
+    tsl31: ['DEC:UART:BAUD 38400', 'DEC:UART:PAR EVEN', 'DEC:PROT RS485'],
+    dmx: ['DEC:PROT DMX512'],
+  };
+  assert.deepEqual(PRESETS.map((p) => p.id), Object.keys(WANT), 'PRESETS: the listed ones');
+  for (const p of PRESETS) assert.deepEqual(from(presetEdits(p)), WANT[p.id], `setupCommands: preset ${p.id} from the defaults`);
+  for (const p of PRESETS) assert.deepEqual(validateSetup({ ...DEC_DEFAULTS, ...presetEdits(p) }), [], `validateSetup: preset ${p.id} is valid`);
+  checks += 1 + 2 * PRESETS.length;
+
+  const sony = { ...DEC_DEFAULTS, ...preset('sony9') };
+  assert.deepEqual(from(preset('sony9'), sony), [], 'setupCommands: nothing when nothing changed');
+  assert.deepEqual(from({ parity: 'EVEN' }, sony), ['DEC:UART:PAR EVEN'], 'setupCommands: a change while on sends no DEC:PROT');
+  assert.deepEqual(from({ on: false, baud: 9600 }, sony), ['DEC:PROT OFF', 'DEC:UART:BAUD 9600'], 'setupCommands: switching off goes first');
+  assert.deepEqual(from({ on: true }, { ...sony, on: false }), ['DEC:PROT RS485'], 'setupCommands: switching on the kept protocol');
+  assert.deepEqual(from({ protocol: 'UART', baud: 9600 }, sony), ['DEC:UART:BAUD 9600', 'DEC:PROT UART'], 'setupCommands: another protocol, its own fields only');
+  assert.deepEqual(from({ protocol: 'I2C', baud: 9600 }, sony), ['DEC:PROT I2C'], 'setupCommands: a field the protocol does not use is not sent');
+  assert.deepEqual(from({ rs485Thr: 0.2, thr1: -1.5, hystMode: 'MAN', hyst: 0.05 }, sony), ['DEC:THR:CHAN1 -1.5', 'DEC:HYST:MODE MAN', 'DEC:HYST 0.05', 'DEC:RS485:THR 0.2'], 'setupCommands: volts in decimal, firmware order');
+  const spi = { ...DEC_DEFAULTS, protocol: 'SPI' as const, on: true };
+  assert.deepEqual(from({ spiPause: 2.5e-7, spiMode: 3 }, spi), ['DEC:SPI:MODE 3', 'DEC:SPI:PAUS 250NS'], 'setupCommands: times in ns, never in exponent notation');
+  assert.deepEqual(from({ stop: 1.5 }, sony), ['DEC:UART:STOP 1.5'], 'setupCommands: stop bits 1.5');
+  checks += 9;
+
+  // CAN FD: the data rate is never below the nominal one, so the order depends on the direction.
+  const can = { ...DEC_DEFAULTS, protocol: 'CAN' as const, on: true }; // 500k nominal, 2M FD
+  assert.deepEqual(from({ canBitrate: 1_000_000, fdBitrate: 5_000_000 }, can), ['DEC:CAN:FD:BITR 5000000', 'DEC:CAN:BITR 1000000'], 'setupCommands: CAN raising sets FD first');
+  const fast = { ...can, canBitrate: 1_000_000, fdBitrate: 5_000_000 };
+  assert.deepEqual(from({ canBitrate: 125_000, fdBitrate: 500_000 }, fast), ['DEC:CAN:BITR 125000', 'DEC:CAN:FD:BITR 500000'], 'setupCommands: CAN lowering sets nominal first');
+  assert.deepEqual(from({ canSample: 87.5 }, can), ['DEC:CAN:SAMP 87.5'], 'setupCommands: sample point in %');
+  assert.deepEqual(validateSetup({ ...can, fdBitrate: 250_000 }), ['FD data bit rate: not below the nominal bit rate'], 'validateSetup: FD below nominal (-221)');
+  checks += 4;
+
+  // validateSetup: what the firmware would refuse with -222, per field.
+  const bad = (e: Partial<DecSettings>, base: DecSettings = sony) => validateSetup({ ...base, ...e });
+  assert.deepEqual(bad({ baud: 49 }), ['Baud: 50 to 20000000, whole numbers'], 'validateSetup: baud 49');
+  assert.deepEqual(bad({ baud: 20_000_001 }), ['Baud: 50 to 20000000, whole numbers'], 'validateSetup: baud over 20M');
+  assert.deepEqual(bad({ baud: 9600.5 }), ['Baud: 50 to 20000000, whole numbers'], 'validateSetup: a fractional baud');
+  assert.deepEqual(bad({ stop: 3 }), ['Stop bits: 1, 1.5 or 2'], 'validateSetup: stop 3');
+  assert.deepEqual(bad({ stop: 1.25 }), ['Stop bits: 1, 1.5 or 2'], 'validateSetup: stop 1.25');
+  assert.deepEqual(bad({ rs485Thr: 0.0005 }), ['Differential threshold (V): -400 to 400, 1 mV steps'], 'validateSetup: between two mV');
+  assert.deepEqual(bad({ rs232Thr: 26 }, { ...DEC_DEFAULTS, ...preset('visca') }), ['Threshold (V): -25 to 25, 1 mV steps'], 'validateSetup: RS-232 threshold ±25 V');
+  assert.deepEqual(bad({ canSample: 75.05 }, can), ['Sample point (%): 10 to 90, 0.1 % steps'], 'validateSetup: sample point step');
+  assert.deepEqual(bad({ spiPause: 0.2 }, spi), ['Pause: 1 ns to 100 ms in 1 ns steps'], 'validateSetup: SPI pause over 100 ms');
+  assert.deepEqual(bad({ parity: 'SPACE' as never }), ['Parity: one of NONE, EVEN, ODD, MARK, SPAC'], 'validateSetup: an unknown keyword');
+  assert.deepEqual(bad({ baud: NaN }), ['Baud: 50 to 20000000, whole numbers'], 'validateSetup: a value that did not parse');
+  assert.deepEqual(validateSetup({ ...DEC_DEFAULTS, on: true }), ['Choose a protocol to switch the decoder on'], 'validateSetup: on without a protocol');
+  assert.deepEqual(validateSetup(DEC_DEFAULTS), [], 'validateSetup: the defaults, off');
+  const baud = FIELDS.UART.find((x) => x.key === 'baud')!, thr = FIELDS.RS485.find((x) => x.key === 'rs485Thr')!, pause = FIELDS.SPI.find((x) => x.key === 'spiPause')!;
+  assert.equal(parseFieldInput(baud, '38.4K'), 38400, 'parseFieldInput: 38.4K');
+  assert.equal(parseFieldInput(baud, '38.4k'), 38400, 'parseFieldInput: 38.4k');
+  assert.deepEqual(bad({ baud: parseFieldInput(baud, '38.4K')! }), [], 'validateSetup: 38.4K parsed is a valid baud');
+  assert.equal(parseFieldInput(baud, 'fast'), null, 'parseFieldInput: no number');
+  assert.equal(parseFieldInput(thr, '200 mV'), 0.2, 'parseFieldInput: 200 mV');
+  assert.equal(parseFieldInput(pause, '10 us'), 1e-5, 'parseFieldInput: 10 us');
+  assert.equal(argText(pause, 1e-5), '10000NS', 'argText: 10 µs');
+  checks += 20;
+
+  // parseSetupReplies: the queries' replies (short keywords, V with 3 decimals, s with 9) round trip.
+  const qs = setupQueries('RS485');
+  assert.deepEqual(qs.slice(0, 3), ['DEC:STAT?', 'DEC:PROT?', 'DEC:THR:CHAN1?'], 'setupQueries: switch first, then the fields');
+  const replies: Record<string, string> = {
+    'DEC:STAT?': '1', 'DEC:PROT?': 'RS485', 'DEC:THR:CHAN1?': '1.650', 'DEC:THR:CHAN2?': '-0.250', 'DEC:HYST:MODE?': 'MAN', 'DEC:HYST?': '0.050',
+    'DEC:UART:BAUD?': '38400', 'DEC:UART:BITS?': '8', 'DEC:UART:PAR?': 'ODD', 'DEC:UART:STOP?': '1.5', 'DEC:UART:BITO?': 'LSBF',
+    'DEC:RS485:SOUR?': 'CHAN2', 'DEC:RS485:POL?': 'INV', 'DEC:RS485:THR?': '0.200',
+  };
+  const read = parseSetupReplies(DEC_DEFAULTS, qs, qs.map((q) => replies[q]));
+  assert.deepEqual(
+    [read.on, read.protocol, read.thr1, read.thr2, read.hystMode, read.hyst, read.baud, read.parity, read.stop, read.rs485Source, read.rs485Polarity, read.rs485Thr],
+    [true, 'RS485', 1.65, -0.25, 'MAN', 0.05, 38400, 'ODD', 1.5, 'CHAN2', 'INV', 0.2], 'parseSetupReplies: every kind');
+  assert.deepEqual(setupCommands(read, read), [], 'parseSetupReplies: a read is its own settings');
+  assert.deepEqual(setupCommands(DEC_DEFAULTS, read).slice(-1), ['DEC:PROT RS485'], 'parseSetupReplies → setupCommands: the protocol last');
+  const sent = setupCommands(DEC_DEFAULTS, read), back = parseSetupReplies(DEC_DEFAULTS, ['DEC:STAT?', ...sent.map((c) => `${c.split(' ')[0]}?`)], ['1', ...sent.map((c) => c.split(' ')[1])]);
+  assert.deepEqual(setupCommands(back, read), [], 'round trip: the sent arguments read back to the same settings');
+  const off = parseSetupReplies(sony, ['DEC:STAT?', 'DEC:PROT?', 'DEC:UART:BAUD?'], ['0', 'OFF', 'NAN']);
+  assert.deepEqual([off.on, off.protocol, off.baud], [false, 'RS485', 38400], 'parseSetupReplies: off keeps the protocol known before, NAN keeps the value');
+  assert.equal(parseSetupReplies(DEC_DEFAULTS, ['DEC:PROT?'], ['CAN']).protocol, 'CAN', 'parseSetupReplies: CAN (also after CANFD)');
+  assert.deepEqual([asProtocol('dmx512'), asProtocol('OFF'), asProtocol('NAN')], ['DMX512', null, null], 'asProtocol');
+  checks += 8;
+
+  assert.deepEqual(shownFields({ ...spi, spiWord: 'MAN' }).map((x) => x.key).filter((k) => k.startsWith('spiP')), ['spiPoint'], 'shownFields: SPI manual start shows the point');
+  assert.ok(!shownFields(sony).some((x) => x.key === 'hyst'), 'shownFields: no band in auto hysteresis');
+  assert.ok(!FIELDS.RS232.some((x) => x.key === 'thr1' || x.key === 'uartPolarity'), 'FIELDS: RS-232 has its own threshold and a fixed polarity');
+  assert.ok(!FIELDS.DMX512.some((x) => x.key === 'baud'), 'FIELDS: DMX512 framing is fixed');
+  checks += 4;
+
+  assert.deepEqual(['sony9', 'visca', 'tsl31', 'tsl', 'dmx', 'tsl5', 'pelcop', 'unknown'].map((id) => presetForProtocol(id)?.id ?? null),
+    ['sony9', 'visca', 'tsl31', 'tsl31', 'dmx', null, null, null], 'presetForProtocol: ids');
+  assert.deepEqual([undefined, 2400, 4800, 9600, 19200].map((b) => presetForProtocol('pelcod', b)?.id), ['pelcod-2400', 'pelcod-2400', 'pelcod-4800', 'pelcod-9600', 'pelcod-2400'], 'presetForProtocol: Pelco-D by line rate');
+  for (const p of PROTOCOLS) assert.ok(presetForProtocol(p.id) === null || presetForProtocol(p.id)!.values.baud === undefined || presetForProtocol(p.id, p.defaultBaud)!.values.baud === p.defaultBaud, `presetForProtocol: ${p.id} at its standard rate`);
+  checks += 2 + PROTOCOLS.length;
+
+  // The probe: a number means DEC: settings; 0.21.19 answers NAN and queues -113.
+  assert.deepEqual(['115200', ' 9600\r', 'NAN', '-113,"Undefined header"', ''].map(probeSupports), [true, true, false, false, false], 'probeSupports');
+  assert.match(setupError(-222), /range/, 'setupError: -222');
+  assert.match(setupError(-221), /CAN FD/, 'setupError: -221');
+  assert.match(setupError(-113), /Analyze -> Decoder/, 'setupError: -113');
+  assert.ok([-104, -108, -109, -224].every((c) => !setupError(c).startsWith('device error')), 'setupError: every DEC: error has words');
+  assert.equal(setupError(-999), 'device error -999', 'setupError: an unknown code');
+  checks += 6;
+
+  // decoder_setup's arguments: routed per protocol, refused where a protocol has no such setting.
+  const args = (a: Record<string, unknown>) => { const r = setupFromArgs(a); return 'error' in r ? r.error : r.edits; };
+  assert.deepEqual(args({ preset: 'sony9' }), presetEdits(PRESETS[0]), 'setupFromArgs: a preset');
+  assert.deepEqual(args({ protocol: 'RS485', baud: 38400, parity: 'odd' }), { protocol: 'RS485', on: true, baud: 38400, parity: 'ODD' }, 'setupFromArgs: framing, keywords upper case');
+  assert.deepEqual(args({ protocol: 'CANFD', bitrate: 250000, fd_bitrate: 1000000 }), { protocol: 'CAN', on: true, canBitrate: 250000, fdBitrate: 1000000 }, 'setupFromArgs: CANFD is the CAN decoder');
+  assert.deepEqual(args({ protocol: 'LIN', baud: 9600, source: 'CHAN2' }), { protocol: 'LIN', on: true, linBaud: 9600, channel: 'CHAN2' }, 'setupFromArgs: LIN baud and source');
+  assert.deepEqual(args({ protocol: 'SPI', data_bits: 12, hysteresis_v: 0.1 }), { protocol: 'SPI', on: true, spiBits: 12, hystMode: 'MAN', hyst: 0.1 }, 'setupFromArgs: SPI bits, manual hysteresis');
+  assert.deepEqual(args({ on: false }), { on: false }, 'setupFromArgs: switch off');
+  assert.equal(args({}), 'give a protocol or a preset (or on:false to switch the decoder off)', 'setupFromArgs: nothing to do');
+  assert.equal(args({ protocol: 'RS232', polarity: 'NORM' }), 'polarity does not apply to RS232', 'setupFromArgs: RS-232 polarity is fixed');
+  assert.equal(args({ protocol: 'DMX512', baud: 9600 }), 'baud does not apply to DMX512', 'setupFromArgs: DMX512 framing is fixed');
+  assert.equal(args({ preset: 'visca', protocol: 'RS485' }), 'preset visca is for RS232, not RS485', 'setupFromArgs: preset and protocol disagree');
+  assert.equal(args({ protocol: 'UART', hysteresis_v: 0.1, hysteresis_auto: true }), 'hysteresis_v and hysteresis_auto:true exclude each other', 'setupFromArgs: both hysteresis modes');
+  const err = (a: unknown) => { const r = validate('decoder_setup', a); return 'error' in r ? r.error : null; };
+  assert.equal(err({ protocol: 'RS485', baud: 49 }), 'baud must be at least 50', 'validate decoder_setup: baud 49 by the schema');
+  assert.equal(err({ protocol: 'RS485', stop_bits: 3 }), 'stop_bits must be one of 1, 1.5, 2', 'validate decoder_setup: stop 3 by the schema');
+  assert.equal(err({ protocol: 'OFF' }), `protocol must be one of UART, RS232, RS485, DMX512, I2C, SPI, LIN, CAN, CANFD`, 'validate decoder_setup: OFF is on:false');
+  assert.equal(err({ protocol: 'DMX512', parity: 'EVEN' }), 'parity does not apply to DMX512', 'validate decoder_setup: the cross rule');
+  assert.equal(err({ preset: 'dmx' }), null, 'validate decoder_setup: a preset alone');
+  const tool = CATALOG.find((t) => t.name === 'decoder_setup')!;
+  for (const a of SETUP_ARGS) assert.ok(a in tool.inputSchema.properties, `decoder_setup: declares ${a}`);
+  assert.equal(isWrite('decoder_setup', { preset: 'dmx' }), true, 'isWrite: decoder_setup is a write (blocked by the lock)');
+  assert.equal(tool.annotations.readOnlyHint, false, 'decoder_setup: not read-only');
+  checks += 19 + SETUP_ARGS.length;
 }
 
 console.log(`check-logic: ${checks} checks passed`);
