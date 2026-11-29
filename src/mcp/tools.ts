@@ -193,20 +193,45 @@ const level = (m: string) => {
 // The header ends at a colon (a deeper level: SYST:CAL:FACT), ?, whitespace or the end.
 const DENY_RE = DENY.map((d) => ({ ...d, re: new RegExp(`^:?${d.head.map(level).join(':')}(?=[:?\\s]|$)`, 'i') }));
 
-const isQuery = (cmd: string) => cmd.split(';').every((p) => !p.trim() || p.includes('?'));
+// The parts of one line as the firmware's parser sees them (scpi/parser.cpp): ';' outside quotes ends a
+// part, a part without a leading ':' continues the previous part's path ('SYST:REM?;KEY REL' is SYST:KEY),
+// and a part is a query when its header (not its argument) ends in '?'.
+type Part = { text: string; header: string; query: boolean };
+export function scpiParts(cmd: string): Part[] {
+  const raw: string[] = [];
+  let cur = '', quote = '';
+  for (const c of cmd) {
+    if (!quote && c === ';') { raw.push(cur); cur = ''; continue; }
+    if (c === '"' || c === "'") quote = !quote ? c : quote === c ? '' : quote;
+    cur += c;
+  }
+  raw.push(cur);
+  let path = '';
+  return raw.map((r) => r.trim()).filter(Boolean).map((text) => {
+    const root = text.startsWith(':'), head = (root ? text.slice(1) : text).split(/\s/)[0];
+    const query = head.endsWith('?'), name = (query ? head.slice(0, -1) : head).toUpperCase();
+    const header = !root && !name.startsWith('*') ? path + name : name;
+    if (!name.startsWith('*')) path = header.slice(0, header.lastIndexOf(':') + 1);
+    return { text, header, query };
+  });
+}
+
+const isQuery = (cmd: string) => scpiParts(cmd).every((p) => p.query);
 
 // One raw command: queries pass, writes need allow_write, the denylist always applies, also to a part
-// after ';'. A line break or a second query would desync the link (one reply per line, src/link.ts).
+// after ';', checked both as typed and with the path it inherits. A line break or a second query would
+// desync the link (one reply per line, src/link.ts).
 export function scpiAllowed(cmd: string, allowWrite: boolean): { ok: true; query: boolean } | { error: string } {
   if (/[\r\n]/.test(cmd)) return { error: 'one command per call: no line breaks' };
-  const parts = cmd.split(';').map((p) => p.trim()).filter(Boolean);
+  const parts = scpiParts(cmd);
   if (!parts.length) return { error: 'empty command' };
   for (const p of parts) {
-    const hit = DENY_RE.find((d) => d.re.test(p) && !(d.writeOnly && p.includes('?')));
-    if (hit) return { error: `refused: ${p.split(/\s/)[0]} ${hit.why}` };
+    const asTyped = DENY_RE.find((d) => d.re.test(p.text) && !(d.writeOnly && p.query));
+    const hit = asTyped ?? DENY_RE.find((d) => d.re.test(p.header) && !(d.writeOnly && p.query));
+    if (hit) return { error: `refused: ${asTyped ? p.text.split(/\s/)[0] : `${p.text.split(/\s/)[0]} (= ${p.header})`} ${hit.why}` };
   }
-  if (parts.filter((p) => p.includes('?')).length > 1) return { error: 'one query per call' };
-  const query = parts.every((p) => p.includes('?'));
+  if (parts.filter((p) => p.query).length > 1) return { error: 'one query per call' };
+  const query = parts.every((p) => p.query);
   if (!query && !allowWrite) return { error: `${cmd} changes the device: call again with allow_write:true` };
   return { ok: true, query };
 }
