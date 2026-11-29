@@ -1,6 +1,6 @@
 import { clsx } from 'clsx';
 import {
-  Activity, AudioWaveform, Binary, Camera, ChartSpline, Check, Download, Gauge, Info, Loader2, Lock, LockOpen, LogOut,
+  Activity, AudioWaveform, Binary, Bot, Camera, ChartSpline, Check, Download, Gauge, Info, Loader2, Lock, LockOpen, LogOut,
   FolderOpen, Gamepad2, MoreVertical, Palette, RefreshCw, RotateCcw, ShieldAlert, SquareTerminal, TriangleAlert, Usb, X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
@@ -20,6 +20,9 @@ import { Decoder } from './views/Decoder';
 import { Files } from './views/Files';
 import { ProtocolPanel } from './views/ProtocolPanel';
 import { RemotePanel } from './views/RemotePanel';
+import { AgentBadge, AgentPanel } from './views/AgentPanel';
+import { useAgent } from './mcp/state';
+import './mcp/bridge';
 
 const TABS: { id: Mode; label: string; icon: React.ReactNode }[] = [
   { id: 'dmm', label: 'Multimeter', icon: <Gauge size={15} /> },
@@ -37,6 +40,7 @@ export function App() {
   const consoleOpen = useDev((s) => s.console);
   const offline = useDev((s) => s.offline);
   const panelOpen = useDev((s) => s.panel);
+  const agentOpen = useAgent((s) => s.open);
 
   const tabs = offlineTabs(link, offline);
   if (tabs === 'protocol') return <><OfflineShell /><FwDialog /><ErrorToast /><UpdateToast /></>;
@@ -56,6 +60,7 @@ export function App() {
           {link === 'switching' && <SwitchingOverlay />}
         </main>
         {panelOpen && <RemotePanel />}
+        {agentOpen && <AgentPanel />}
         {consoleOpen && <Console />}
       </div>
       <StatusBar />
@@ -72,6 +77,7 @@ function Header() {
   })));
   const gen = useDev((s) => s.gen);
   const [menu, setMenu] = useState(false);
+  const agentAvailable = useAgent((s) => s.available);
   const item = (f: () => void) => () => { setMenu(false); f(); };
 
   return (
@@ -100,6 +106,7 @@ function Header() {
       </nav>
 
       <RecButton />
+      <AgentBadge />
 
       {gen.out && mode !== 'gen' && (
         <button onClick={() => void io.setMode('gen')} className="flex items-center gap-1.5 rounded border border-success/40 px-2 py-0.5 font-mono text-xs text-success" title="Generator output is on">
@@ -129,6 +136,7 @@ function Header() {
           {menu && (
             <div className="absolute right-0 top-full z-20 mt-1 w-60 rounded-md border border-border bg-panel p-1 text-sm shadow-xl" onMouseLeave={() => setMenu(false)}>
               <MenuItem icon={<Info size={14} />} label="Device info & diagnostics" onClick={item(() => void io.deviceInfo())} />
+              {agentAvailable && <MenuItem icon={<Bot size={14} />} label="Agent access (MCP)" onClick={item(() => useAgent.setState((s) => ({ open: !s.open })))} />}
               <MenuItem icon={<RotateCcw size={14} />} label="Reboot to Recovery (files)" onClick={item(() => void io.rebootToRecovery())} />
               <MenuItem icon={<LogOut size={14} />} label="Disconnect" danger onClick={item(() => void io.disconnect())} />
             </div>

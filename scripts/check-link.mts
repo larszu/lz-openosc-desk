@@ -15,6 +15,8 @@ import { decodeData, decodeLoop } from '../src/io/decode.ts';
 import { deleteFile, gunzip, listFolder, readFile } from '../src/io/files.ts';
 import { gzipSync } from 'node:zlib';
 import { NO_TRIG, useDev } from '../src/store.ts';
+import { runTool } from '../src/mcp/bridge.ts';
+import { useAgent } from '../src/mcp/state.ts';
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -1405,6 +1407,70 @@ async function runBode(setup: (st: ReturnType<typeof fakeBode>['st']) => void, s
   assert.equal(await gunzip(Uint8Array.from([1, 2, 3])), null, 'gunzip: not gzip is null');
   await link.close();
   checks += 8;
+}
+
+// --- agent tools (MCP, #91): calls run on the app's link and store, report what they sent, obey the lock
+{
+  let freq = '1000';
+  const dev = fakePort((c) => {
+    if (c === 'SYST:ERR?') return '0,"No error"';
+    if (c === '*IDN?') return IDN;
+    if (c.startsWith('SOUR:FREQ ')) { freq = c.slice(10); return null; }
+    if (c === 'SOUR:FREQ?') return freq;
+    if (c === 'SOUR:FUNC?') return 'SIN';
+    if (c === 'OUTP?') return '0';
+    return c.includes('?') ? 'NAN' : null;
+  });
+  const body = (r: { content: { type: string; text?: string }[] }) => JSON.parse(r.content[0].text!);
+  useDev.setState({ link: 'disconnected' });
+  const off = await runTool('identify', {});
+  assert.equal(body(off).link, 'disconnected', 'identify answers without a device');
+  const none = await runTool('scpi', { command: '*IDN?' });
+  assert.ok(none.isError && /not connected/.test(none.content[0].text!), 'a device tool without a device is a clear error');
+
+  await link.open(dev.port);
+  useDev.setState({ link: 'connected', profile: 'DS1052', model: 'ZT703S', mode: 'gen', idn: { model: 'DS1052', serial: 'T', fw: '0.21.19' } });
+  const q = await runTool('scpi', { command: '*IDN?' });
+  assert.deepEqual([q.isError, body(q).sent, body(q).reply, body(q).ok], [undefined, ['*CLS', '*IDN?', 'SYST:ERR?'], IDN, true], 'scpi: a query, its exact lines and reply');
+  const n = dev.written.length;
+  const w = await runTool('scpi', { command: 'TIM:SCAL 0.001' });
+  assert.ok(w.isError && /allow_write/.test(w.content[0].text!), 'scpi: a write needs allow_write');
+  const del = await runTool('scpi', { command: '*CLS;mmem:del "LOGS/SES00001.CSV"', allow_write: true });
+  assert.ok(del.isError && /refused/.test(del.content[0].text!), 'scpi: MMEM:DEL hidden after ; is refused');
+  assert.equal(dev.written.length, n, 'refused calls send nothing');
+
+  useAgent.setState({ locked: true });
+  const locked = await runTool('generator_set', { freq_hz: 2000 });
+  assert.ok(locked.isError && /blocked/.test(locked.content[0].text!), 'locked: a generator change fails');
+  const lockedRaw = await runTool('scpi', { command: 'RUN', allow_write: true });
+  assert.ok(lockedRaw.isError && /blocked/.test(lockedRaw.content[0].text!), 'locked: a raw write fails');
+  const lockedRead = await runTool('scpi', { command: '*IDN?' });
+  assert.equal(lockedRead.isError, undefined, 'locked: a query still works');
+  useAgent.setState({ locked: false });
+  const on = await runTool('generator_set', { output: true });
+  assert.ok(on.isError && /confirm:true/.test(on.content[0].text!), 'generator output on needs confirm');
+  assert.ok(!dev.written.slice(n).some((c) => c.startsWith('SOUR') || c.startsWith('OUTP ') || c === 'RUN'), 'nothing reached the device meanwhile');
+
+  const g = await runTool('generator_set', { freq_hz: 2000 });
+  assert.deepEqual([g.isError, body(g).sent, body(g).readback['SOUR:FREQ?'], useDev.getState().gen.freq], [undefined, ['*CLS', 'SOUR:FREQ 2000', 'SYST:ERR?'], '2000', 2000], 'generator_set: through the store diff, exact lines and readback');
+  const high = await runTool('generator_set', { freq_hz: 5e6 });
+  assert.ok(high.isError && /SIN on the ZT703S plays/.test(high.content[0].text!), 'generator_set: above the model limit is refused');
+  const amp = await runTool('generator_set', { amp_v: 2 });
+  assert.ok(amp.isError && /no amplitude/.test(amp.content[0].text!), 'generator_set: no amplitude on the ZT703S');
+  const dmm = await runTool('dmm_read', {});
+  assert.ok(dmm.isError && /set_mode dmm/.test(dmm.content[0].text!), 'dmm_read in the scope profile says what to do');
+  const bad = await runTool('set_mode', { mode: 'bode' });
+  assert.ok(bad.isError && /one of dmm, scope/.test(bad.content[0].text!), 'arguments are validated before anything runs');
+  const p = await runTool('interpret', { protocol: 'visca', hex: '81 01 04 00 02 FF' });
+  assert.ok(!p.isError && body(p).total === 1, 'interpret runs without the device');
+
+  const log = useAgent.getState().log;
+  assert.equal(log[0].tool, 'interpret', 'the log has the newest call first');
+  assert.deepEqual(log.find((e) => e.tool === 'generator_set' && !e.error)?.sent, ['*CLS', 'SOUR:FREQ 2000', 'SYST:ERR?'], 'the log keeps what a call sent');
+  assert.ok(useAgent.getState().clientSeen && useAgent.getState().lastCallAt > 0, 'a call marks the agent as seen');
+  await link.close();
+  useDev.setState({ link: 'disconnected' });
+  checks += 21;
 }
 
 console.log(`check-link: ${checks} checks passed`);

@@ -21,6 +21,9 @@ import { ALGOS, analyze, clusters, csvField, diffCaptures, diffEmpty, exportCsv,
 import { parseHex, PASTE_LINE } from '../src/protocol/hex.ts';
 import { CAPTURE_FORMAT, CAPTURE_VERSION, captureLines, fromCapture, openCapture, toCapture } from '../src/protocol/capture.ts';
 import { noPortText } from '../src/link.ts';
+import { CATALOG, generatorGate, isWrite, pressKeyGate, scpiAllowed, validate, writesBlocked } from '../src/mcp/tools.ts';
+import { downsample, frameSummary, logDone, logStats, rangeIndex, scopeEdit, scopeView, toBase64 } from '../src/mcp/shape.ts';
+import { agentActive, LOG_MAX, SEEN_MS, withEntry, type AgentLogEntry } from '../src/mcp/state.ts';
 import { xZoomed } from '../src/zoom.ts';
 import { captureFirmware, hexBaud, offlineTabs, shellFor } from '../src/offline.ts';
 import { holdMs, keyCommand, keyForEvent, keyTimeout, mirrorDelay, needsConfirm, PANEL_KEYS } from '../src/panel.ts';
@@ -2960,6 +2963,166 @@ for (const [type, volts, junction, what] of [
 ] as const) {
   assert.equal(tcCelsius(type, volts, junction), null, what);
   checks++;
+}
+
+// ---------------------------------------------------------------- agent tools (MCP, #91)
+{
+  // The catalog: one definition, served as is by electron/mcp-server.cjs.
+  const names = CATALOG.map((t) => t.name);
+  assert.equal(new Set(names).size, names.length, 'MCP catalog: tool names are unique');
+  for (const t of CATALOG) {
+    assert.match(t.name, /^[a-z][a-z0-9_]*$/, `MCP catalog: ${t.name} is snake_case`);
+    assert.ok(t.description.length > 20, `MCP catalog: ${t.name} has a description`);
+    assert.equal(t.inputSchema.type, 'object', `MCP catalog: ${t.name} takes an object`);
+    assert.equal(t.inputSchema.additionalProperties, false, `MCP catalog: ${t.name} refuses extra arguments`);
+    for (const r of t.inputSchema.required ?? []) assert.ok(r in t.inputSchema.properties, `MCP catalog: ${t.name} requires a declared ${r}`);
+    for (const [k, p] of Object.entries(t.inputSchema.properties)) assert.ok(p.description, `MCP catalog: ${t.name}.${k} is described`);
+    assert.equal(t.annotations.readOnlyHint, !isWrite(t.name, { action: 'set', command: 'RUN' }), `MCP catalog: ${t.name} readOnlyHint matches isWrite`);
+  }
+  for (const n of ['identify', 'set_mode', 'dmm_read', 'dmm_configure', 'dmm_log', 'scope_settings', 'scope_capture', 'scope_measure', 'screenshot', 'files_list', 'files_get', 'press_key', 'decoder_results', 'interpret', 'generator_set', 'scpi']) {
+    assert.ok(names.includes(n), `MCP catalog: has ${n}`);
+  }
+  assert.ok(CATALOG.find((t) => t.name === 'dmm_log')!._meta!['lz-openosc-desk/timeoutS'] > 600, 'MCP catalog: dmm_log outlasts its 600 s maximum');
+  checks += 4 + CATALOG.length;
+
+  const err = (name: string, args: unknown) => { const r = validate(name, args); return 'error' in r ? r.error : null; };
+  assert.equal(err('nope', {}), 'Unknown tool: nope', 'validate: unknown tool');
+  assert.equal(err('identify', undefined), null, 'validate: no arguments for a tool without any');
+  assert.equal(err('identify', { x: 1 }), 'unknown argument: x', 'validate: extra argument');
+  assert.equal(err('identify', [1]), 'arguments must be an object', 'validate: an array');
+  assert.equal(err('identify', 'x'), 'arguments must be an object', 'validate: a string');
+  assert.equal(err('set_mode', {}), 'missing argument: mode', 'validate: missing required');
+  assert.equal(err('set_mode', { mode: 3 }), 'mode must be a string', 'validate: wrong type');
+  assert.equal(err('set_mode', { mode: 'gen' }), 'mode must be one of dmm, scope', 'validate: outside the enum');
+  assert.equal(err('set_mode', { mode: 'dmm' }), null, 'validate: set_mode dmm');
+  assert.equal(err('dmm_log', { count: 1.5 }), 'count must be an integer', 'validate: integer');
+  assert.equal(err('dmm_log', { count: 0 }), 'count must be at least 1', 'validate: minimum');
+  assert.equal(err('dmm_log', { count: 10001 }), 'count must be at most 10000', 'validate: maximum');
+  assert.equal(err('dmm_log', { count: NaN }), 'count must be an integer', 'validate: NaN is no number');
+  assert.equal(err('dmm_log', {}), 'give either count or duration_s', 'validate: dmm_log needs one limit');
+  assert.equal(err('dmm_log', { count: 5, duration_s: 2 }), 'give either count or duration_s', 'validate: dmm_log not both');
+  assert.equal(err('dmm_log', { duration_s: 2 }), null, 'validate: dmm_log by duration');
+  assert.equal(err('scpi', { command: '*IDN?', allow_write: 'yes' }), 'allow_write must be a boolean', 'validate: boolean');
+  assert.equal(err('files_get', { folder: 'LOGS', name: 'x'.repeat(129) }), 'name is longer than 128 characters', 'validate: maxLength');
+  assert.equal(err('dmm_configure', {}), 'nothing to configure', 'validate: dmm_configure with nothing');
+  assert.equal(err('dmm_configure', { auto: true, range_max: 2.5 }), 'auto:true and range_max exclude each other', 'validate: auto and a range');
+  assert.equal(err('generator_set', { confirm: true }), 'nothing to set', 'validate: generator_set with only confirm');
+  assert.equal(err('scope_settings', { action: 'set', channel: 3 }), 'channel must be one of 1, 2', 'validate: numeric enum');
+  checks += 22;
+
+  // Raw SCPI: queries free, writes with allow_write, the denylist always.
+  const scpi = (c: string, w = false) => { const r = scpiAllowed(c, w); return 'error' in r ? r.error : r.query ? 'query' : 'write'; };
+  assert.equal(scpi('*IDN?'), 'query', 'scpiAllowed: a query');
+  assert.equal(scpi('tim:scal?'), 'query', 'scpiAllowed: a lower-case query');
+  assert.equal(scpi('TIM:SCAL 0.001'), 'TIM:SCAL 0.001 changes the device: call again with allow_write:true', 'scpiAllowed: a write needs allow_write');
+  assert.equal(scpi('TIM:SCAL 0.001', true), 'write', 'scpiAllowed: a write with allow_write');
+  assert.equal(scpi('*CLS;TIM:SCAL?'), '*CLS;TIM:SCAL? changes the device: call again with allow_write:true', 'scpiAllowed: a write before a query is a write');
+  assert.equal(scpi('TIM:SCAL?;CHAN1:SCAL?'), 'one query per call', 'scpiAllowed: two queries');
+  assert.equal(scpi('*IDN?\nSYST:REC'), 'one command per call: no line breaks', 'scpiAllowed: a line break');
+  assert.equal(scpi('*IDN?\r'), 'one command per call: no line breaks', 'scpiAllowed: a carriage return');
+  assert.equal(scpi('  '), 'empty command', 'scpiAllowed: blank');
+  assert.equal(scpi('SYST:MODE?'), 'query', 'scpiAllowed: SYST:MODE? reads');
+  assert.equal(scpi('OUTP?'), 'query', 'scpiAllowed: OUTP? reads');
+  assert.equal(scpi('CAP?'), 'query', 'scpiAllowed: CAP is not CAL');
+  assert.equal(scpi('MMEM:CAT? "LOGS",0'), 'query', 'scpiAllowed: MMEM:CAT? is not MMEM:DEL');
+  assert.equal(scpi('SYST:REM ON', true), 'write', 'scpiAllowed: SYST:REM is not SYST:REC');
+  checks += 14;
+  // Every denylist entry, short and long, any case, behind a colon and hidden after ';', with allow_write.
+  const DENIED: [string, string][] = [
+    ['MMEM:DEL "LOGS/A.CSV"', 'MMEMORY:DELETE "LOGS/A.CSV"'], ['MMEM:UPL "LOGS/A.CSV"', 'MMEMORY:UPLOAD "LOGS/A.CSV"'],
+    ['SYST:REC', 'SYSTEM:RECOVERY'], ['SYST:CAL:FACT?', 'SYSTEM:CALIBRATION:FACTORY?'], ['SYST:CAL:FACT:FORM', 'SYSTEM:CALIBRATION:FACTORY:FORMAT'],
+    ['CAL', 'CALIBRATION'], ['SYST:FIRM', 'SYSTEM:FIRMWARE'], ['SYST:UPD', 'SYSTEM:UPDATE'], ['*RST', '*rst'],
+    ['SYST:MODE DMM', 'SYSTEM:MODE DMM'], ['SYST:KEY REL,2200', 'SYSTEM:KEY REL,2200'], ['OUTP ON', 'OUTPUT ON'], ['OUTP:STAR REST', 'OUTPUT:STARTUP RESTORE'],
+  ];
+  for (const [short, long] of DENIED) {
+    for (const c of [short, long, short.toLowerCase(), long.toLowerCase(), `:${short}`, `*CLS;${short}`, `*CLS; ${long.toLowerCase()}`, `TIM:SCAL?;${short}`]) {
+      assert.match(scpi(c, true), /^refused: /, `scpiAllowed: ${c} is refused`);
+    }
+  }
+  checks += DENIED.length * 8;
+
+  assert.deepEqual(['scope_settings', 'scope_settings', 'scpi', 'scpi', 'set_mode', 'dmm_read', 'interpret'].map((n, i) => isWrite(n, [{ action: 'get' }, { action: 'set' }, { command: '*IDN?' }, { command: 'RUN' }, { mode: 'dmm' }, {}, {}][i])),
+    [false, true, false, true, true, false, false], 'isWrite: reads and writes');
+  assert.match(writesBlocked(true) ?? '', /blocked/, 'writesBlocked: locked');
+  assert.equal(writesBlocked(false), null, 'writesBlocked: unlocked');
+  checks += 3;
+
+  // The generator: output on only with confirm, nothing while locked.
+  assert.match(generatorGate({ freq_hz: 1000 }, true) ?? '', /blocked/, 'generatorGate: locked blocks a frequency change');
+  assert.match(generatorGate({ output: true, confirm: true }, true) ?? '', /blocked/, 'generatorGate: locked blocks even a confirmed output');
+  assert.match(generatorGate({ output: true }, false) ?? '', /confirm:true/, 'generatorGate: output on needs confirm');
+  assert.match(generatorGate({ output: true, confirm: false }, false) ?? '', /confirm:true/, 'generatorGate: confirm false is no confirm');
+  assert.equal(generatorGate({ output: true, confirm: true }, false), null, 'generatorGate: confirmed output on');
+  assert.equal(generatorGate({ output: false }, false), null, 'generatorGate: output off needs no confirm');
+  assert.equal(generatorGate({ shape: 'SQU', freq_hz: 50 }, false), null, 'generatorGate: settings without output');
+  checks += 7;
+
+  // Panel keys, gated like the remote panel (src/panel.ts).
+  const key = (a: Record<string, unknown>, fw = '0.21.19', locked = false) => { const r = pressKeyGate(a, fw, locked); return 'error' in r ? r.error : r.cmd; };
+  assert.equal(key({ key: 'F1' }), 'SYST:KEY F1', 'pressKeyGate: F1');
+  assert.equal(key({ key: 'F1', long: true }), 'SYST:KEY F1,1500', 'pressKeyGate: F1 long');
+  assert.equal(key({ key: 'REL' }), 'SYST:KEY REL', 'pressKeyGate: a short REL');
+  assert.match(key({ key: 'REL', long: true, confirm: true }), /refused/, 'pressKeyGate: a long REL is refused, confirm or not');
+  assert.match(key({ key: 'MODE' }), /confirm:true/, 'pressKeyGate: MODE needs confirm');
+  assert.equal(key({ key: 'MODE', confirm: true }), 'SYST:KEY MODE', 'pressKeyGate: MODE confirmed');
+  assert.match(key({ key: 'F1' }, '0.21.14'), /0\.21\.15/, 'pressKeyGate: no SYST:KEY before 0.21.15');
+  assert.match(key({ key: 'F1' }, '0.21.19', true), /blocked/, 'pressKeyGate: locked');
+  checks += 8;
+
+  // Scope settings in seconds and volts, snapped to the firmware's steps.
+  const s0 = useDev.getState().scope, st0 = useDev.getState().scopeStatus;
+  const ed = (a: Record<string, unknown>, fw = '0.21.19') => scopeEdit(s0, { action: 'set', ...a }, fw);
+  const e1 = ed({ timebase_s: 1.1e-3 });
+  assert.ok(!('error' in e1) && scopeView(e1.scope, st0).timebase_s === 1e-3, 'scopeEdit: 1.1 ms/div snaps to 1 ms');
+  assert.deepEqual('error' in e1 ? [] : e1.notes, ['timebase 0.0011 s snapped to 0.001 s'], 'scopeEdit: the snap is reported');
+  const e2 = ed({ channel: 2, probe: 10, vdiv_v: 0.5, coupling: 'AC', channel_on: true });
+  assert.ok(!('error' in e2), 'scopeEdit: a channel edit');
+  if (!('error' in e2)) {
+    assert.deepEqual([e2.scope.ch[1].vdivMv, e2.scope.ch[1].probe, e2.scope.ch[1].coup, e2.scope.ch[1].on], [50, 10, 'AC', true], 'scopeEdit: 0.5 V/div on a 10:1 probe is 50 mV at the input');
+    assert.deepEqual(e2.scope.ch[0], s0.ch[0], 'scopeEdit: the other channel stays');
+    assert.equal(scopeView(e2.scope, st0).channels[1].vdiv_v, 0.5, 'scopeView: V/div at the probe tip');
+  }
+  const e3 = ed({ vdiv_v: 0.3 });
+  assert.deepEqual('error' in e3 ? [] : [e3.scope.ch[0].vdivMv, e3.notes[0]], [200, 'CH1 V/div 0.3 V snapped to 0.2 V'], 'scopeEdit: 0.3 V/div snaps to the nearest step');
+  assert.deepEqual(ed({ trigger_type: 'RUNT' }, '0.21.14'), { error: 'Pulse, Runt and Rise/fall triggers need OpenOSC 0.21.19 or newer' }, 'scopeEdit: qualified triggers need 0.21.19');
+  const e4 = ed({ trigger_type: 'PULS', trigger_source: 2, trigger_level_v: 1.5, sweep: 'NORM', trigger_pos_pct: 20 });
+  assert.deepEqual('error' in e4 ? null : [e4.scope.trig.type, e4.scope.trig.src, e4.scope.trig.level, e4.scope.sweep, e4.scope.trig.pos], ['PULS', 2, 1.5, 'NORM', 20], 'scopeEdit: trigger settings');
+  assert.deepEqual(ed({ vdiv_v: 0 }), { error: 'vdiv_v must be above 0' }, 'scopeEdit: zero V/div');
+  checks += 10;
+
+  assert.equal(rangeIndex([0.25, 2.5, 25, 250, 1000], 2.5), 1, 'rangeIndex: exact');
+  assert.equal(rangeIndex([0.25, 2.5, 25, 250, 1000], 30), 2, 'rangeIndex: nearest on a log scale');
+  assert.equal(rangeIndex([], 2.5), null, 'rangeIndex: none listed');
+  checks += 3;
+
+  // A capture: summary numbers and min/max points that keep a one-sample spike.
+  const n = 100_000, v = new Float32Array(n);
+  for (let i = 0; i < n; i++) v[i] = Math.sin(i / 100);
+  v[54321] = 5;
+  const fr: Frame = { ch: 1, seq: 1, xinc: 1e-6, xorig: -0.05, volts: v };
+  const sum = frameSummary(fr, 1000);
+  assert.deepEqual([sum.channel, sum.samples, sum.sample_rate, sum.max_v], [2, n, 1e6, 5], 'frameSummary: channel, count, rate, max');
+  assert.ok('points' in sum && sum.points.v.length <= 1000 && sum.points.v.length > 900, 'frameSummary: at most the asked points');
+  assert.ok('points' in sum && sum.points.v.includes(5), 'frameSummary: the spike survives decimation');
+  assert.ok(!('points' in frameSummary(fr, 0)), 'frameSummary: 0 points is the summary only');
+  const few = downsample({ ...fr, volts: Float32Array.from([1, 2, 3]) }, 10);
+  assert.deepEqual([few.v, few.t.map((t) => +t.toFixed(7))], [[1, 2, 3], [-0.05, -0.049999, -0.049998]], 'downsample: a short record comes whole');
+  checks += 5;
+
+  const ls = logStats([{ t: 0, v: 1 }, { t: 1, v: null }, { t: 2, v: 3 }]);
+  assert.deepEqual([ls.n, ls.valid, ls.overload_or_blank, ls.mean, ls.min, ls.max, ls.std], [3, 2, 1, 2, 1, 3, 1], 'logStats: OL counts as a sample, not a value');
+  assert.ok(Number.isNaN(logStats([]).mean), 'logStats: nothing logged');
+  assert.deepEqual([logDone({ count: 3 }, 2, 99), logDone({ count: 3 }, 3, 0), logDone({ duration_s: 5 }, 100, 4.9), logDone({ duration_s: 5 }, 0, 5)], [false, true, false, true], 'logDone: count or time');
+  const bytes = Uint8Array.from({ length: 70000 }, (_, i) => (i * 7) & 255);
+  assert.equal(toBase64(bytes), Buffer.from(bytes).toString('base64'), 'toBase64: over one 32 kB slice');
+  checks += 4;
+
+  // The log the panel shows: newest first, capped.
+  let log: AgentLogEntry[] = [];
+  for (let i = 0; i < LOG_MAX + 20; i++) log = withEntry(log, { at: i, tool: 'identify', args: {}, sent: [] });
+  assert.deepEqual([log.length, log[0].at, log.at(-1)!.at], [LOG_MAX, LOG_MAX + 19, 20], 'withEntry: newest first, at most LOG_MAX');
+  assert.deepEqual([agentActive(0, 1000), agentActive(1000, 1000 + SEEN_MS - 1), agentActive(1000, 1000 + SEEN_MS)], [false, true, false], 'agentActive: within the last minute');
+  checks += 2;
 }
 
 console.log(`check-logic: ${checks} checks passed`);
