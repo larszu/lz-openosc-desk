@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { fmtHz, FW, SHAPES, SWITCH_MS, type Mode } from './device';
 import * as io from './io';
+import { offlineTabs } from './offline';
 import { THEMES, unsavedData, useDev } from './store';
 import { setTheme } from './theme';
 import { Btn } from './ui';
@@ -17,6 +18,7 @@ import { Generator } from './views/Generator';
 import { Bode } from './views/Bode';
 import { Decoder } from './views/Decoder';
 import { Files } from './views/Files';
+import { ProtocolPanel } from './views/ProtocolPanel';
 
 const TABS: { id: Mode; label: string; icon: React.ReactNode }[] = [
   { id: 'dmm', label: 'Multimeter', icon: <Gauge size={15} /> },
@@ -32,8 +34,11 @@ export function App() {
   const mode = useDev((s) => s.mode);
   const shot = useDev((s) => s.shot);
   const consoleOpen = useDev((s) => s.console);
+  const offline = useDev((s) => s.offline);
 
-  if (link === 'disconnected' || link === 'connecting') return <><ConnectScreen /><FwDialog /><ErrorToast /><UpdateToast /></>;
+  const tabs = offlineTabs(link, offline);
+  if (tabs === 'protocol') return <><OfflineShell /><FwDialog /><ErrorToast /><UpdateToast /></>;
+  if (!tabs.length) return <><ConnectScreen /><FwDialog /><ErrorToast /><UpdateToast /></>;
 
   return (
     <div className="flex h-dvh flex-col">
@@ -237,6 +242,47 @@ function UpdateToast() {
   );
 }
 
+// No device: the Protocol panel alone, on pasted hex, an opened capture or a bundled example. Not the
+// live Header, StatusBar or Console: they poll the meter or send SCPI. No streams, so nothing here
+// reads the link.
+const NO_STREAMS: { line: string; bytes: never[] }[] = [];
+
+function OfflineShell() {
+  const link = useDev((s) => s.link);
+  // Offline stays set until the meter is up: a cancelled picker or a failed connect returns here,
+  // with the opened capture still in place.
+  const connect = async () => {
+    await io.connect();
+    if (useDev.getState().link === 'connected') useDev.getState().set({ offline: false });
+  };
+  return (
+    <div className="flex h-dvh flex-col">
+      <header className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-border bg-panel px-4 py-2">
+        <div className="flex items-center gap-2 font-semibold">
+          <Activity size={18} className="text-accent" />
+          <span>OpenOSC Panel</span>
+        </div>
+        <span className="flex items-center gap-1.5 rounded border border-border px-2 py-0.5 text-xs font-medium text-muted">
+          <span className="h-2 w-2 rounded-full bg-muted" /> Offline - no device
+        </span>
+        <div className="ml-auto flex items-center gap-2">
+          <Btn tone="accent" onClick={() => void connect()} disabled={link === 'connecting' || !('serial' in navigator)}>
+            {link === 'connecting' ? <><Loader2 size={13} className="animate-spin" /> Connecting…</> : <><Usb size={13} /> Connect device</>}
+          </Btn>
+          <ThemePicker />
+        </div>
+      </header>
+      <main className="min-w-0 flex-1 overflow-auto p-4">
+        <ProtocolPanel streams={NO_STREAMS} />
+      </main>
+      <footer className="flex items-center justify-between border-t border-border bg-panel px-4 py-1 font-mono text-[11px] text-muted">
+        <span>Offline - no device</span>
+        <span className="max-sm:hidden">panel v{version.trim()}</span>
+      </footer>
+    </div>
+  );
+}
+
 function ConnectScreen() {
   const link = useDev((s) => s.link);
   const supported = 'serial' in navigator;
@@ -263,6 +309,10 @@ function ConnectScreen() {
             {link === 'connecting' ? <><Loader2 size={15} className="animate-spin" /> Connecting…</> : <><Usb size={15} /> Connect device</>}
           </Btn>
           {!supported && <p className="mt-2 text-xs text-danger">Web Serial is unavailable in this browser. Use Chrome, Edge, Opera or Firefox 151+ on desktop.</p>}
+          {/* Needs no Web Serial: protocol decoding runs on pasted hex and saved captures. */}
+          <Btn className="mt-2 w-full py-2 text-sm" onClick={() => useDev.getState().set({ offline: true })} disabled={link === 'connecting'} title="Protocol panel, saved captures and examples, without a device">
+            <FolderOpen size={15} /> Work offline
+          </Btn>
         </div>
       </div>
     </div>

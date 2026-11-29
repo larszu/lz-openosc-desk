@@ -20,6 +20,7 @@ import { ALGOS, analyze, clusters, csvField, diffCaptures, diffEmpty, exportCsv,
 import { parseHex, PASTE_LINE } from '../src/protocol/hex.ts';
 import { CAPTURE_FORMAT, CAPTURE_VERSION, captureLines, fromCapture, openCapture, toCapture } from '../src/protocol/capture.ts';
 import { noPortText } from '../src/link.ts';
+import { hexBaud, offlineTabs, shellFor } from '../src/offline.ts';
 import { interpret, PROTOCOLS } from '../src/protocol/index.ts';
 import { parsePelcoD } from '../src/protocol/pelcod.ts';
 import { parsePelcoP } from '../src/protocol/pelcop.ts';
@@ -2515,6 +2516,53 @@ for (const [s, want, what] of [
   assert.deepEqual(captureLines({ pasted: false, lines: ['CH1', 'CH2'], baud: 38400, frame: '8O1' }),
     [{ name: 'CH1', baud: 38400, frame: '8O1' }, { name: 'CH2', baud: 38400, frame: '8O1' }], 'captureLines: a known rate on every line');
   checks += 4;
+}
+
+// --- offline mode (src/offline.ts, examples/, #71): the shell, the one baud, the bundled examples ---
+{
+  // A link that is up wins over the offline choice; without one the choice decides.
+  for (const [link, off, want] of [
+    ['disconnected', false, 'connect'], ['disconnected', true, 'offline'],
+    ['connecting', false, 'connect'], ['connecting', true, 'offline'],
+    ['connected', false, 'live'], ['connected', true, 'live'],
+    ['switching', false, 'live'], ['switching', true, 'live'],
+  ] as const) {
+    assert.equal(shellFor(link, off), want, `shellFor(${link}, ${off})`);
+    checks++;
+  }
+  assert.equal(offlineTabs('disconnected', true), 'protocol', 'offlineTabs: the offline shell is the Protocol panel only');
+  assert.deepEqual(offlineTabs('disconnected', false), [], 'offlineTabs: the connect screen shows no tab');
+  const live = offlineTabs('connected', true);
+  assert.ok(Array.isArray(live) && ['dmm', 'scope', 'gen', 'bode', 'decode', 'files'].every((m) => live.includes(m as never)), 'offlineTabs: connected shows every instrument');
+  checks += 3;
+
+  // Pasted hex never takes the live lines' rate; a capture's rate wins while one is open.
+  assert.equal(hexBaud({ pasted: true, liveBaud: 38400 }), undefined, 'hexBaud: pasted, no capture -> interpret default, not live 38400');
+  assert.equal(hexBaud({ pasted: true, liveBaud: 38400, protoDefault: 9600 }), 9600, 'hexBaud: pasted, no capture -> protocol default');
+  assert.equal(hexBaud({ pasted: true, captureBaud: 9600, liveBaud: 38400 }), 9600, 'hexBaud: pasted with a capture -> capture baud');
+  assert.equal(hexBaud({ pasted: false, captureBaud: 9600, liveBaud: 38400 }), 9600, 'hexBaud: streams with a capture -> capture baud');
+  assert.equal(hexBaud({ pasted: false, liveBaud: 38400, protoDefault: 9600 }), 38400, 'hexBaud: live streams -> live baud');
+  checks += 5;
+  // The wrong rate shows: Sony 9-pin pasted hex read at the live 9600 instead of its 38400 default
+  // would give other byte gaps; interpret() with the hexBaud result matches interpret() with none.
+  const sonyHex = parseHex('20 01 21 | 10 01 11');
+  assert.ok('bytes' in sonyHex);
+  assert.deepEqual(interpret('sony9', sonyHex.bytes, hexBaud({ pasted: true, liveBaud: 9600 })), interpret('sony9', sonyHex.bytes), 'hexBaud: pasted Sony hex decodes as with no rate');
+  checks++;
+
+  // Every bundled example opens as the panel opens it (src/examples.ts uses import.meta.glob, which
+  // node lacks: read the same files here) and holds bytes.
+  const dir = new URL('../examples/', import.meta.url);
+  const names = readdirSync(dir).filter((f) => f.endsWith('.json')).sort();
+  assert.ok(names.length >= 3, 'examples: the bundled captures are there');
+  for (const name of names) {
+    const c = openCapture(readFileSync(new URL(name, dir), 'utf8'), name);
+    assert.ok(!('error' in c), `example ${name}: ${'error' in c ? c.error : ''}`);
+    assert.ok(c.streams.reduce((n, s) => n + s.bytes.length, 0) > 0, `example ${name}: holds bytes`);
+    assert.ok(PROTOCOLS.some((p) => p.id === c.protocol), `example ${name}: names a panel decoder`);
+    checks += 3;
+  }
+  checks++;
 }
 
 console.log(`check-logic: ${checks} checks passed`);
