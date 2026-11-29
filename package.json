@@ -33,19 +33,21 @@
   "type": "module",
   "scripts": {
     "dev": "vite --port 4199 --strictPort",
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && vite build && npm run mcp:build",
+    "mcp:build": "vite build --config vite.mcp.config.ts",
     "preview": "vite preview",
     "fallow": "fallow",
     "typecheck": "tsc --noEmit",
     "examples": "node --import ./scripts/ts-resolve.mjs scripts/examples/make-captures.mts",
-    "check": "node scripts/check-asserts.mjs && node --import ./scripts/ts-resolve.mjs scripts/check-logic.mts && node --import ./scripts/ts-resolve.mjs scripts/check-link.mts && node scripts/check-mcp.mjs",
+    "check": "node scripts/check-asserts.mjs && node --import ./scripts/ts-resolve.mjs scripts/check-logic.mts && node --import ./scripts/ts-resolve.mjs scripts/check-link.mts && node scripts/check-mcp.mjs && node --import ./scripts/ts-resolve.mjs scripts/check-mcp-stdio.mjs",
     "desktop": "npm run build && electron .",
     "desktop:dev": "OPENOSC_DEV_URL=http://localhost:4199 electron .",
     "dist:mac": "npm run build && electron-builder --config electron-builder.cjs --mac --publish never",
     "dist:win": "npm run build && electron-builder --config electron-builder.cjs --win --publish never",
     "dist:linux": "npm run build && electron-builder --config electron-builder.cjs --linux --publish never",
     "cdp": "node scripts/desktop/cdp-eval.mjs",
-    "desktop:debug": "npm run build && electron . --remote-debugging-port=9333"
+    "desktop:debug": "npm run build && electron . --remote-debugging-port=9333",
+    "prepare": "npm run mcp:build"
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.3.0",
@@ -60,6 +62,7 @@
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^24.19.4",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "@vitejs/plugin-react": "^6.3.0",
@@ -72,8 +75,18 @@
   },
   "productName": "LZ OpenOSC Desk",
   "main": "electron/main.cjs",
+  "bin": {
+    "lz-openosc-desk-mcp": "dist-mcp/stdio.mjs"
+  },
+  "files": [
+    "dist-mcp/",
+    "electron/mcp-server.cjs"
+  ],
   "allowScripts": {
     "electron@45.5.0": true,
     "electron-winstaller@5.4.0": true
+  },
+  "optionalDependencies": {
+    "serialport": "^13.0.0"
   }
 }
