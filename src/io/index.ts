@@ -15,7 +15,7 @@ export { download } from './core';
 export { atLimit, clearDmmData, dmmRec, exportDmmLog, liveTrig, logMatches, setTrig, startDmmLog, stopDmmLog } from './dmm';
 export { decodeData, exportDecodeCsv, saveDecodeOnDevice } from './decode';
 export { discardSaved, restoreSaved } from './saved';
-export { exportScopeCsv, scopeAuto, scopeData, scopeForce, scopeRun, scopeSingle, scopeStop } from './scope';
+export { exportScopeCsv, fetchRecord, scopeAuto, scopeData, scopeForce, scopeRun, scopeSingle, scopeStop } from './scope';
 export { bodeStop, bodeSweep } from './bode';
 
 // ---------------------------------------------------------------- sync: store edits → SCPI

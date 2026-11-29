@@ -9,6 +9,7 @@ import { colors } from '../theme';
 import { Btn, CH_COLOR, Columns, M, Panel, Row, Seg, Select, Slider, Stepper, strokeGrid, Toggle } from '../ui';
 import { fftPngText, FONT, SpectrumPanel, SpectrumReadout, wrap } from './ScopeFft';
 import { TriggerBody, trigText } from './ScopeTrigger';
+import { SerialDecode } from './SerialDecode';
 
 // Roll runs with Auto sweep from 200 ms/div (wiki: Oscilloscope → Roll mode), Edge trigger only
 // (firmware request.hpp rolling(): a qualified type takes finite records).
@@ -124,6 +125,8 @@ export function Scope() {
         {fft && <SpectrumPanel canvas={fftCanvas} />}
 
         <Measurements cur={cur} onDrag={onDrag} />
+
+        <SerialDecode />
       </div>
 
       <Sidebar s={s} set={set} setCh={setCh} say={say} />
