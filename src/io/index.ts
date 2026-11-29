@@ -269,9 +269,14 @@ export async function enterRecovery(cmd = 'SYST:REC'): Promise<string> {
   await stopLoop();
   expectClose = true;
   const [err] = await link.texts([cmd, 'SYST:ERR?'], 5000).catch(() => ['']);
-  if (err && !err.startsWith('0,') && !link.closed) {
-    expectClose = false;
-    startLoop();
-  }
+  if (err && !err.startsWith('0,')) resumeLoop();
   return err;
+}
+
+// A firmware step that failed with the device still on the link (an upload refused, an install that
+// never restarted): the scope/DMM loop runs again and the next real disconnect toasts again.
+export function resumeLoop() {
+  if (link.closed || get().link !== 'connected') return;
+  expectClose = false;
+  startLoop();
 }

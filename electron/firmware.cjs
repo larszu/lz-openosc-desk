@@ -79,7 +79,9 @@ function volumes() {
 
 // openosc/UPDATE on the drive, in whatever case the FAT volume reports it (Linux mounts are exact).
 function findUpdateDir(volume) {
-  const pick = (dir, name) => listDir(dir).find((p) => path.basename(p).toLowerCase() === name && fs.statSync(p).isDirectory());
+  // statSync throws on a dangling link or an unreadable entry of some other volume: not the drive.
+  const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
+  const pick = (dir, name) => listDir(dir).find((p) => path.basename(p).toLowerCase() === name && isDir(p));
   const top = pick(volume, 'openosc');
   return top ? pick(top, 'update') ?? null : null;
 }

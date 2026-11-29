@@ -1559,6 +1559,29 @@ function blockPort(answer: (cmd: string, block?: Uint8Array) => string | null) {
   assert.ok(!bad.written.some((w) => w.cmd.startsWith('SYST:REC')), 'uploadImage: never installs');
   await link.close();
 
+  // A failed FAT write (-200, a full volume) cancels the upload on the device: the retried block gets
+  // -222, and the upload stops there instead of sending the whole image again (FirmwareUpload::write).
+  {
+    let open = false, at = 0, e = '0,"No error"';
+    const full = blockPort((c, b) => {
+      if (c === 'SYST:ERR?') { const r = e; e = '0,"No error"'; return r; }
+      if (c === '*CLS') { e = '0,"No error"'; return null; }
+      if (!b) return c.endsWith('?') ? 'NAN' : null;
+      const off = +c.match(/,(\d+),$/)![1];
+      if (off === 0) { open = true; at = 0; }
+      else if (!open || off !== at) { open = false; e = '-222,"Data out of range"'; return null; }
+      if (off === 512) { open = false; e = '-200,"Execution error"'; return null; } // the volume is full
+      at += b.length;
+      return null;
+    });
+    await link.open(full.port);
+    await assert.rejects(uploadImage('T.OSC', image, () => {}), /full volume/, 'uploadImage: -200 then -222 stops');
+    const sent = full.written.filter((w) => w.block).map((w) => +w.cmd.match(/,(\d+),$/)![1]);
+    assert.deepEqual(sent, [0, 512, 512], 'uploadImage: no second whole upload after a failed write');
+    await link.close();
+    checks += 2;
+  }
+
   // 0.21.19: MMEM:UPL:END? is an undefined header (NAN, then -113): path B.
   let e113 = '0,"No error"';
   const old = blockPort((c) => (c === 'MMEM:UPL:END?' ? ((e113 = '-113,"Undefined header"'), 'NAN') : c === 'SYST:ERR?' ? e113 : null));
