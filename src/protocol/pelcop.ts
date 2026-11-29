@@ -3,8 +3,7 @@
 // "Extended command set" tables. Eight bytes: STX 0xA0, address, data 1..4, ETX 0xAF, checksum =
 // XOR of bytes 1..7 (STX through ETX). The address is zero indexed: 0x00 is receiver 1.
 import type { SerialByte } from '../decode/bytes';
-import { byLine, byteTime, hx, resync, telegrams, toPackets, whyBad, type Draft } from './frame';
-import { parsePelcoD } from './pelcod';
+import { byteTime, hx, resync, telegrams, toPackets, whyBad, type Draft } from './frame';
 import type { Packet } from './types';
 
 export const PELCOP_LINE = { baud: 4800, frame: '8N1' } as const;
@@ -88,13 +87,4 @@ function draftsOf(tel: SerialByte[]): Draft[] {
 
 export function parsePelcoP(bytes: SerialByte[], baud: number = PELCOP_LINE.baud): Packet[] {
   return telegrams(bytes, byteTime(baud, PELCOP_LINE.frame)).flatMap((tel) => toPackets('pelcop', tel, draftsOf(tel)));
-}
-
-// Pelco-D and Pelco-P domes share wiring and rates, so a capture read with the wrong one is a
-// common mistake: not one valid Pelco-D frame, but at least two valid A0 … AF frames. A stray 0xFF
-// alone proves nothing (a Pelco-P checksum or preset can be 0xFF), so the test is a whole frame.
-export function pelcoPHint(bytes: SerialByte[], baud?: number): boolean {
-  if (parsePelcoD(bytes, baud).some((p) => p.check === 'ok')) return false;
-  const ok = byLine(bytes).reduce((n, l) => n + frames(l.map((b) => b.value)).cuts.filter((c) => c.ok).length, 0);
-  return ok >= 2;
 }

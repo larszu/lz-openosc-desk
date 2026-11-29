@@ -1,0 +1,86 @@
+// Which protocol is on this line? Every built-in decoder reads the same bytes; the one that
+// explains most of them with checked (or, for checksum-less formats, well-formed) telegrams wins.
+// Pure, no SCPI. A Pelco-P capture read as Pelco-D falls out of this too: Pelco-D finds no frame.
+import type { SerialByte } from '../decode/bytes';
+import { interpret, PROTOCOLS } from './index';
+import type { Packet } from './types';
+
+type Proto = (typeof PROTOCOLS)[number];
+
+export type Candidate = {
+  id: Proto['id']; label: string; score: number; packets: number; okBytes: number; reason: string; baudNote?: string;
+};
+
+// Below this there is too little traffic to tell formats apart: a single short telegram fits
+// several of them by chance.
+const MIN_BYTES = 16;
+const MIN_SCORE = 0.5;
+const MIN_PACKETS = 2;
+// Bytes a decoder rejects count against it, half as much as a good byte counts for it: one torn
+// telegram must not sink the right protocol, a stream of rejects must sink a wrong one.
+const BAD_WEIGHT = 0.5;
+
+// check 'none' is a pass only for a packet the decoder recognised (TSL 3.1, DMX NULL data);
+// an 'unknown' packet with nothing to check is still bytes it could not place.
+const isGood = (p: Packet) => p.check === 'ok' || (p.check === 'none' && p.kind !== 'unknown');
+
+// Line errors from the UART: a few are noise, many say the baud or frame setting is off.
+const lineErrors = (bytes: SerialByte[]) => bytes.filter((b) => b.err === 'parity' || b.err === 'framing').length;
+
+// What check 'ok' tested: VISCA has only its FF terminator, TSL 5.0 its byte count; the others a checksum.
+const OK_WORD: Partial<Record<Proto['id'], string>> = { visca: 'terminated', tsl5: 'length-checked' };
+
+function goodWord(id: Proto['id'], good: Packet[]): string {
+  if (good.every((p) => p.check === 'ok')) return OK_WORD[id] ?? 'checksum-OK';
+  return good.every((p) => p.check === 'none') ? 'structurally valid' : 'valid';
+}
+
+function reasonOf(info: Proto, good: Packet[], okBytes: number, total: number, errs: number): string {
+  const head = good.length
+    ? `${okBytes} of ${total} bytes in ${good.length} ${goodWord(info.id, good)} ${info.label} telegram${good.length === 1 ? '' : 's'}`
+    : `no valid ${info.label} telegram in ${total} bytes`;
+  return errs ? `${head}; ${errs} parity/framing error${errs === 1 ? '' : 's'}: check the line's baud and frame setting` : head;
+}
+
+// The host UART decode ran at a rate other than the protocol's own: worth a re-decode. DMX is cut
+// by BREAKs, its rate is not a setting the user picks here.
+function baudNoteOf(info: Proto, baud?: number): string | undefined {
+  if (baud === undefined || baud === info.defaultBaud || info.id === 'dmx') return undefined;
+  return `decoded at ${baud} baud; ${info.label} uses ${info.defaultBaud} ${info.frame} - re-decode at that rate`;
+}
+
+function score(info: Proto, bytes: SerialByte[], total: number, errs: number, baud?: number): Candidate {
+  const packets = interpret(info.id, bytes, baud);
+  const good = packets.filter(isGood);
+  const okBytes = good.reduce((n, p) => n + p.bytes.length, 0);
+  const badBytes = packets.filter((p) => !isGood(p)).reduce((n, p) => n + p.bytes.length, 0);
+  const s = total ? Math.max(0, (okBytes - BAD_WEIGHT * badBytes) / total) : 0;
+  const note = baudNoteOf(info, baud);
+  return {
+    id: info.id, label: info.label, score: Math.min(1, s), packets: good.length, okBytes,
+    reason: reasonOf(info, good, okBytes, total, errs), ...(note ? { baudNote: note } : {}),
+  };
+}
+
+// Every decoder, best first; ties go to the one with more good telegrams.
+function rankProtocols(bytes: SerialByte[], baud?: number): Candidate[] {
+  const total = bytes.filter((b) => b.err !== 'break').length;
+  const errs = lineErrors(bytes);
+  return PROTOCOLS.map((info) => score(info, bytes, total, errs, baud))
+    .sort((a, b) => b.score - a.score || b.packets - a.packets);
+}
+
+// Never a confident wrong answer: too few bytes, a weak best score or a single telegram is
+// 'not-enough', and the panel says so instead of naming a winner.
+function identifyVerdict(bytes: SerialByte[], best?: Candidate): 'ok' | 'not-enough' {
+  const total = bytes.filter((b) => b.err !== 'break').length;
+  if (!best || total < MIN_BYTES || best.score < MIN_SCORE || best.packets < MIN_PACKETS) return 'not-enough';
+  return 'ok';
+}
+
+export const NOT_ENOUGH_TEXT = 'Not enough traffic to tell';
+
+export function identifyProtocol(bytes: SerialByte[], baud?: number): { candidates: Candidate[]; verdict: 'ok' | 'not-enough' } {
+  const candidates = rankProtocols(bytes, baud);
+  return { candidates, verdict: identifyVerdict(bytes, candidates[0]) };
+}
