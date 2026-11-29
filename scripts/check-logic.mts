@@ -3352,6 +3352,8 @@ for (const [type, volts, junction, what] of [
   assert.equal(loadInstall('x'), null, 'blocked storage: nothing remembered, nothing thrown');
   if (prior) Object.defineProperty(globalThis, 'localStorage', prior); else delete (globalThis as { localStorage?: unknown }).localStorage;
   checks += 7;
+}
+
 // Games mode (issue #89): the Retro-Go library rules (src/games/library.ts, electron/games-library.json).
 {
   assert.equal(CORES.length, 15, 'CORES: the 15 cores of retrogo-v0.3.0');
