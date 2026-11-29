@@ -2,7 +2,7 @@
 // per new result, exports it. Read-only: the device refuses every DEC: setting but SAVE (-113), so the
 // decoder is set up on its own menu.
 import { sleep } from '../link';
-import { isTerminal, parseDecodeCsv, parseDecodeResult, resultKey, type DecodeCsv, type DecodeResult } from '../decode/devcsv';
+import { isTerminal, parseDecodeCsv, parseDecodeResult, resultKey, saveState, type DecodeCsv, type DecodeResult } from '../decode/devcsv';
 import { alive, ctl, download, errText, fail, get, link, set } from './core';
 
 // on: DEC:STAT?, null when the device has no decoder report (it answered NAN). raw: the CSV exactly as
@@ -30,8 +30,14 @@ async function poll() {
   Object.assign(decodeData, { on, protocol: prot, result });
   // No result (decoder switched off, or no record yet): the last CSV belongs to a record that is gone.
   if (!result && decodeData.csvKey) Object.assign(decodeData, { csv: null, raw: '', csvKey: '', error: '' });
-  if (result && isTerminal(result.status) && resultKey(result) !== decodeData.csvKey) await fetchCsv(result);
-  else if (changed) bump();
+  if (result && isTerminal(result.status) && resultKey(result) !== decodeData.csvKey) {
+    // Only a done result has events: the device refuses DEC:DATA? for every other status (-230).
+    if (result.status === 'done') await fetchCsv(result);
+    else {
+      Object.assign(decodeData, { csv: null, raw: '', csvKey: resultKey(result), error: '' });
+      bump();
+    }
+  } else if (changed) bump();
 }
 
 // Once per result, also when it fails: a refused export (-230) would otherwise be asked for every pass.
@@ -75,11 +81,19 @@ export function exportDecodeCsv() {
   download(`DEC-${csv.meta.record_sequence ?? Date.now()}.csv`, new Blob([raw], { type: 'text/csv' }));
 }
 
-// DEC:SAVE writes the result to /openosc/DECODE; DEC:SAVE? names the file it wrote.
+// DEC:SAVE starts writing the result to /openosc/DECODE in slices of the main loop; DEC:SAVE? says
+// BUSY until the file is done, then names it (or the writer's error).
+const SAVE_MS = 10000;
 export async function saveDecodeOnDevice(): Promise<string> {
-  if (!(await ctl(['DEC:SAVE'], 10000))) return '';
+  if (!(await ctl(['DEC:SAVE'], SAVE_MS))) return '';
   try {
-    return `Saved on the device as ${(await link.q('DEC:SAVE?')).replace(/^"|"$/g, '')}`;
+    for (const end = performance.now() + SAVE_MS; ;) {
+      const s = saveState(await link.q('DEC:SAVE?'));
+      if (s.state === 'saved') return `Saved on the device as ${s.path}`;
+      if (s.state === 'failed') { fail(`DEC:SAVE: ${s.error}`); return ''; }
+      if (performance.now() > end) { fail('DEC:SAVE: the device is still writing the file'); return ''; }
+      await sleep(200);
+    }
   } catch (e) {
     fail(`DEC:SAVE? failed: ${errText(e)}`);
     return '';

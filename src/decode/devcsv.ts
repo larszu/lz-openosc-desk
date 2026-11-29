@@ -122,6 +122,16 @@ export const resultKey = (r: DecodeResult) => `${r.generation}/${r.sequence}/${r
 // idle and decoding are on their way to a result; every other status is final for that record.
 export const isTerminal = (status: string) => status !== 'idle' && status !== 'decoding';
 
+// DEC:SAVE? while the file is written says BUSY; then the path it wrote, the writer's error text, or
+// nothing (no save this session). Only a path under /openosc is a saved file (application/decode_save.cpp).
+export type SaveState = { state: 'busy' } | { state: 'saved'; path: string } | { state: 'failed'; error: string };
+export function saveState(reply: string): SaveState {
+  const text = reply.trim().replace(/^"|"$/g, '');
+  if (text === 'BUSY') return { state: 'busy' };
+  if (text.startsWith('/')) return { state: 'saved', path: text };
+  return { state: 'failed', error: text || 'the device reports no saved file' };
+}
+
 // What to do about a result that isn't 'done': the device's own wording (decode/table_text.cpp) and
 // docs/DECODER_RS485_DMX512.md, Record requirements.
 const HINTS: Record<string, string> = {
