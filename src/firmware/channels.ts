@@ -77,9 +77,14 @@ export function saveInstall(serial: string, record: InstallRecord | null) {
 }
 
 // 'LZ <sha7>' when the device is the one this app put an LZ build on and still reports that version;
-// 'Official' when a remembered official install matches or the version is a bve release; else null.
-export function installedBuild(record: InstallRecord | null, idn: { serial: string; fw: string } | null, official: Release[] = []): string | null {
+// 'Official' when a remembered official install matches. Without a matching record the *IDN? version
+// alone cannot tell the channels apart (an LZ build reports bve's version, and the LZ Recovery path
+// installs the first LZ .OSC by hand, past this app): a version both channels published is
+// 'Official or LZ', one only bve published 'Official', one only an LZ build has 'LZ'; else null.
+export function installedBuild(record: InstallRecord | null, idn: { serial: string; fw: string } | null, official: Release[] = [], lz: Release[] = []): string | null {
   if (!idn?.fw) return null;
   if (record && record.serial === idn.serial && record.version === idn.fw) return record.channel === 'lz' ? `LZ ${record.sha7 ?? '?'}` : 'Official';
-  return official.some((r) => r.tag.replace(/^v/, '') === idn.fw) ? 'Official' : null;
+  const inOfficial = official.some((r) => r.tag.replace(/^v/, '') === idn.fw);
+  const inLz = lz.some((r) => parseLzTag(r.tag)?.version === idn.fw);
+  return inOfficial && inLz ? 'Official or LZ' : inOfficial ? 'Official' : inLz ? 'LZ' : null;
 }

@@ -3315,7 +3315,13 @@ for (const [type, volts, junction, what] of [
   assert.equal(installedBuild(installRecord('official', 'v0.22.7', 'ZT703S-001', '0.22.7'), idn, []), 'Official', 'installedBuild: remembered official install');
   assert.equal(installedBuild(null, { ...idn, fw: '0.22.99' }, bve), null, 'installedBuild: unknown build');
   assert.equal(installedBuild(lzRec, null, bve), null, 'installedBuild: no device');
-  checks += 7;
+  // No record (the first LZ .OSC goes on by hand in Recovery): a version both channels published is ambiguous.
+  const lzs = channelReleases('lz', mixed);
+  assert.equal(installedBuild(null, idn, bve, lzs), 'Official or LZ', 'installedBuild: no record, version in both channels');
+  assert.equal(installedBuild(lzRec, { ...idn, serial: 'OTHER' }, bve, lzs), 'Official or LZ', 'installedBuild: another device, version in both channels');
+  assert.equal(installedBuild(null, { ...idn, fw: '0.22.8' }, bve, lzs), 'LZ', 'installedBuild: no record, only an LZ build has the version');
+  assert.equal(installedBuild(null, { ...idn, fw: '0.21.19' }, bve, lzs), 'Official', 'installedBuild: no record, only bve has the version');
+  checks += 11;
 
   // One allowlist: the channels the renderer knows are exactly the keys main accepts.
   assert.deepEqual(Object.keys(REPOS), [...CHANNELS], 'REPOS: same keys as CHANNELS');

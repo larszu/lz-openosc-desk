@@ -43,13 +43,15 @@ function useSource(channel: Channel) {
   const [file, setFile] = useState<Loaded | null>(null);
   const [loading, setLoading] = useState('');
   const [trusted, setTrusted] = useState(false);
-  const current = useRef(channel); // a download that ends after a channel switch is dropped
-  current.current = channel;
+  // Every pick and channel switch counts up; a download that ends after a newer one is dropped (a
+  // channel check alone would let an old answer through after switching away and back).
+  const pick = useRef(0);
   const take = (t: string, f: Loaded | null, note: string) => { setTag(t); setFile(f); setTrusted(false); setLoading(note); };
   const choose = async (rel: Release) => {
+    const mine = ++pick.current;
     take(rel.tag, null, `Downloading ${rel.tag}…`);
     const f = await fromRelease(rel, useDev.getState().model, channel).catch((e: unknown) => `Download failed: ${errText(e)}`);
-    if (current.current !== channel) return;
+    if (pick.current !== mine) return;
     if (typeof f === 'string') setLoading(f); else take(rel.tag, f, '');
   };
   const openLocal = async () => {
@@ -58,6 +60,7 @@ function useSource(channel: Channel) {
   };
   useEffect(() => {
     let stale = false;
+    pick.current++;
     setReleases(null);
     take('', null, '');
     bridge()!.releases(channel).then((r) => {
@@ -83,18 +86,18 @@ function gate(file: Loaded, model: Model, fw: string | undefined, trusted: boole
   return { warnings: v.warnings, blockers: [...extra, ...v.blockers] };
 }
 
-// The official list, for 'Device runs: … (Official)': the open channel's when that is Official, else
-// fetched once on its own (an LZ build and an official one report the same version).
-function useOfficialList(channel: Channel, releases: Release[] | null) {
-  const [official, setOfficial] = useState<Release[]>([]);
+// A channel's list, for 'Device runs: … (Official)': the open channel's when it is that one, else fetched
+// once on its own (an LZ build and an official one report the same version, so both lists are needed).
+function useChannelList(want: Channel, channel: Channel, releases: Release[] | null) {
+  const [list, setList] = useState<Release[]>([]);
   const fetched = useRef(false);
   useEffect(() => {
-    if (channel === 'official') { if (releases) setOfficial(releases); return; }
+    if (channel === want) { if (releases) setList(releases); return; }
     if (fetched.current) return;
     fetched.current = true;
-    bridge()!.releases('official').then(setOfficial, () => { /* the label then says 'unknown build' */ });
-  }, [channel, releases]);
-  return official;
+    bridge()!.releases(want).then((r) => setList(channelReleases(want, r)), () => { /* the label then says 'unknown build' */ });
+  }, [want, channel, releases]);
+  return list;
 }
 
 // After a successful install: what went on which device. A local file makes the build unknown again.
@@ -165,8 +168,9 @@ function Actions({ busy, ready, keyless, onInstall }: { busy: boolean; ready: bo
 // steps. `recorded` changes after an install was remembered, so the label is read again.
 function ChannelHeader({ channel, onChange, busy, src, path, recorded }: { channel: Channel; onChange: (c: Channel) => void; busy: boolean; src: ReturnType<typeof useSource>; path: 'A' | 'B' | null; recorded: number }) {
   const { model, idn } = useDev(useShallow((s) => ({ model: s.model, idn: s.idn })));
-  const official = useOfficialList(channel, src.releases);
-  const build = useMemo(() => (idn ? installedBuild(loadInstall(idn.serial), idn, official) : null), [idn, official, recorded]);
+  const official = useChannelList('official', channel, src.releases);
+  const lz = useChannelList('lz', channel, src.releases);
+  const build = useMemo(() => (idn ? installedBuild(loadInstall(idn.serial), idn, official, lz) : null), [idn, official, lz, recorded]);
   const lzRelease = channel === 'lz' ? src.releases?.find((r) => r.tag === src.tag) ?? src.releases?.[0] : undefined;
   return (
     <>
