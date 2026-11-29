@@ -8,7 +8,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { fwAtLeast, type Model } from '../device';
 import { CHANNELS, channelReleases, defaultFor, installedBuild, installRecord, loadChannel, loadInstall, LZ_NOTE, recoveryAsset, saveChannel, saveInstall, type FirmwareChannel as Channel } from '../firmware/channels';
-import { assess, deviceName, expectedSha, parseImage, pickAsset, sha256Hex, type Image, type Release } from '../firmware/image';
+import { assess, deviceName, PACKAGE_RECOVERY, expectedSha, parseImage, pickAsset, sha256Hex, type Image, type Release } from '../firmware/image';
 import { bridge, installA, probePath, reconnectAndCheck, stageB, type StageResult } from '../io/firmware';
 import { unsavedData, useDev } from '../store';
 import { Btn, Seg } from '../ui';
@@ -86,7 +86,7 @@ const checkText = (r: { fw: string; ok: boolean }, version: string) =>
 
 // assess() plus what only the view knows: a download without a checksum, a running Bode sweep.
 function gate(file: Loaded, model: Model, fw: string | undefined, trusted: boolean, bodeRunning: boolean) {
-  const v = assess({ image: file.image, model, newerOrSame: !fw || fwAtLeast(file.image.version, fw), sha: file.sha, trusted });
+  const v = assess({ image: file.image, model, newerOrSame: !fw || fwAtLeast(file.image.version, fw), sha: file.sha, trusted, recoveryReadsPackage: !fw || fwAtLeast(fw, PACKAGE_RECOVERY) });
   const extra = [file.error, bodeRunning ? 'A Bode sweep is running: stop it first' : undefined].filter((b): b is string => !!b);
   return { warnings: v.warnings, blockers: [...extra, ...v.blockers] };
 }
