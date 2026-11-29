@@ -2,6 +2,7 @@
 // explains most of them with checked (or, for checksum-less formats, well-formed) telegrams wins.
 // Pure, no SCPI. A Pelco-P capture read as Pelco-D falls out of this too: Pelco-D finds no frame.
 import type { SerialByte } from '../decode/bytes';
+import { dmxKnownStart } from './dmx';
 import { interpret, PROTOCOLS } from './index';
 import type { Packet } from './types';
 
@@ -20,9 +21,13 @@ const MIN_PACKETS = 2;
 // telegram must not sink the right protocol, a stream of rejects must sink a wrong one.
 const BAD_WEIGHT = 0.5;
 
-// check 'none' is a pass only for a packet the decoder recognised (TSL 3.1, DMX NULL data);
-// an 'unknown' packet with nothing to check is still bytes it could not place.
-const isGood = (p: Packet) => p.check === 'ok' || (p.check === 'none' && p.kind !== 'unknown');
+// check 'none' is a pass only for a packet the decoder recognised (TSL 3.1, DMX with a named START
+// code); an 'unknown' packet with nothing to check is still bytes it could not place. A checksum
+// telegram of only 0x00 bytes passes by arithmetic (Sony 9-pin: 00 00 00), not by evidence: a
+// stuck-low or idle line would otherwise read as confident Sony 9-pin.
+const isGood = (p: Packet) =>
+  p.check === 'ok' ? p.bytes.some((b) => b !== 0)
+    : p.check === 'none' && p.kind !== 'unknown' && (p.proto !== 'dmx' || dmxKnownStart(p.bytes[0]));
 
 // Line errors from the UART: a few are noise, many say the baud or frame setting is off.
 const lineErrors = (bytes: SerialByte[]) => bytes.filter((b) => b.err === 'parity' || b.err === 'framing').length;

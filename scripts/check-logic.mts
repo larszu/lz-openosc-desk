@@ -2181,6 +2181,13 @@ for (const [s, want, what] of [
   const rnd = Array.from({ length: 400 }, () => { seed = (seed * 1103515245 + 12345) >>> 0; return hx(seed >>> 24); }).join(' ');
   assert.equal(identifyProtocol(sb(rnd)).verdict, 'not-enough', 'identify: random bytes are not enough');
   assert.equal(identifyProtocol(sb('20 01 21')).verdict, 'not-enough', 'identify: one short telegram is not enough');
+  // The same noise cut into telegrams (as a live line arrives), and the trivial passes: an all-zero
+  // line fits Sony's checksum by arithmetic, bytes after BREAKs with an unnamed START code fit DMX by
+  // structure. None of them may name a winner.
+  const cuts = rnd.split(' ').map((b, i) => (i && i % 7 === 0 ? `| ${b}` : b)).join(' ');
+  assert.deepEqual([identifyProtocol(sb(cuts)).verdict, identifyProtocol(sb(Array(40).fill('00').join(' '))).verdict, identifyProtocol(sb(times('BRK 37 A2 11 F4', 6))).verdict],
+    ['not-enough', 'not-enough', 'not-enough'], 'identify: cut noise, zeros and unnamed-START BREAK bursts are not enough');
+  assert.equal(identifyProtocol(sb(times('BRK 00 00 00 00 00 00 00 00', 4))).candidates[0].id, 'dmx', 'identify: an all-zero DMX blackout is still DMX');
   // One corrupt byte (a lost terminator) still leaves VISCA first.
   const hurt = fixtures[1][1].replace('90 41 FF', '90 41 0F');
   assert.equal(identifyProtocol(sb(hurt)).candidates[0].id, 'visca', 'identify: VISCA with one corrupt byte');
@@ -2191,7 +2198,7 @@ for (const [s, want, what] of [
   // Line errors are named in the reason as a frame-setting hint.
   const fe = sb(fixtures[0][1]); fe[1].err = 'parity';
   assert.match(identifyProtocol(fe).candidates[0].reason, /1 parity\/framing error: check the line's baud and frame setting$/, 'identify: line errors hint at the frame setting');
-  checks += 8;
+  checks += 10;
 }
 
 // --- connect with no device: only the desktop shell (no picker) reports it ----------------------

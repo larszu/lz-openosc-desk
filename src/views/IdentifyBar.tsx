@@ -5,7 +5,8 @@ import { Btn } from '../ui';
 
 type Id = Candidate['id'];
 
-// The top three of every decoder's score on the current bytes, each one click from being the choice.
+// The top three of every decoder's score on the current bytes, each one click from being the choice;
+// a runner-up that explains nothing (0 %) is left out rather than offered as a switch.
 // Scored on click only, on the bytes as they were at that click: a long capture runs through all
 // seven decoders, too much for every render, and a live line would reshuffle the list under the cursor.
 export function IdentifyBar({ bytes, baud, current, onPick }: {
@@ -21,7 +22,7 @@ export function IdentifyBar({ bytes, baud, current, onPick }: {
         <Btn onClick={() => setAsked({ bytes, baud })} disabled={!bytes.length} title="Score every decoder on these bytes">Identify</Btn>
         {result?.verdict === 'not-enough' && <span className="text-muted">{NOT_ENOUGH_TEXT}.</span>}
       </div>
-      {result?.verdict === 'ok' && result.candidates.slice(0, 3).map((c) => (
+      {result?.verdict === 'ok' && result.candidates.slice(0, 3).filter((c, i) => i === 0 || c.score > 0).map((c) => (
         <div key={c.id} className="flex flex-wrap items-center gap-2">
           <span className="w-40 font-semibold text-fg">{c.label}</span>
           <span className="w-10 text-right font-mono text-fg tabular-nums">{Math.round(c.score * 100)} %</span>
