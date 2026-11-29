@@ -13,6 +13,7 @@ import type { Packet, PacketKind } from '../protocol/types';
 import { Panel, Select } from '../ui';
 import { ExploreSection } from './ExploreSection';
 import { RdmTable } from './RdmTable';
+import { ViscaTable } from './ViscaTable';
 import { IdentifyBar } from './IdentifyBar';
 import { SonyTcLine } from './SonyTcLine';
 
@@ -103,6 +104,7 @@ export const ProtocolPanel = memo(function ProtocolPanel({ streams, baud }: { st
         {proto === 'dmx' && <DmxGrid packets={packets} />}
         {proto === 'dmx' && <RdmTable packets={packets} />}
         {TSL_CHOICES.has(proto) && <TslTable packets={packets} />}
+        {proto === 'visca' && <ViscaTable packets={packets} />}
       </div>
     </Panel>
   );

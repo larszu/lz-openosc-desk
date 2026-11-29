@@ -27,7 +27,8 @@ import { parseSony9, sonyTimeOf } from '../src/protocol/sony9.ts';
 import { sonyTiming, timingLine } from '../src/protocol/sony9timing.ts';
 import { tcLine, timecodeTrack } from '../src/protocol/sony9tc.ts';
 import { parseTsl, parseTsl5, tallyText, TSL_RECENT, tslState } from '../src/protocol/tsl.ts';
-import { parseVisca } from '../src/protocol/visca.ts';
+import { parseVisca, s16 } from '../src/protocol/visca.ts';
+import { viscaState } from '../src/protocol/viscastate.ts';
 import { rdmParam, rdmResponders } from '../src/protocol/rdmparam.ts';
 import { viscaTiming, viscaTimingBad, viscaTimingLine } from '../src/protocol/viscatiming.ts';
 import { harmonics, minPeriods } from '../src/analysis/harmonics.ts';
@@ -2286,6 +2287,74 @@ for (const [s, want, what] of [
   assert.match(noPortText('Mozilla/5.0 LZOpenOSCDesk/0.3.0 Chrome/156.0 Electron/45.5.0 Safari/537.36') ?? '', /No ZT703S/, 'noPortText: Electron');
   assert.equal(noPortText('Mozilla/5.0 Chrome/150.0 Safari/537.36'), null, 'noPortText: browser cancel stays quiet');
   checks += 2;
+}
+
+// --- VISCA pan/tilt position and the per-camera state (src/protocol/visca.ts, viscastate.ts, #64) --
+{
+  const BT = 10 / 9600;
+  const on = (hex: string, line: string, t0: number): SerialByte[] => {
+    const r = parseHex(hex);
+    assert.ok('bytes' in r, `hex ${hex}`);
+    return r.bytes.map((b, i) => ({ t: t0 + i * BT, value: b.value, line }));
+  };
+  // Telegrams 50 ms apart in the given order, each on its line.
+  const seq = (...tels: [string, string][]) => tels.flatMap(([hex, line], k) => on(hex, line, k * 0.05));
+  const only = (hex: string) => { const ps = parseVisca(on(hex, 'A', 0)); assert.equal(ps.length, 1, hex); return ps[0]; };
+
+  assert.deepEqual([s16(0x7FFF), s16(0x8000), s16(0xFFFF), s16(0)], [32767, -32768, -1, 0], 's16: edge values');
+  checks += 1;
+
+  let p = only('81 01 06 02 18 14 0F 0F 0F 0E 00 00 00 0A FF');
+  assert.deepEqual([p.name, p.detail], ['Pan-tilt Absolute Position', 'camera 1 · pan speed 0x18 · tilt speed 0x14 · pan -2 (0xFFFE) · tilt 10 (0x000A)'], 'visca: absolute position, signed pan');
+  p = only('82 01 06 03 05 06 00 01 00 00 0F 0F 0F 0B FF');
+  assert.deepEqual([p.name, p.detail], ['Pan-tilt Relative Position', 'camera 2 · pan speed 0x05 · tilt speed 0x06 · pan 256 (0x0100) · tilt -5 (0xFFFB)'], 'visca: relative position, + and - offsets');
+  assert.equal(only('81 01 06 02 18 14 0F 0F 0F FF').name, 'Command', 'visca: short absolute position is not decoded');
+  checks += 3;
+
+  const pt = parseVisca(seq(['81 09 06 12 FF', 'TX'], ['90 50 0F 0F 0C 0E 00 01 02 03 FF', 'RX']));
+  assert.deepEqual(pt.map((q) => [q.name, q.detail]), [
+    ['Pan-tilt Position Inquiry', 'camera 1'],
+    ['Completion', 'camera 1 · socket 0 · pan -50 (0xFFCE) · tilt 291 (0x0123)'],
+  ], 'visca: pan-tilt position inquiry and reply');
+  checks += 1;
+
+  // A reply is read by the inquiry before it on the same camera: zoom, so pan/tilt stays unknown.
+  let st = viscaState(parseVisca(seq(['81 09 04 47 FF', 'TX'], ['90 50 00 04 00 00 FF', 'RX'])));
+  assert.deepEqual(st.map((r) => [r.cam, r.zoom, r.panTilt, [...r.changed]]), [[1, 0x0400, null, ['zoom']]], 'visca state: zoom inquiry sets zoom only');
+  // A Completion with nothing asked (a command completion, or data without an inquiry) changes nothing.
+  st = viscaState(parseVisca(seq(['81 01 04 07 02 FF', 'TX'], ['90 41 FF', 'RX'], ['90 51 FF', 'RX'], ['A0 50 00 04 00 00 FF', 'RX'])));
+  assert.deepEqual(st.map((r) => [r.cam, r.zoom, r.changedAt]), [[1, null, null], [2, null, null]], 'visca state: completion without inquiry sets nothing');
+  checks += 2;
+
+  // Two cameras on one shared RS-485 line: camera 2's reply never updates camera 1.
+  const two = viscaState(parseVisca(seq(
+    ['81 09 04 47 FF', 'L'], ['82 09 06 12 FF', 'L'], ['A0 50 0F 0F 0C 0E 00 01 02 03 FF', 'L'], ['90 50 00 04 00 00 FF', 'L'],
+  )));
+  assert.deepEqual(two.map((r) => [r.cam, r.zoom, r.panTilt?.pan, r.panTilt?.tilt, r.panTilt?.panHex]), [
+    [1, 0x0400, undefined, undefined, undefined], [2, null, -50, 291, 'FFCE'],
+  ], 'visca state: two cameras on one line stay apart');
+  checks += 1;
+
+  // A changed value is flagged, an unchanged repeat is not (with a window of one update).
+  const poll = (zooms: string[]) => viscaState(parseVisca(seq(...zooms.flatMap((z): [string, string][] => [['81 09 04 47 FF', 'TX'], [`90 50 ${z} FF`, 'RX']]))), 1)[0];
+  let r = poll(['00 04 00 00', '00 08 00 00']);
+  assert.deepEqual([r.zoom, [...r.changed]], [0x0800, ['zoom']], 'visca state: changed zoom flagged');
+  r = poll(['00 04 00 00', '00 08 00 00', '00 08 00 00']);
+  assert.deepEqual([r.zoom, [...r.changed], r.changedAt], [0x0800, ['zoom'], 3 * 0.05], 'visca state: an unchanged repeat keeps the flag of the last change');
+  r = viscaState(parseVisca(seq(['81 09 04 47 FF', 'TX'], ['90 50 00 04 00 00 FF', 'RX'], ['81 09 04 47 FF', 'TX'], ['90 50 00 04 00 00 FF', 'RX'], ['81 01 04 3F 02 05 FF', 'TX'])), 1)[0];
+  assert.deepEqual([[...r.changed], r.lastPreset, r.changedAt], [['lastPreset'], { op: 'recall', n: 5 }, 4 * 0.05], 'visca state: repeat not flagged, a later change is');
+  checks += 3;
+
+  // Commands with a defined outcome, and error replies.
+  r = viscaState(parseVisca(seq(['81 01 04 00 02 FF', 'TX'], ['81 01 04 38 03 FF', 'TX'], ['81 01 04 3F 01 20 FF', 'TX'], ['90 60 41 FF', 'RX'])))[0];
+  assert.deepEqual([r.power, r.focusMode, r.lastPreset, r.lastError], [
+    { v: 'on', by: 'commanded' }, { v: 'manual', by: 'commanded' }, { op: 'set', n: 32 }, 'Command not executable',
+  ], 'visca state: commanded power, focus mode, preset and an error');
+  r = viscaState(parseVisca(seq(['81 01 04 00 02 FF', 'TX'], ['81 09 04 00 FF', 'TX'], ['90 50 03 FF', 'RX'], ['81 09 04 38 FF', 'TX'], ['90 50 02 FF', 'RX'], ['81 09 04 48 FF', 'TX'], ['90 50 01 02 03 04 FF', 'RX'])))[0];
+  assert.deepEqual([r.power, r.focusMode, r.focus], [{ v: 'off', by: 'reported' }, { v: 'auto', by: 'reported' }, 0x1234], 'visca state: reported power, focus mode and focus');
+  // Broadcast sets nothing and makes no row.
+  assert.equal(viscaState(parseVisca(seq(['88 01 04 00 03 FF', 'TX']))).length, 0, 'visca state: broadcast ignored');
+  checks += 3;
 }
 
 console.log(`check-logic: ${checks} checks passed`);

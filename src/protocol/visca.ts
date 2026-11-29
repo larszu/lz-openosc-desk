@@ -13,8 +13,12 @@ const MAX = 16;
 // Message patterns after the header, terminator left out: two hex digits per byte (upper case) or
 // lower-case letters that capture a nibble each; a letter used twice captures both nibbles.
 type Caps = Record<string, number>;
-type Inquiry = 'power' | 'zoom' | 'focus' | 'focusMode';
+type Inquiry = 'power' | 'zoom' | 'focus' | 'focusMode' | 'panTilt';
 const pos = (c: Caps) => `position 0x${hx(c.p * 0x1000 + c.q * 0x100 + c.r * 0x10 + c.s, 4)}`;
+// Pan/tilt positions are 16-bit two's complement (Sony: "signed"), sent as four nibbles high first.
+export const s16 = (n: number) => (n >= 0x8000 ? n - 0x10000 : n);
+const signed = (n: number) => `${s16(n)} (0x${hx(n, 4)})`;
+const position = (c: Caps) => `pan speed 0x${hx(c.v)} · tilt speed 0x${hx(c.w)} · pan ${signed(c.y)} · tilt ${signed(c.z)}`;
 const DIR_PAN: Record<number, string> = { 1: 'left', 2: 'right' };
 const DIR_TILT: Record<number, string> = { 1: 'up', 2: 'down' };
 function drive(c: Caps) {
@@ -41,6 +45,12 @@ const COMMANDS: { pat: string; name: string; detail?: (c: Caps) => string; inq?:
   { pat: '01 04 38 10', name: 'Focus Auto/Manual' },
   { pat: '01 04 18 01', name: 'One Push AF' },
   { pat: '01 06 01 vv ww 0y 0z', name: 'Pan-tilt Drive', detail: drive },
+  // Absolute: pan/tilt as positions; Relative: as offsets from where the head is. Layout from the
+  // Sony EVI-H100S and BRC-300 technical manuals, "VISCA Command List" (Pan-tiltDrive AbsolutePosition
+  // / RelativePosition, Pan-tiltPosInq). SRG-300SE/X400 send pan as five nibbles: that longer form
+  // does not match here and stays an undecoded command.
+  { pat: '01 06 02 vv ww 0y 0y 0y 0y 0z 0z 0z 0z', name: 'Pan-tilt Absolute Position', detail: position },
+  { pat: '01 06 03 vv ww 0y 0y 0y 0y 0z 0z 0z 0z', name: 'Pan-tilt Relative Position', detail: position },
   { pat: '01 06 04', name: 'Pan-tilt Home' },
   { pat: '01 06 05', name: 'Pan-tilt Reset' },
   // The preset is a whole byte: EVI cameras take 0..5, BRC/SRG models up to 0xFF.
@@ -51,6 +61,7 @@ const COMMANDS: { pat: string; name: string; detail?: (c: Caps) => string; inq?:
   { pat: '09 04 47', name: 'Zoom Position Inquiry', inq: 'zoom' },
   { pat: '09 04 48', name: 'Focus Position Inquiry', inq: 'focus' },
   { pat: '09 04 38', name: 'Focus Mode Inquiry', inq: 'focusMode' },
+  { pat: '09 06 12', name: 'Pan-tilt Position Inquiry', inq: 'panTilt' },
   { pat: '30 0p', name: 'Address Set', detail: (c) => `address ${c.p}` },
   { pat: '01 00 01', name: 'IF_Clear' },
   { pat: '2p', name: 'Command Cancel', detail: (c) => `socket ${c.p}` },
@@ -69,12 +80,17 @@ function match(pat: string, msg: number[]): Caps | null {
   return caps;
 }
 
+// Four data bytes 0p 0q 0r 0s from index i as one 16-bit value (the low nibble of each, high first).
+export const nib4 = (d: number[], i: number) => d.slice(i, i + 4).reduce((v, b) => v * 16 + (b & 0x0F), 0);
+
 // Completion data, read by what the same camera was last asked.
 const REPLY: Record<Inquiry, (d: number[]) => string | null> = {
   power: (d) => ({ 2: 'power on', 3: 'power off (standby)' }[d[0]] ?? null),
   focusMode: (d) => ({ 2: 'focus auto', 3: 'focus manual' }[d[0]] ?? null),
   zoom: (d) => (d.length === 4 ? `zoom ${pos({ p: d[0], q: d[1], r: d[2], s: d[3] })}` : null),
   focus: (d) => (d.length === 4 ? `focus ${pos({ p: d[0], q: d[1], r: d[2], s: d[3] })}` : null),
+  // y0 50 0w 0w 0w 0w 0z 0z 0z 0z FF: pan, then tilt.
+  panTilt: (d) => (d.length === 8 ? `pan ${signed(nib4(d, 0))} · tilt ${signed(nib4(d, 4))}` : null),
 };
 
 const ERRORS: Record<number, string> = {
