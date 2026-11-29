@@ -10,7 +10,7 @@ import { dmmDiff } from '../src/io/dmm.ts';
 import { genDiff } from '../src/io/gen.ts';
 import { initialTheme, THEMES, unsavedData, useDev } from '../src/store.ts';
 import { decimate, flushPlan, Recording, REC_MAX } from '../src/recording.ts';
-import { eventBytes, lineRoles, parseDecodeCsv, parseDecodeResult } from '../src/decode/devcsv.ts';
+import { eventBytes, lineRoles, parseDecodeCsv, parseDecodeResult, saveState } from '../src/decode/devcsv.ts';
 import { autoBaud, autoLevels, decodeLine, decodeUart, differential, fmtByte, levels, lineSources, samplesPerBit, slowNote, type UartCfg } from '../src/decode/uart.ts';
 import type { SerialByte } from '../src/decode/bytes.ts';
 import { dmxSlots, parseDmx } from '../src/protocol/dmx.ts';
@@ -1018,6 +1018,12 @@ for (const [s, want, what] of [
     ['done', 3, 32768, 13474, '0x834A0BE5', 100000000 / 31, 5], 'DEC:RES?: 18 fields');
   assert.equal(parseDecodeResult('NAN'), null, 'DEC:RES? NAN: no result yet');
   assert.equal(parseDecodeResult('done,DMX512,3'), null, 'DEC:RES?: a short reply is no result');
+  // DEC:SAVE? on 0.21.19 right after DEC:SAVE answered "BUSY": that is no file name.
+  assert.deepEqual(saveState('"BUSY"'), { state: 'busy' }, 'DEC:SAVE?: BUSY while writing');
+  assert.deepEqual(saveState('"/openosc/DECODE/DEC00002.CSV"'), { state: 'saved', path: '/openosc/DECODE/DEC00002.CSV' }, 'DEC:SAVE?: the path');
+  assert.equal(saveState('"DECODE CSV CANCELLED: SHUTDOWN"').state, 'failed', 'DEC:SAVE?: the writer error');
+  assert.equal(saveState('""').state, 'failed', 'DEC:SAVE?: nothing saved');
+  checks += 4;
   assert.throws(() => parseDecodeCsv('time_s,CH1_V\n0,1.5\n'), /openosc-decode-events-csv-v/, 'a scope CSV is refused, naming the format');
   checks += 4;
 }
