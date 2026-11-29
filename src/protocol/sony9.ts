@@ -8,6 +8,12 @@ import type { Packet, PacketKind } from './types';
 
 export const SONY9_LINE = { baud: 38400, frame: '8O1' } as const;
 
+// Longest pause between two bytes of one command block: "The master must also insure that no more
+// than 10 msec lapses between bytes in a command block" (Sony 9-pin protocol text as published by
+// Drastic / belle-nuit.com "9pin"). Commonly published, not confirmed against 9-967-242-01. A deck
+// waits this long for the rest of a telegram, so a shorter pause is not the end of one.
+export const SONY9_BYTE_GAP_S = 10e-3;
+
 // Keyed by group (CMD1 >> 4) and CMD2: the data count is not part of a command's identity
 // (7x 20 Status Data carries as many bytes as Status Sense asked for).
 const key = (group: number, cmd2: number) => (group << 8) | cmd2;
@@ -135,8 +141,36 @@ function draftsOf(tel: SerialByte[], sense: { last: Sense | null }): Draft[] {
   });
 }
 
+// True when the telegram's last frame, walked by the CMD1 data counts, asks for more bytes than are
+// left: the sender paused inside a command block.
+function torn(tel: SerialByte[]): boolean {
+  let i = 0;
+  while (i < tel.length) i += 3 + (tel[i].value & 0x0F);
+  return i > tel.length;
+}
+
+// The shared gap rule cuts a line after 1 ms of idle, but a deck waits SONY9_BYTE_GAP_S for the
+// next byte. A torn telegram and the next one on its line are one block when the pause between them
+// is within that limit; a longer pause stays split, as the deck has timed out by then.
+function joinTorn(tels: SerialByte[][], byteS: number): SerialByte[][] {
+  const out: SerialByte[][] = [];
+  const last = new Map<string, SerialByte[]>();
+  for (const tel of tels) {
+    const prev = last.get(tel[0].line);
+    if (prev && torn(prev) && tel[0].t - prev[prev.length - 1].t - byteS <= SONY9_BYTE_GAP_S) {
+      prev.push(...tel);
+      continue;
+    }
+    const cur = [...tel];
+    out.push(cur);
+    last.set(cur[0].line, cur);
+  }
+  return out;
+}
+
 // Telegrams in time order across lines, so a Status Data reply reads the sense that came before it.
 export function parseSony9(bytes: SerialByte[], baud: number = SONY9_LINE.baud): Packet[] {
   const sense = { last: null as Sense | null };
-  return telegrams(bytes, byteTime(baud, SONY9_LINE.frame)).flatMap((tel) => toPackets('sony9', tel, draftsOf(tel, sense)));
+  const byteS = byteTime(baud, SONY9_LINE.frame);
+  return joinTorn(telegrams(bytes, byteS), byteS).flatMap((tel) => toPackets('sony9', tel, draftsOf(tel, sense)));
 }

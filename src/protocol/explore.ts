@@ -216,7 +216,8 @@ export function pairReplies(tels: Tel[], maxS = 0.5): Pair[] {
 export type Latency = { n: number; min: number; median: number; p95: number; max: number };
 
 // Nearest-rank percentiles: with few pairs an interpolated p95 would invent a latency never seen.
-export function latencyStats(pairs: Pair[]): Latency | null {
+// Takes any latencies, so the Sony reply timing (sony9timing.ts) shares the one statistic.
+export function latencyStats(pairs: { latencyS: number }[]): Latency | null {
   if (!pairs.length) return null;
   const v = pairs.map((p) => p.latencyS).sort((a, b) => a - b);
   const rank = (q: number) => v[Math.min(v.length - 1, Math.max(0, Math.ceil(q * v.length) - 1))];

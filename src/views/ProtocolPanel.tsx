@@ -5,6 +5,7 @@ import { dmxSlots } from '../protocol/dmx';
 import { hexOf } from '../protocol/frame';
 import { parseHex } from '../protocol/hex';
 import { pelcoPHint } from '../protocol/pelcop';
+import { sonyTiming, timingLine, type SonyTiming } from '../protocol/sony9timing';
 import { interpret, PROTOCOLS } from '../protocol';
 import type { Packet, PacketKind } from '../protocol/types';
 import { Btn, Panel, Select } from '../ui';
@@ -44,7 +45,8 @@ export const ProtocolPanel = memo(function ProtocolPanel({ streams, baud }: { st
   const [pickBaud, setPickBaud] = useState(9600);
   const pasted = useMemo(() => (paste.trim() ? parseHex(paste) : null), [paste]);
   const bytes = useMemo(() => (pasted && 'bytes' in pasted ? pasted.bytes : merge(streams)), [pasted, streams]);
-  const packets = useMemo(() => (proto === 'unknown' ? [] : interpret(proto, bytes, baud)), [proto, bytes, baud]);
+  const decoded = useMemo(() => (proto === 'unknown' ? [] : interpret(proto, bytes, baud)), [proto, bytes, baud]);
+  const { packets, timing } = useSonyTiming(proto, decoded, bytes, baud);
   const kinds = useMemo(() => [...new Set(packets.map((p) => p.kind))], [packets]);
   // A kind picked for one protocol may not occur in the next one: fall back to all, not to an empty list.
   const want = kinds.includes(kind as PacketKind) ? kind : 'all';
@@ -89,6 +91,7 @@ export const ProtocolPanel = memo(function ProtocolPanel({ streams, baud }: { st
 
         {!info && <ExploreSection bytes={bytes} baud={baud ?? pickBaud} />}
         {info && <PacketTable shown={shown} />}
+        <SonyTimingLine timing={timing} />
         {packets.length > shown.length && want === 'all' && <p className="text-[11px] text-muted">Showing the newest {MAX_ROWS} of {packets.length}.</p>}
 
         {proto === 'dmx' && <DmxGrid packets={packets} />}
@@ -140,6 +143,23 @@ function PacketTable({ shown }: { shown: Packet[] }) {
       </table>
     </div>
   );
+}
+
+// Sony 9-pin: reply time and byte gaps against the protocol's limits, marked in the Detail column.
+// Other protocols pass through with no timing. A hook, so the panel stays one flat list of steps.
+function useSonyTiming(proto: ProtoChoice, decoded: Packet[], bytes: SerialByte[], baud?: number) {
+  return useMemo(() => {
+    const timing = proto === 'sony9' ? sonyTiming(decoded, bytes, baud) : null;
+    return { packets: timing?.packets ?? decoded, timing };
+  }, [proto, decoded, bytes, baud]);
+}
+
+// Sony 9-pin reply timing in one line, or why it cannot be measured. Anything over a limit is red.
+function SonyTimingLine({ timing }: { timing: SonyTiming | null }) {
+  if (!timing) return null;
+  const s = timing.summary;
+  const bad = !!s && (s.late > 0 || s.missing > 0 || s.gapsOver > 0);
+  return <p className={clsx('text-xs', bad ? 'text-danger' : 'text-muted')}>{timingLine(timing)}</p>;
 }
 
 // The universe as the last NULL-START packet left it; slots that changed against the packet

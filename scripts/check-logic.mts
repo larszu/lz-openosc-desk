@@ -23,6 +23,7 @@ import { interpret, PROTOCOLS } from '../src/protocol/index.ts';
 import { parsePelcoD } from '../src/protocol/pelcod.ts';
 import { parsePelcoP, pelcoPHint } from '../src/protocol/pelcop.ts';
 import { parseSony9 } from '../src/protocol/sony9.ts';
+import { sonyTiming, timingLine } from '../src/protocol/sony9timing.ts';
 import { parseTsl, parseTsl5 } from '../src/protocol/tsl.ts';
 import { parseVisca } from '../src/protocol/visca.ts';
 import { harmonics, minPeriods } from '../src/analysis/harmonics.ts';
@@ -1070,8 +1071,12 @@ for (const [s, want, what] of [
   const bt = 11 / 38400;
   const gapped = [...sb('20 01', 'A', 0, bt), ...sb('21', 'A', 2 * bt + 0.0005, 0), ...sb('20 00 20', 'A', 0.004, bt)];
   assert.deepEqual(parseSony9(gapped).map((q) => q.name), ['Play', 'Stop'], 'gap split: idle under 1 ms keeps a telegram, 2 ms splits');
+  // A pause inside a command block within the deck's 10 ms byte limit keeps one telegram (#41);
+  // a longer one leaves it torn into two bad ones.
   const split = [...sb('20 01', 'A', 0, bt), ...sb('21', 'A', 0.003, 0)];
-  assert.deepEqual(parseSony9(split).map((q) => q.check), ['bad', 'bad'], 'gap split: a telegram torn by a pause is two bad ones');
+  assert.deepEqual(parseSony9(split).map((q) => [q.name, q.check]), [['Play', 'ok']], 'gap split: a 3 ms pause inside a telegram is joined');
+  const torn = [...sb('20 01', 'A', 0, bt), ...sb('21', 'A', 0.015, 0)];
+  assert.deepEqual(parseSony9(torn).map((q) => q.check), ['bad', 'bad'], 'gap split: a telegram torn by a pause over 10 ms is two bad ones');
   assert.equal(telegrams(sb('01 02 03', 'A', 0, 0.01), 1 / 9600).length, 3, 'telegrams: 10 ms steps at 9600 split every byte');
   assert.equal(gapS(1e-6), 1e-3, 'gap at least 1 ms');
   // Bytes of two lines interleave in time but frame separately.
@@ -1082,7 +1087,7 @@ for (const [s, want, what] of [
   hurt[1].err = 'parity';
   p = one(parseSony9(hurt), 'sony parity');
   assert.deepEqual([p.name, p.check, p.err], ['Play', 'bad', 'parity error at byte 2'], 'parity error marks the telegram bad');
-  checks += 6;
+  checks += 7;
 
   // Status Sense then Status Data, controller on TX and deck on RX, 5 ms apart. Checksums are
   // computed: the low byte of the sum of the bytes before them.
@@ -1256,6 +1261,79 @@ for (const [s, want, what] of [
   assert.deepEqual(PROTOCOLS.map((q) => q.id), ['sony9', 'visca', 'pelcod', 'pelcop', 'tsl31', 'tsl5', 'dmx'], 'protocol list');
   assert.deepEqual(parseHex('0x20,01 2101'), { bytes: [0x20, 0x01, 0x21, 0x01].map((value) => ({ t: 0, value, line: 'paste' })) }, 'paste hex forms');
   assert.deepEqual(parseHex('20 1'), { error: 'not hex bytes: 1' }, 'paste hex: odd digits');
+  checks += 4;
+}
+
+// --- Sony 9-pin timing (src/protocol/sony9timing.ts): reply time and byte gaps at real byte times --
+{
+  // 38400 8O1: each byte starts one character (11 bits) after the one before, never at t = 0.
+  const BT = 11 / 38400;
+  const hexBytes = (hex: string) => { const r = parseHex(hex); assert.ok('bytes' in r, `hex ${hex}`); return r.bytes.map((b) => b.value); };
+  // A telegram with its sum8 checksum appended, as the controller or the deck would send it.
+  const withSum = (hex: string) => { const v = hexBytes(hex); return [...v, v.reduce((a, b) => a + b, 0) & 0xFF]; };
+  const on = (v: number[], line: string, t0: number): SerialByte[] => v.map((value, i) => ({ t: t0 + i * BT, value, line }));
+  // When a telegram that starts at t0 with n bytes has left the wire.
+  const endAt = (t0: number, n: number) => t0 + n * BT;
+  const run = (bytes: SerialByte[]) => sonyTiming(parseSony9(bytes), bytes);
+  const cmdOf = (r: ReturnType<typeof run>, name: string) => { const p = r.packets.find((q) => q.name === name && q.line === 'A'); assert.ok(p, `${name} on A`); return p; };
+
+  // 61 20 0F Status Sense (sum 90), the deck's 7F 20 Status Data 2 ms after the command's end.
+  const sense = withSum('61 20 0F');
+  assert.equal(sense[3], 0x90, 'fixture: 61 20 0F sums to 90');
+  const status = withSum(`7F 20 00 01 ${'00 '.repeat(13)}`);
+  const onTime = run([...on(sense, 'A', 0), ...on(status, 'B', endAt(0, 4) + 0.002)]);
+  let c = cmdOf(onTime, 'Status Sense');
+  assert.equal(c.detail, 'status bytes 0..14 · reply 2.0 ms', 'sony timing: on-time reply in the detail');
+  assert.ok(c.info?.includes('Status Data 2.0 ms after the command'), `sony timing info: ${c.info}`);
+  assert.deepEqual([onTime.summary?.pairs, onTime.summary?.late, onTime.summary?.missing, onTime.summary?.gapsOver], [1, 0, 0, 0], 'sony timing: one pair, nothing flagged');
+  near(onTime.summary?.latency?.median ?? NaN, 0.002, 1e-9, 'sony timing: latency from the command end');
+  assert.equal(timingLine(onTime), 'Reply time min 2.0 / median 2.0 / max 2.0 ms · 0 over 9 ms · 0 missing · 0 byte gaps over 10 ms', 'sony timing: summary line');
+  assert.equal(onTime.packets.find((q) => q.line === 'B')?.detail, 'PLAY', 'sony timing: the reply row keeps its own detail');
+  checks += 7;
+
+  // Late: the same reply 12 ms after the command.
+  const late = run([...on(sense, 'A', 0), ...on(status, 'B', endAt(0, 4) + 0.012)]);
+  c = cmdOf(late, 'Status Sense');
+  assert.equal(c.detail, 'status bytes 0..14 · reply 12.0 ms · LATE', 'sony timing: late reply flagged');
+  assert.ok(c.info?.includes('over the 9 ms limit'), `sony timing late info: ${c.info}`);
+  assert.equal(late.summary?.late, 1, 'sony timing: late counted');
+  checks += 3;
+
+  // Missing: Play, then Stop 20 ms later with no reply in between; the deck ACKs only the Stop.
+  const play = withSum('20 01'), stop = withSum('20 00'), ack = withSum('10 01');
+  const miss = run([...on(play, 'A', 0), ...on(stop, 'A', 0.020), ...on(ack, 'B', endAt(0.020, 3) + 0.001)]);
+  assert.equal(cmdOf(miss, 'Play').detail, 'no reply', 'sony timing: no reply before the next command');
+  assert.equal(cmdOf(miss, 'Stop').detail, 'reply 1.0 ms', 'sony timing: the ACK belongs to the Stop');
+  assert.deepEqual([miss.summary?.pairs, miss.summary?.missing], [1, 1], 'sony timing: one pair, one missing');
+  // A last command whose limit runs past the capture's end is not called missing.
+  const tail = run([...on(ack, 'B', 0), ...on(play, 'A', 0.010)]);
+  assert.equal(tail.summary?.missing, 0, 'sony timing: capture ended before the deck was due');
+  checks += 4;
+
+  // A 3 ms pause between CMD2 and the checksum: one telegram (within 10 ms), shown as a byte gap.
+  const paused = [...on(play.slice(0, 2), 'A', 0), ...on(play.slice(2), 'A', endAt(0, 2) + 0.003)];
+  const gap = run([...paused, ...on(ack, 'B', endAt(0, 2) + 0.003 + BT + 0.001)]);
+  assert.deepEqual(gap.packets.filter((q) => q.line === 'A').map((q) => [q.name, q.check]), [['Play', 'ok']], 'sony timing: paused command is one packet');
+  assert.equal(cmdOf(gap, 'Play').detail, 'byte gap 3.0 ms · reply 1.0 ms', 'sony timing: inner gap and reply from the real end');
+  assert.equal(gap.summary?.gapsOver, 0, 'sony timing: a gap within the limit is not over');
+  // 12 ms: the deck has timed out, the telegram stays torn and the pause is reported.
+  const tornBytes = [...on(play.slice(0, 2), 'A', 0), ...on(play.slice(2), 'A', endAt(0, 2) + 0.012), ...on(withSum('11 12 80'), 'B', 0.020)];
+  const over = run(tornBytes);
+  const first = over.packets.find((q) => q.line === 'A');
+  assert.deepEqual([first?.check, first?.detail], ['bad', 'byte gap 12.0 ms'], 'sony timing: torn command reports the pause');
+  assert.deepEqual([over.summary?.gapsOver, over.summary?.pairs, over.summary?.latency], [1, 0, null], 'sony timing: gap over the limit, no pair from a fragment');
+  assert.equal(timingLine(over), 'No command/reply pairs · 0 over 9 ms · 0 missing · 1 byte gaps over 10 ms', 'sony timing: summary without pairs');
+  checks += 6;
+
+  // One direction only, and pasted hex (no byte times): a note, no summary, no latency in any row.
+  const single = run(on(sense, 'A', 0));
+  assert.deepEqual([single.summary, single.note], [null, 'Reply timing needs both directions (CH1 and CH2).'], 'sony timing: single line');
+  const pasted = parseHex(`61 20 0F 90 | ${status.map((v) => hx(v)).join(' ')}`);
+  assert.ok('bytes' in pasted);
+  const fromPaste = sonyTiming(parseSony9(pasted.bytes), pasted.bytes);
+  assert.equal(fromPaste.summary, null, 'sony timing: pasted hex has no summary');
+  assert.equal(timingLine(fromPaste), 'Reply timing needs captured byte times; pasted hex has none.', 'sony timing: pasted note');
+  assert.ok(fromPaste.packets.every((q) => !q.detail.includes('reply')), 'sony timing: pasted hex gives no latency');
   checks += 4;
 }
 
