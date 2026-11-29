@@ -42,6 +42,7 @@ import { parsePelcoP } from '../src/protocol/pelcop.ts';
 import { parseProbel, probelFrame, probelPacketData } from '../src/protocol/probel.ts';
 import { PROBEL_CONFIRM_S, probelState, type ProbelRow } from '../src/protocol/probelstate.ts';
 import { identifyProtocol } from '../src/protocol/identify.ts';
+import { LANC_REPEAT, LANC_SHORT_NOTE, lancCommand, lancData, lancRows, lancState, parseLanc } from '../src/protocol/lanc.ts';
 import { parseSony9, sonyTimeOf } from '../src/protocol/sony9.ts';
 import { SONY9_DEVICES, sonyDeckOf, sonyDeviceName, unsupportedNotes } from '../src/protocol/sony9devices.ts';
 import { sonyTiming, timingLine } from '../src/protocol/sony9timing.ts';
@@ -1530,7 +1531,7 @@ for (const [s, want, what] of [
 
   // Dispatch, paste, table
   assert.equal(interpret('tsl4', sb(`81 03 ${text('X')}`))[0].proto, 'tsl31', 'interpret tsl4 uses the 3.1/4.0 decoder');
-  assert.deepEqual(PROTOCOLS.map((q) => q.id), ['sony9', 'visca', 'pelcod', 'pelcop', 'tsl31', 'tsl5', 'dmx', 'probel', 'panaptz'], 'protocol list');
+  assert.deepEqual(PROTOCOLS.map((q) => q.id), ['sony9', 'visca', 'pelcod', 'pelcop', 'tsl31', 'tsl5', 'dmx', 'probel', 'panaptz', 'lanc'], 'protocol list');
   assert.deepEqual(parseHex('0x20,01 2101'), { bytes: [0x20, 0x01, 0x21, 0x01].map((value) => ({ t: 0, value, line: 'paste' })) }, 'paste hex forms');
   assert.deepEqual(parseHex('20 1'), { error: 'not hex bytes: 1' }, 'paste hex: odd digits');
   checks += 4;
@@ -2492,6 +2493,12 @@ for (const [s, want, what] of [
   for (const [id, hex] of fixtures) {
     const r = identifyProtocol(sb(hex));
     assert.deepEqual([r.verdict, r.candidates[0].id], ['ok', id], `identify: ${id} fixture ranks itself first (${r.candidates.slice(0, 3).map((c) => `${c.id} ${c.score.toFixed(2)}`).join(', ')})`);
+    checks++;
+  }
+  // At 9600, the LANC rate, the 9600 protocols still rank first and LANC scores 0 (pasted, untimed).
+  for (const [id, hex] of fixtures.filter(([x]) => ['sony9', 'visca', 'pelcod', 'pelcop'].includes(x))) {
+    const r = identifyProtocol(sb(hex), 9600);
+    assert.deepEqual([r.candidates[0].id, r.candidates.find((c) => c.id === 'lanc')?.score], [id, 0], `identify: ${id} at 9600 still ranks first, LANC scores 0`);
     checks++;
   }
   // The reason names the evidence: Sony's three telegrams four times over, all checksum-OK.
@@ -4294,6 +4301,90 @@ for (const [type, volts, junction, what] of [
   const sv = new DataView(viaStream.buffer, viaStream.byteOffset);
   assert.deepEqual([...inflateSync(viaStream.subarray(41, 41 + sv.getUint32(33)))], [...lines], 'bmpToPngBytes: CompressionStream gives zlib data');
   checks += 10;
+}
+
+// --- LANC (src/protocol/lanc.ts): frames between sync gaps, bit-complemented bytes, state table ---
+{
+  // One LANC frame on the wire as a normal-polarity UART reads it: every value bit-complemented,
+  // start bits 1.3 ms apart (1.04 ms character + ~260 µs idle), frames one field apart.
+  const wire = (frames: number[][], period = 0.020, t0 = 0.001, line = 'CH1'): SerialByte[] =>
+    frames.flatMap((v, k) => v.map((x, i) => ({ t: t0 + k * period + i * 0.0013, value: x ^ 0xFF, line })));
+  // Camera status: byte 4 the status code, byte 5 guide 3 (real-time counter mm:ss in bytes 6-7).
+  const stby = [0, 0, 0, 0, 0xB4, 0x30, 0x12, 0x00], recSt = [0, 0, 0, 0, 0xA4, 0x30, 0x13, 0x00];
+  const zoom = [0x28, 0x08, 0, 0, 0xB4, 0x30, 0x12, 0x00], rec = [0x18, 0x33, 0, 0, 0xB4, 0x30, 0x12, 0x00];
+  const frames = [stby, zoom, zoom, zoom, rec, rec, rec, recSt];
+  const cap = wire(frames);
+  const ps = parseLanc(cap);
+  assert.deepEqual(ps.map((p) => [p.kind, p.name, p.check]), [
+    ['data', 'Status: cam standby', 'ok'], ...Array(3).fill(['command', 'Zoom tele, speed 4', 'ok']),
+    ...Array(3).fill(['command', 'Start/stop (REC toggle)', 'ok']), ['data', 'Status: cam rec', 'ok'],
+  ], 'lanc: frames, names and checks');
+  // The XOR: 0x28 arrives as 0xD7; the packet carries the LANC value, the tooltip the wire byte.
+  assert.deepEqual([cap[8].value, ps[1].bytes[0], ps[1].bytes[1], /on the wire \(normal-polarity UART\) D7 F7/.test(ps[1].info ?? '')], [0xD7, 0x28, 0x08, true], 'lanc: bytes are bit-complemented on the wire');
+  assert.match(ps[1].detail, /^Camera special: Zoom tele, speed 4 · status cam standby · time 00:12$/, 'lanc: detail');
+  const [st] = lancState(ps);
+  assert.deepEqual([st.frames, st.okFrames, st.lastCommand, st.zoom, st.lastZoom, st.record, st.status, st.counter, st.fieldHz, st.standard],
+    [8, 8, 'Start/stop (REC toggle)', 'stopped', 'Zoom tele, speed 4', 'recording', 'cam rec', 'time 00:13', 50, '50 Hz (PAL/625)'], 'lanc state: fields');
+  assert.ok(st.period && Math.abs(st.period.median - 0.020) < 1e-9 && Math.abs(st.period.min - 0.020) < 1e-9, 'lanc state: frame period 20 ms');
+  // Both commands are held for 3 frames, under the 5 the decoder asks for: a finding each.
+  assert.deepEqual(st.short.map((r) => [r.name, r.frames]), [['Zoom tele, speed 4', 3], ['Start/stop (REC toggle)', 3]], 'lanc state: commands under 5 frames');
+  const rows = lancRows(st), repeats = rows.find((r) => r.field === 'Command repeats')!;
+  assert.deepEqual([LANC_REPEAT, repeats.finding, /Zoom tele, speed 4: 3 frames; Start\/stop \(REC toggle\): 3 frames \(under 5/.test(repeats.value), rows.find((r) => r.field === 'Field rate')!.value],
+    [5, true, true, '50.0 Hz · 50 Hz (PAL/625)'], 'lanc rows: the repeats < 5 frames finding and the field rate');
+  // Held for 5 frames (between status frames): no finding. A run at the record's edge is cut, not short.
+  const held = lancState(parseLanc(wire([stby, ...Array(5).fill(zoom), stby, rec, rec])))[0];
+  assert.deepEqual([held.short.length, held.runs.map((r) => [r.frames, r.cut])], [0, [[5, false], [2, true]]], 'lanc state: 5 frames pass, an edge run is cut');
+  checks += 8;
+
+  // The record starts inside a frame: the first burst has 5 bytes and is bad, the rest stay OK.
+  const cut = parseLanc([...wire([zoom.slice(3)], 0.020, 0), ...wire(frames, 0.020, 0.012)]);
+  assert.deepEqual([cut[0].check, cut[0].err, cut.slice(1).every((p) => p.check === 'ok')], ['bad', 'incomplete frame (record cut)', true], 'lanc: a cut first frame is bad');
+  // Back-to-back bytes (a 9600 stream of another protocol) are no LANC frame; nor is a burst
+  // without its sync gap. Pasted hex has no timing: 'none'.
+  const tight = parseLanc(frames.flatMap((v, k) => v.map((x, i) => ({ t: k * 0.02 + i * (10 / 9600), value: x ^ 0xFF, line: 'A' }))));
+  assert.match(tight[1].err ?? '', /^byte spacing 1\.04 ms: LANC start bits are 1\.2-1\.4 ms apart$/, 'lanc: back-to-back bytes are bad');
+  const merged = parseLanc(wire([[...zoom, ...rec]], 0.020));
+  assert.deepEqual(merged.map((p) => [p.name, p.check, p.err]), [['Zoom tele, speed 4', 'bad', 'no sync gap: 16 bytes in one burst, a LANC frame is 8'], ['Start/stop (REC toggle)', 'bad', 'no sync gap: 16 bytes in one burst, a LANC frame is 8']], 'lanc: a missing sync gap');
+  const pasted = parseHex(`${hexOf(zoom.map((x) => x ^ 0xFF))} | ${hexOf(rec.map((x) => x ^ 0xFF))}`);
+  assert.ok('bytes' in pasted);
+  assert.deepEqual(interpret('lanc', pasted.bytes).map((p) => [p.name, p.check]), [['Zoom tele, speed 4', 'none'], ['Start/stop (REC toggle)', 'none']], 'lanc: pasted hex names commands, untimed');
+  // One frame only: no period, and the note says why.
+  const one = lancState(parseLanc(wire([zoom])))[0];
+  assert.deepEqual([one.period, one.fieldHz, one.note, lancRows(one).find((r) => r.field === 'Frame period')!.value], [null, null, LANC_SHORT_NOTE, LANC_SHORT_NOTE], 'lanc state: a record shorter than a field');
+  assert.equal(LANC_SHORT_NOTE, 'LANC needs a record of at least 20 ms (one field) to see the frame sync', 'lanc: short-record note text');
+  // 60 Hz: 16.7 ms period.
+  assert.deepEqual([lancState(parseLanc(wire(frames, 1 / 60)))[0].standard], ['60 Hz (NTSC/525)'], 'lanc state: 60 Hz field rate');
+  checks += 7;
+
+  // Command and status tables.
+  assert.deepEqual([lancCommand(0x28, 0x1E), lancCommand(0x28, 0x10), lancCommand(0x28, 0x39), lancCommand(0x28, 0x34), lancCommand(0x1E, 0x09), lancCommand(0x18, 0x30), lancCommand(0x28, 0x47), lancCommand(0x38, 0x10), lancCommand(0x18, 0x01)],
+    ['Zoom wide, speed 7', 'Zoom wide, speed 0', 'Zoom tele, fast', 'Zoom tele, speed 2 (no digital zoom)', 'Zoom tele, speed 4', 'Stop', 'Focus near', 'Command 0x38 0x10', 'Command 0x18 0x01'], 'lanc: command names');
+  assert.deepEqual([lancData(0x20, 0x34, 0x12).text, lancData(0x40, 0x01, 0x92).text, lancData(0x51, 0x45, 0x41).text, lancData(0x80, 1, 2).text],
+    ['counter 1234', 'hours -01, frame 12', 'remain 1:45', 'guide 8: 01 02'], 'lanc: bytes 6-7 by guide code');
+  // Guide 3 and guide 4 frames together give the full real-time counter.
+  const tc = lancState(parseLanc(wire([[0, 0, 0, 0, 0x06, 0x30, 0x56, 0x34], [0, 0, 0, 0, 0x06, 0x40, 0x01, 0x24], [0, 0, 0, 0, 0x06, 0x30, 0x57, 0x34]])))[0];
+  assert.deepEqual([tc.counter, tc.status, tc.record, tc.lastCommand, tc.zoom], ['01:34:57:24', 'play', 'not recording', null, 'stopped'], 'lanc state: counter from guides 3 and 4');
+  checks += 3;
+
+  // Identify at 9600: LANC first, above Sony 9-pin, and said why.
+  const id = identifyProtocol(cap, 9600);
+  const at = (x: string) => id.candidates.findIndex((c) => c.id === x);
+  assert.deepEqual([id.verdict, id.candidates[0].id, at('lanc') < at('sony9'), id.candidates[0].reason, id.candidates[0].baudNote],
+    ['ok', 'lanc', true, '64 of 64 bytes in 8 frame-synced LANC (Control-L) telegrams', undefined], 'lanc identify: ranks first at 9600');
+  // A timed back-to-back stream at 9600 (VISCA bytes, 8 per telegram) scores 0 as LANC.
+  const viscaTimed = Array.from({ length: 4 }, (_, k) => [0x81, 0x01, 0x04, 0x07, 0x02, 0xFF, 0x90, 0x41].map((value, i) => ({ t: k * 0.02 + i * (10 / 9600), value, line: 'A' }))).flat();
+  assert.equal(identifyProtocol(viscaTimed, 9600).candidates.find((c) => c.id === 'lanc')?.score, 0, 'lanc identify: timed back-to-back bytes are not LANC');
+  checks += 2;
+  // The bundled example: identified as LANC, zoom then REC, both held 6 frames; the other examples
+  // never read as LANC.
+  const exOf = (name: string) => { const r = fromCapture(readFileSync(new URL(`../examples/${name}`, import.meta.url), 'utf8')); assert.ok('bytes' in r, name); return r.bytes; };
+  const lancEx = exOf('lanc-zoom-rec.json'), exSt = lancState(parseLanc(lancEx))[0];
+  assert.deepEqual([identifyProtocol(lancEx, 9600).candidates[0].id, exSt.runs.map((r) => [r.name, r.frames]), exSt.short.length, exSt.record, exSt.counter, exSt.standard],
+    ['lanc', [['Zoom tele, speed 4', 6], ['Start/stop (REC toggle)', 6]], 0, 'recording', '01:03:52:12', '50 Hz (PAL/625)'], 'lanc example: identify and state');
+  for (const name of ['sony9-play-status.json', 'visca-zoom.json', 'dmx-breaks.json', 'probel-connect.json', 'panasonic-ptz.json']) {
+    assert.notEqual(identifyProtocol(exOf(name)).candidates[0].id, 'lanc', `lanc identify: ${name} is not LANC`);
+  }
+  checks += 6;
 }
 
 console.log(`check-logic: ${checks} checks passed`);

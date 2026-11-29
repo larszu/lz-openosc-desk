@@ -11,6 +11,7 @@ import { parseTsl, parseTsl5, TSL5_LINE, TSL_LINE } from './tsl';
 import type { Packet, ProtoId } from './types';
 import { parseVisca, VISCA_LINE } from './visca';
 import { PANAPTZ_LINE, parsePanaPtz } from './panaptz';
+import { LANC_LINE, parseLanc } from './lanc';
 
 // What the panel offers. TSL 3.1 and 4.0 are one entry: the decoder tells them apart per packet
 // (proto 'tsl31' / 'tsl4'). frame: the line settings the protocol document gives.
@@ -24,10 +25,11 @@ export const PROTOCOLS: { id: Exclude<ProtoId, 'tsl4'>; label: string; defaultBa
   { id: 'dmx', label: 'DMX512', defaultBaud: DMX_LINE.baud, frame: DMX_LINE.frame },
   { id: 'probel', label: 'Probel SW-P-08', defaultBaud: PROBEL_LINE.baud, frame: PROBEL_LINE.frame },
   { id: 'panaptz', label: 'Panasonic PTZ', defaultBaud: PANAPTZ_LINE.baud, frame: PANAPTZ_LINE.frame },
+  { id: 'lanc', label: 'LANC (Control-L)', defaultBaud: LANC_LINE.baud, frame: LANC_LINE.frame },
 ];
 
 // baud: the line's rate, for the idle gap that splits telegrams; the protocol's default if left out.
-// DMX512 is split by BREAKs, not gaps.
+// DMX512 is split by BREAKs, not gaps; LANC by its own sync gap at its fixed 9600.
 export function interpret(id: ProtoId, bytes: SerialByte[], baud?: number): Packet[] {
   switch (id) {
     case 'sony9': return parseSony9(bytes, baud);
@@ -39,5 +41,6 @@ export function interpret(id: ProtoId, bytes: SerialByte[], baud?: number): Pack
     case 'dmx': return parseDmx(bytes);
     case 'probel': return parseProbel(bytes, baud);
     case 'panaptz': return parsePanaPtz(bytes, baud);
+    case 'lanc': return parseLanc(bytes);
   }
 }
