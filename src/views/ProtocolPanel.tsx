@@ -24,6 +24,7 @@ import { DmxWatch } from './DmxWatch';
 import { ExploreSection } from './ExploreSection';
 import { RdmTable } from './RdmTable';
 import { PelcoTable } from './PelcoTable';
+import { ProbelTable } from './ProbelTable';
 import { ViscaTable } from './ViscaTable';
 import { IdentifyBar } from './IdentifyBar';
 import { SetupDecoderButton } from './DecoderSetup';
@@ -145,6 +146,7 @@ export const ProtocolPanel = memo(function ProtocolPanel(live: { streams: Stream
         {TSL_CHOICES.has(proto) && <TslTable packets={packets} />}
         {proto === 'visca' && <ViscaTable packets={packets} />}
         {(proto === 'pelcod' || proto === 'pelcop') && <PelcoTable packets={packets} />}
+        {proto === 'probel' && <ProbelTable packets={packets} />}
       </div>
     </Panel>
   );
