@@ -1,6 +1,6 @@
 {
   "name": "lz-openosc-desk",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "description": "Desktop app (macOS, Windows, Linux) for ZOYI ZT703S/ZT706S on OpenOSC firmware: scope, DMM, generator, Bode, protocol decoding (RS-422/485, DMX512, Sony 9-pin, VISCA, TSL) and file access. Fork of OpenOSC Panel.",
   "private": true,
   "license": "MIT",
