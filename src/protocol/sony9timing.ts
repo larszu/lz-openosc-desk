@@ -22,7 +22,10 @@ const TIMING_NOTE = {
 // latency: the reply statistics (null with no pair). late: over SONY9_REPLY_S. missing: a command
 // with no deck packet before the next command. gapsOver: pauses inside a telegram over the limit.
 export type SonySummary = { pairs: number; latency: Latency | null; late: number; missing: number; gapsOver: number };
-export type SonyTiming = { packets: Packet[]; summary: SonySummary | null; note?: string };
+// pairs: each command and the deck packet taken as its reply, as indices into packets (the same
+// positions in the input and the marked list, so a later check can judge them without pairing again).
+export type SonyPair = { cmd: number; reply: number };
+export type SonyTiming = { packets: Packet[]; summary: SonySummary | null; pairs: SonyPair[]; note?: string };
 
 const isDeck = (p: Packet) => p.kind === 'ack' || p.kind === 'nak' || p.kind === 'reply';
 // Only a command that framed as one: a torn or garbled fragment is no request the deck could answer.
@@ -40,14 +43,16 @@ function firstAt(ps: Packet[], t: number): number {
 }
 
 export function sonyTiming(packets: Packet[], bytes: SerialByte[], baud: number = SONY9_LINE.baud): SonyTiming {
-  if (bytes.some((b) => b.line === PASTE_LINE)) return { packets, summary: null, note: TIMING_NOTE.pasted };
-  if (byLine(bytes).length < 2) return { packets, summary: null, note: TIMING_NOTE.oneLine };
+  if (bytes.some((b) => b.line === PASTE_LINE)) return { packets, summary: null, pairs: [], note: TIMING_NOTE.pasted };
+  if (byLine(bytes).length < 2) return { packets, summary: null, pairs: [], note: TIMING_NOTE.oneLine };
   const byteS = byteTime(baud, SONY9_LINE.frame);
   const times = packetByteTimes(packets, bytes);
   const endOf = (p: Packet) => { const t = times.get(p) ?? [p.t]; return t[t.length - 1] + byteS; };
   const marks = new Map<Packet, Mark>();
   const mark = (p: Packet, detail: string, info: string) => addMark(marks, p, detail, info);
   const latencies: { latencyS: number }[] = [];
+  const index = new Map(packets.map((p, i) => [p, i]));
+  const pairs: SonyPair[] = [];
   let late = 0, missing = 0, gapsOver = 0;
 
   // Byte gaps. A packet with an idle over the shared 1 ms rule was joined by parseSony9: within the
@@ -94,6 +99,7 @@ export function sonyTiming(packets: Packet[], bytes: SerialByte[], baud: number 
         return;
       }
       used.add(r);
+      pairs.push({ cmd: index.get(c)!, reply: index.get(r)! });
       const latencyS = Math.max(0, r.t - end);
       latencies.push({ latencyS });
       const isLate = latencyS > SONY9_REPLY_S;
@@ -103,7 +109,7 @@ export function sonyTiming(packets: Packet[], bytes: SerialByte[], baud: number 
     });
   }
 
-  return { packets: withMarks(packets, marks), summary: { pairs: latencies.length, latency: latencyStats(latencies), late, missing, gapsOver } };
+  return { packets: withMarks(packets, marks), summary: { pairs: latencies.length, latency: latencyStats(latencies), late, missing, gapsOver }, pairs };
 }
 
 // The one line under the packet table.
