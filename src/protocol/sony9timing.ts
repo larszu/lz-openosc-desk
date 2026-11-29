@@ -3,7 +3,7 @@
 // parseSony9 and the byte times they came from; needs both directions of the link captured.
 import type { SerialByte } from '../decode/bytes';
 import { latencyStats, type Latency } from './explore';
-import { byLine, byteTime, gapS } from './frame';
+import { addMark, byLine, byteTime, gapS, limitMs, ms, packetByteTimes, withMarks, type Mark } from './frame';
 import { PASTE_LINE } from './hex';
 import { SONY9_BYTE_GAP_S, SONY9_LINE } from './sony9';
 import type { Packet } from './types';
@@ -24,25 +24,9 @@ const TIMING_NOTE = {
 export type SonySummary = { pairs: number; latency: Latency | null; late: number; missing: number; gapsOver: number };
 export type SonyTiming = { packets: Packet[]; summary: SonySummary | null; note?: string };
 
-const ms = (s: number) => `${(s * 1000).toFixed(1)} ms`;
-const limitMs = (s: number) => `${Math.round(s * 1000)} ms`;
 const isDeck = (p: Packet) => p.kind === 'ack' || p.kind === 'nak' || p.kind === 'reply';
 // Only a command that framed as one: a torn or garbled fragment is no request the deck could answer.
 const isCommand = (p: Packet) => p.kind === 'command' && p.check === 'ok';
-
-// Each packet's byte times. Packets cover every non-BREAK byte of their line in time order (resync
-// leaves no byte out), so walking a line's bytes packet by packet gives each one its own.
-function byteTimes(packets: Packet[], bytes: SerialByte[]): Map<Packet, number[]> {
-  const lines = new Map(byLine(bytes).map((l) => [l[0].line, l.filter((b) => b.err !== 'break')]));
-  const at = new Map<string, number>();
-  const out = new Map<Packet, number[]>();
-  for (const p of packets) {
-    const i = at.get(p.line) ?? 0;
-    out.set(p, (lines.get(p.line) ?? []).slice(i, i + p.bytes.length).map((b) => b.t));
-    at.set(p.line, i + p.bytes.length);
-  }
-  return out;
-}
 
 // The longest idle between two bytes of one packet: the start-to-start step minus one character.
 const maxIdle = (t: number[], byteS: number) => t.slice(1).reduce((m, x, i) => Math.max(m, x - t[i] - byteS), 0);
@@ -55,19 +39,14 @@ function firstAt(ps: Packet[], t: number): number {
   return lo;
 }
 
-type Mark = { detail: string[]; info: string[] };
-
 export function sonyTiming(packets: Packet[], bytes: SerialByte[], baud: number = SONY9_LINE.baud): SonyTiming {
   if (bytes.some((b) => b.line === PASTE_LINE)) return { packets, summary: null, note: TIMING_NOTE.pasted };
   if (byLine(bytes).length < 2) return { packets, summary: null, note: TIMING_NOTE.oneLine };
   const byteS = byteTime(baud, SONY9_LINE.frame);
-  const times = byteTimes(packets, bytes);
+  const times = packetByteTimes(packets, bytes);
   const endOf = (p: Packet) => { const t = times.get(p) ?? [p.t]; return t[t.length - 1] + byteS; };
   const marks = new Map<Packet, Mark>();
-  const mark = (p: Packet, detail: string, info: string) => {
-    const m = marks.get(p) ?? { detail: [], info: [] };
-    m.detail.push(detail); m.info.push(info); marks.set(p, m);
-  };
+  const mark = (p: Packet, detail: string, info: string) => addMark(marks, p, detail, info);
   const latencies: { latencyS: number }[] = [];
   let late = 0, missing = 0, gapsOver = 0;
 
@@ -124,12 +103,7 @@ export function sonyTiming(packets: Packet[], bytes: SerialByte[], baud: number 
     });
   }
 
-  const out = packets.map((p) => {
-    const m = marks.get(p);
-    if (!m) return p;
-    return { ...p, detail: [p.detail, ...m.detail].filter(Boolean).join(' · '), info: [p.info ?? p.detail, ...m.info].filter(Boolean).join('; ') };
-  });
-  return { packets: out, summary: { pairs: latencies.length, latency: latencyStats(latencies), late, missing, gapsOver } };
+  return { packets: withMarks(packets, marks), summary: { pairs: latencies.length, latency: latencyStats(latencies), late, missing, gapsOver } };
 }
 
 // The one line under the packet table.

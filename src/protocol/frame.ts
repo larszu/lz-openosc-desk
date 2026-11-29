@@ -26,6 +26,40 @@ export function byLine(bytes: SerialByte[]): SerialByte[][] {
   return [...lines.values()].map((l) => l.sort((a, c) => a.t - c.t));
 }
 
+// Each packet's byte times, for the reply-time checks (sony9timing.ts, viscatiming.ts). Packets
+// cover every non-BREAK byte of their line in time order (resync leaves no byte out), so walking a
+// line's bytes packet by packet gives each one its own.
+export function packetByteTimes(packets: Packet[], bytes: SerialByte[]): Map<Packet, number[]> {
+  const lines = new Map(byLine(bytes).map((l) => [l[0].line, l.filter((b) => b.err !== 'break')]));
+  const at = new Map<string, number>();
+  const out = new Map<Packet, number[]>();
+  for (const p of packets) {
+    const i = at.get(p.line) ?? 0;
+    out.set(p, (lines.get(p.line) ?? []).slice(i, i + p.bytes.length).map((b) => b.t));
+    at.set(p.line, i + p.bytes.length);
+  }
+  return out;
+}
+
+// Times as the timing checks print them: a measured one to 0.1 ms, a limit in whole ms.
+export const ms = (s: number) => `${(s * 1000).toFixed(1)} ms`;
+export const limitMs = (s: number) => `${Math.round(s * 1000)} ms`;
+
+// What a timing check adds to a packet: short notes for the Detail column, longer ones for the
+// row tooltip. Packets without a mark come back as they were.
+export type Mark = { detail: string[]; info: string[] };
+export function addMark(marks: Map<Packet, Mark>, p: Packet, detail: string, info: string) {
+  const m = marks.get(p) ?? { detail: [], info: [] };
+  m.detail.push(detail); m.info.push(info); marks.set(p, m);
+}
+export function withMarks(packets: Packet[], marks: Map<Packet, Mark>): Packet[] {
+  return packets.map((p) => {
+    const m = marks.get(p);
+    if (!m) return p;
+    return { ...p, detail: [p.detail, ...m.detail].filter(Boolean).join(' · '), info: [p.info ?? p.detail, ...m.info].filter(Boolean).join('; ') };
+  });
+}
+
 // One line cut where it was idle longer than gapS or held a BREAK. SerialByte.t is a character's
 // start, so the idle time is the start-to-start step minus one character.
 function cutGaps(line: SerialByte[], byteS: number): SerialByte[][] {

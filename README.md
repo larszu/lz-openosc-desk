@@ -66,7 +66,9 @@ install, no backend. Your data never leaves your machine.
 - **Read the bytes as studio protocols**: Sony 9-pin, VISCA, Pelco-D, Pelco-P, TSL UMD 3.1/4.0/5.0 and
   DMX512/RDM, with named commands, checksum OK/bad and a 512-slot DMX grid that marks changed
   slots. Sony 9-pin Status Data replies read as deck state (play, record, servo lock, ...), and
-  reply times and byte gaps are checked against the 9 ms / 10 ms protocol limits. RDM discovery
+  reply times and byte gaps are checked against the 9 ms / 10 ms protocol limits. VISCA commands
+  are paired with their ACK and Completion per camera and socket (also on one shared RS-485
+  line), with reply times, missing replies and error replies such as Command buffer full. RDM discovery
   answers (no BREAK) are split off and their UID decoded; collisions show as such. A Pelco-P
   stream opened as Pelco-D gets a hint and a one-click switch.
   Paste hex to try it without a device.
