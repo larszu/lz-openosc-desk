@@ -76,7 +76,8 @@ install, no backend. Your data never leaves your machine.
   responder table lists each fixture's address range with overlaps marked red. TSL UMD
   traffic builds a bus table, one row per display address with tally lamps, text and recent
   changes highlighted. A Pelco-P
-  stream opened as Pelco-D gets a hint and a one-click switch.
+  stream opened as Pelco-D gets a hint and a one-click switch. **Identify** scores every decoder
+  on the captured bytes and ranks the likely protocols, with a note when the line rate looks wrong.
   Paste hex to try it without a device.
 - **A workbench for undocumented links:** telegram lengths, a field map per shape, a checksum
   hunter (sums, XOR, CRCs) and request/reply latency, exported as JSON or CSV. An A/B diff of two
