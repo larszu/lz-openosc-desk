@@ -25,6 +25,7 @@ import { parseVisca } from '../src/protocol/visca.ts';
 import { harmonics, minPeriods } from '../src/analysis/harmonics.ts';
 import { decodeLtc } from '../src/analysis/ltc.ts';
 import { ripple } from '../src/analysis/ripple.ts';
+import { catQuery, dataQuery, delCmd, fileKind, fmtBytes, nextStart, parseCatalog, parseDeviceScopeCsv, parseSessionCsv, skippedName, type Catalog } from '../src/files.ts';
 
 let checks = 0;
 const near = (got: number, want: number, tol: number, what: string) => {
@@ -1408,6 +1409,91 @@ for (const [s, want, what] of [
   assert.deepEqual(decodeLtc(wave(48_000, () => gauss())).frames, [], 'LTC: noise gives no frames');
   assert.equal(decodeLtc(ltcRecord(tcs.map((t) => ltcBits(t, false, 0)), 2000, 10_000, 40.5, 500)).note, 'slow', 'LTC: 5 samples per cell is too slow');
   checks += 12;
+}
+
+// --- Files view: MMEM catalog paging, path quoting, file kinds, capture CSV, DMM session (src/files.ts)
+{
+  assert.deepEqual(parseCatalog('3,2,"SCR00001.PNG",12345,"SCR00002.PNG",9876'), {
+    total: 3, count: 2, entries: [{ name: 'SCR00001.PNG', bytes: 12345 }, { name: 'SCR00002.PNG', bytes: 9876 }],
+  }, 'catalog: a normal page');
+  assert.deepEqual(parseCatalog('0,0'), { total: 0, count: 0, entries: [] }, 'catalog: empty folder');
+  assert.deepEqual(parseCatalog('5,1,"A,B.CSV",7'), { total: 5, count: 1, entries: [{ name: 'A,B.CSV', bytes: 7 }] }, 'catalog: a name with a comma');
+  assert.deepEqual((parseCatalog('1,1,"Q""T.CSV",3') as Catalog).entries, [{ name: 'Q"T.CSV', bytes: 3 }], 'catalog: "" tolerated as a quote');
+  for (const bad of ['NAN', '', '2,1', '1,1,"X.PNG"', '1,1,X.PNG,3', '1,1,"X.PNG",3,', '1,1,"X.PNG,3', '1,1,"X.PNG",-3', '-1,0']) {
+    assert.ok('error' in parseCatalog(bad), `catalog: malformed ${JSON.stringify(bad)} is an error`);
+  }
+  // count 0 before the end: one name too long (-223), skipped with start + 1
+  assert.equal(skippedName(4, 0, 9), true, 'catalog: zero entries before the end is the -223 skip');
+  assert.equal(skippedName(0, 0, 0), false, 'catalog: an empty folder is no skip');
+  assert.equal(nextStart(4, 0, 9), 5, 'catalog: -223 page → start + 1');
+  assert.equal(nextStart(8, 0, 9), null, 'catalog: skipping the last name ends the folder');
+  // 3 pages over 25 entries: 0 (+10), 10 (+10), 20 (+5) and done
+  const starts: number[] = [];
+  for (let s: number | null = 0; s !== null; s = nextStart(s, Math.min(10, 25 - s), 25)) starts.push(s);
+  assert.deepEqual(starts, [0, 10, 20], 'catalog: paging over three pages');
+  assert.equal(nextStart(0, 0, 0), null, 'catalog: empty folder is one page');
+  checks += 19;
+
+  assert.equal(catQuery('SCREENSHOTS'), 'MMEM:CAT? "SCREENSHOTS",0', 'catQuery default start');
+  assert.equal(catQuery('LOGS', 20), 'MMEM:CAT? "LOGS",20', 'catQuery start');
+  assert.equal(dataQuery('CAPTURES', 'CAP00001.CSV.GZ'), 'MMEM:DATA? "CAPTURES/CAP00001.CSV.GZ"', 'dataQuery quotes folder/name');
+  assert.equal(delCmd('DECODE', 'DEC00002.CSV'), 'MMEM:DEL "DECODE/DEC00002.CSV"', 'delCmd quotes folder/name');
+  for (const name of ['', 'a"b.csv', '../x', 'a/b', 'a\\b', 'a\nb', 'a?.csv']) assert.throws(() => dataQuery('LOGS', name), `bad name ${JSON.stringify(name)} rejected`);
+  assert.throws(() => delCmd('ETC' as never, 'X'), 'unknown folder rejected');
+  assert.throws(() => catQuery('LOGS', -1), 'negative start rejected');
+  assert.throws(() => catQuery('LOGS', 1.5), 'fractional start rejected');
+  checks += 14;
+
+  for (const [name, folder, kind] of [
+    ['SCR00001.PNG', 'SCREENSHOTS', 'png'], ['scr00002.bmp', 'SCREENSHOTS', 'bmp'],
+    ['CAP00001.CSV', 'CAPTURES', 'scope-csv'], ['CAP00002.CSV.GZ', 'CAPTURES', 'scope-csv-gz'],
+    ['CAP00003.RAW.GZ', 'CAPTURES', 'raw-gz'], ['CAP00004.RAW', 'CAPTURES', 'raw'],
+    ['SES00001.CSV', 'LOGS', 'dmm-session'], ['SES00002.TMP', 'LOGS', 'dmm-session'], ['DMM00001.CSV', 'LOGS', 'dmm-packets'],
+    ['DEC00001.CSV', 'DECODE', 'decode-csv'], ['FRA00001.CSV', 'FRA', 'bode-csv'], ['NOTES.TXT', 'LOGS', 'other'], ['X.CSV', 'LOGS', 'other'],
+  ] as const) {
+    assert.equal(fileKind(name, folder), kind, `fileKind ${folder}/${name}`);
+    checks++;
+  }
+  assert.deepEqual([fmtBytes(512), fmtBytes(12345), fmtBytes(3_400_000)], ['512 B', '12.3 kB', '3.4 MB'], 'fmtBytes');
+  checks++;
+
+  const capHead = (ch2: string, trig: string) => [
+    '# OpenOSC CSV 1', '# timestamp_us=123456,sequence=42,samples=3,ring=0,origin=0',
+    `# sample_rate=1000000/1,timing_verified=1,layout=0,${trig}`,
+    '# ch1: enabled=1,mV_div=1000,probe=1/1,coupling=DC,calibrated=1,cal_crc=ABCD,volts_code=0.04,zero_code=0,analog_position=0',
+    `# ch2: enabled=${ch2},mV_div=500,probe=10/1,coupling=AC,calibrated=1,cal_crc=ABCD,volts_code=0.02,zero_code=0,analog_position=0`,
+    'index,time_seconds,ch1_code,ch2_code,ch1_volts,ch2_volts',
+  ];
+  const two = parseDeviceScopeCsv([...capHead('1', 'triggered=1,trigger_index=1'), '0,0,10,-5,0.4,-0.1', '1,0.000001,20,0,0.8,0', '2,0.000002,-10,5,-0.4,0.1', ''].join('\r\n'));
+  assert.deepEqual(two.map((f) => [f.ch, f.seq, [...f.volts].map((v) => +v.toFixed(4))]), [[0, 42, [0.4, 0.8, -0.4]], [1, 42, [-0.1, 0, 0.1]]], 'capture CSV: two channels');
+  near(two[0].xinc, 1e-6, 1e-18, 'capture CSV: xinc from sample_rate 1000000/1');
+  near(two[0].xorig, -1e-6, 1e-18, 'capture CSV: xorig = -trigger_index × xinc when triggered');
+  const one = parseDeviceScopeCsv([...capHead('0', 'triggered=0,trigger_index=1'), '0,0,10,,0.4,', '1,0.000001,20,,0.8,'].join('\r\n'));
+  assert.deepEqual([one.length, one[0].ch, one[0].xorig, one[0].volts.length], [1, 0, 0, 2], 'capture CSV: CH1 only, disabled CH2 omitted, untriggered origin 0');
+  assert.throws(() => parseDeviceScopeCsv('index,time_seconds\r\n0,0'), 'capture CSV: wrong first line');
+  // Interleaved CH1 record (layout 1): CH2 says enabled=1, yet csv.cpp leaves its code and volts cells empty.
+  const inter = parseDeviceScopeCsv([...capHead('1', 'triggered=0,trigger_index=0'), '0,0,10,,0.4,', '1,0.000001,20,,0.8,'].join('\r\n'));
+  assert.deepEqual(inter.map((f) => f.ch), [0], 'capture CSV: enabled CH2 with empty cells (interleaved) is omitted');
+  checks += 6;
+
+  // docs/DMM_SESSION_LOGGING.md "File format", with CRLF
+  const ses = [
+    '# OpenOSC DMM session 1', '# mode=interval,interval_s=1,duration_s=3600,threshold_pct=5.0,floor_counts=5',
+    '# function=voltage_dc,quantity=voltage,unit=V,dmm_relative=0,board=ZT703S',
+    '# time=seconds since the session start (no real-time clock),values=SI units',
+    'index,start_s,end_s,status,trigger,readings,first,last,min,max,avg,overloads',
+    '0,0,1,ok,,3,1.2345e+0,1.2346e+0,1.2344e+0,1.2346e+0,1.2345e+0,0',
+    '1,1,2,ok,,3,1.2346e+0,9.876e+0,1.2345e+0,9.876e+0,4.11223333333e+0,0',
+    '2,2,5,no_data,,0,,,,,,0',
+  ];
+  const end = '# end=manual,elapsed_s=125.4,records=126,readings=371,deviations=0,overloads=0,min=1.2344e+0,max=9.876e+0,avg=1.30144e+0';
+  const done = parseSessionCsv([...ses, end, ''].join('\r\n'));
+  assert.deepEqual([done.meta.function, done.meta.unit, done.meta.mode, done.rows.length, done.finished, done.summary?.end, done.summary?.records], ['voltage_dc', 'V', 'interval', 3, true, 'manual', '126'], 'session: meta, rows, summary');
+  assert.deepEqual([done.rows[1].avg, done.rows[1].max, done.rows[2].status, done.rows[2].avg, done.rows[2].readings, done.rows[2].endS], [4.11223333333, 9.876, 'no_data', null, 0, 5], 'session: values and an empty no_data row');
+  const open = parseSessionCsv([...ses, '3,5,6,ok,,1,1,1,1,1', ''].join('\r\n'));
+  assert.deepEqual([open.finished, open.summary, open.rows.length, open.skipped], [false, null, 3, 1], 'session: unfinished, a cut last line skipped');
+  assert.throws(() => parseSessionCsv('# OpenOSC CSV 1\r\n'), 'session: not a session');
+  checks += 4;
 }
 
 console.log(`check-logic: ${checks} checks passed`);

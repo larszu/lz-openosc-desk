@@ -17,6 +17,7 @@ export { decodeData, exportDecodeCsv, saveDecodeOnDevice } from './decode';
 export { discardSaved, restoreSaved } from './saved';
 export { exportScopeCsv, fetchRecord, scopeAuto, scopeData, scopeForce, scopeRun, scopeSingle, scopeStop } from './scope';
 export { bodeStop, bodeSweep } from './bode';
+export { deleteFile, gunzip, listFolder, readFile } from './files';
 
 // ---------------------------------------------------------------- sync: store edits → SCPI
 const timers: Partial<Record<Key, ReturnType<typeof setTimeout>>> = {};
@@ -190,7 +191,7 @@ export async function setMode(m: Mode) {
 }
 
 // One loop at a time, chosen by mode + profile (the decoder view polls the device's decoder); the generator view runs one only for a DMM log or an
-// armed trigger (it keeps the meter profile if opened from it), the Bode view none.
+// armed trigger (it keeps the meter profile if opened from it), the Bode and Files views none.
 function startLoop() {
   const { mode, profile, logging, armed } = get();
   if ((mode === 'dmm' || (mode === 'gen' && (logging || armed))) && profile === 'XDM1041') runLoop('dmm', dmmLoop);

@@ -12,6 +12,8 @@ import { emptyStats } from '../src/dsp.ts';
 import { scopeData, scopeLoop, scopeRun } from '../src/io/scope.ts';
 import { bodeStop, bodeSweep } from '../src/io/bode.ts';
 import { decodeData, decodeLoop } from '../src/io/decode.ts';
+import { deleteFile, gunzip, listFolder, readFile } from '../src/io/files.ts';
+import { gzipSync } from 'node:zlib';
 import { NO_TRIG, useDev } from '../src/store.ts';
 
 const enc = new TextEncoder();
@@ -1156,6 +1158,43 @@ async function runBode(setup: (st: ReturnType<typeof fakeBode>['st']) => void, s
   const first = dev.written.indexOf('DEC:RES?');
   assert.equal(dev.written[first + 1], '*CLS', 'DEC:RES? is followed by *CLS (NAN queues -230)');
   checks += 6;
+}
+
+// --- Files: MMEM:CAT? paging with a -223 skip, a block download with gunzip, a delete refused with -221
+{
+  // 5 files; the third name is "too long", so the page starting at 2 comes back empty and queues -223.
+  const names = ['A.PNG', 'B,1.PNG', 'LONG.PNG', 'D.PNG', 'E.PNG'];
+  const gz = new Uint8Array(gzipSync(Buffer.from('# OpenOSC CSV 1\r\n')));
+  let err = '0,"No error"';
+  const dev = fakePort((c) => {
+    if (c === '*CLS') { err = '0,"No error"'; return null; }
+    if (c === 'SYST:ERR?') { const e = err; err = '0,"No error"'; return e; }
+    const cat = c.match(/^MMEM:CAT\? "SCREENSHOTS",(\d+)$/);
+    if (cat) {
+      const start = +cat[1];
+      if (start === 2) { err = '-223,"Too much data"'; return '5,0'; }
+      const page = names.slice(start, Math.min(start + 2, start < 2 ? 2 : 5));
+      return `5,${page.length}${page.map((n) => `,"${n}",${n.length}`).join('')}`;
+    }
+    if (c === 'MMEM:DATA? "CAPTURES/CAP00001.CSV.GZ"') return Uint8Array.from([...enc.encode(`#2${gz.length}`), ...gz, 10]);
+    if (c.startsWith('MMEM:DATA?')) { err = '-256,"File name not found"'; return 'NAN'; }
+    if (c.startsWith('MMEM:DEL')) { err = '-221,"Settings conflict"'; return null; }
+    return null;
+  });
+  await link.open(dev.port);
+  const list = await listFolder('SCREENSHOTS');
+  assert.deepEqual(list?.map((e) => e.name), ['A.PNG', 'B,1.PNG', 'D.PNG', 'E.PNG'], 'listFolder pages through and skips the -223 name');
+  assert.deepEqual(dev.written.filter((c) => c.startsWith('MMEM:CAT?')).map((c) => c.split(',').at(-1)), ['0', '2', '3'], 'listFolder starts: 0, then +2, the skip +1');
+  const bytes = await readFile('CAPTURES', 'CAP00001.CSV.GZ', gz.length);
+  assert.equal(dec.decode((await gunzip(bytes!))!), '# OpenOSC CSV 1\r\n', 'readFile returns the block; gunzip restores the CSV');
+  const errsBefore = useDev.getState().errors;
+  assert.equal(await readFile('CAPTURES', 'NOPE.CSV', 10), null, 'readFile: NAN reply is a failure');
+  assert.equal(await deleteFile('CAPTURES', 'CAP00001.CSV.GZ'), false, 'deleteFile: -221 is a failure');
+  assert.match(useDev.getState().error ?? '', /file in use/, 'deleteFile: -221 says the file is in use');
+  assert.equal(useDev.getState().errors, errsBefore + 2, 'one error each');
+  assert.equal(await gunzip(Uint8Array.from([1, 2, 3])), null, 'gunzip: not gzip is null');
+  await link.close();
+  checks += 8;
 }
 
 console.log(`check-link: ${checks} checks passed`);

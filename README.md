@@ -65,6 +65,13 @@ install, no backend. Your data never leaves your machine.
   DMX512/RDM, with named commands, checksum OK/bad and a 512-slot DMX grid that marks changed
   slots. Paste hex to try it without a device.
 
+### Files
+
+- **Browse the device's files without Recovery mode** (OpenOSC 0.21.9 or newer, either USB
+  profile): screenshots, DMM logs, saved waveforms, decoder results and FRA sweeps. Download,
+  unpack `.GZ` captures, delete, and preview: images, a waveform plot, a DMM session's trend,
+  a decoder result read as studio protocols.
+
 ### Everywhere
 
 - **Control the device from your computer.** The settings you'd otherwise dig for with the small

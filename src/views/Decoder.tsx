@@ -2,10 +2,10 @@ import { clsx } from 'clsx';
 import { Download, HardDrive, Info, Loader2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { fmtHz, fmtTime } from '../device';
-import { eventBytes, lineRoles, resultKey, statusHint, type DecodeCsv, type DecodeEvent, type DecodeResult } from '../decode/devcsv';
+import { decodeStreams, lineRoles, resultKey, statusHint, type DecodeCsv, type DecodeEvent, type DecodeResult } from '../decode/devcsv';
 import * as io from '../io';
 import { useDev } from '../store';
-import { Btn, Panel, Stat } from '../ui';
+import { Btn, Empty, Panel, Stat } from '../ui';
 import { ProtocolPanel } from './ProtocolPanel';
 
 // The instrument's own decoder result, read over SCPI. Nothing here changes the decoder: the device
@@ -35,23 +35,10 @@ export function Decoder() {
   );
 }
 
-// The decoded bytes read as a broadcast protocol. One stream, named after the decoder's sources
-// (CH1, or CH1-CH2 for a differential pair); memoised so the panel only re-parses on a new record.
+// The decoded bytes read as a broadcast protocol; memoised so the panel only re-parses on a new record.
 function Protocols({ csv }: { csv: DecodeCsv }) {
-  const streams = useMemo(() => {
-    const line = lineRoles(csv.meta).map((l) => l.split(' ')[0]).join('-') || csv.protocol;
-    return [{ line, bytes: eventBytes(csv, line) }];
-  }, [csv]);
+  const streams = useMemo(() => decodeStreams(csv), [csv]);
   return <ProtocolPanel streams={streams} />;
-}
-
-function Empty({ icon, text, sub }: { icon: React.ReactNode; text: string; sub?: string }) {
-  return (
-    <div className="flex min-h-64 flex-col items-center justify-center gap-2 rounded-lg border border-border bg-panel p-8 text-center">
-      <div className="flex items-center gap-2 text-sm font-semibold text-fg">{icon} {text}</div>
-      {sub && <p className="text-xs text-muted">{sub}</p>}
-    </div>
-  );
 }
 
 const COUNTERS = [['Events', 'events'], ['Lost', 'lost'], ['Dropped', 'dropped'], ['Overflows', 'overflows'], ['Clipped', 'clipped']] as const;

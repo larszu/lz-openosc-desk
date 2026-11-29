@@ -192,3 +192,10 @@ export function eventBytes(csv: DecodeCsv, line: string): SerialByte[] {
   }
   return out;
 }
+
+// The decoded bytes as one protocol stream, named after the decoder's sources (CH1, or CH1-CH2 for a
+// differential pair). Shared by the live decoder view and a DECODE file read from the instrument.
+export function decodeStreams(csv: DecodeCsv): { line: string; bytes: SerialByte[] }[] {
+  const line = lineRoles(csv.meta).map((l) => l.split(' ')[0]).join('-') || csv.protocol;
+  return [{ line, bytes: eventBytes(csv, line) }];
+}
