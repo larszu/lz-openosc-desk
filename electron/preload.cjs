@@ -12,3 +12,17 @@ contextBridge.exposeInMainWorld('openoscMcp', {
   },
   result: (id, result) => ipcRenderer.invoke('mcp:result', { id, result }),
 });
+
+// Firmware update (issue #88; electron/firmware.cjs, src/io/firmware.ts); the browser / PWA build has none.
+contextBridge.exposeInMainWorld('openoscFirmware', {
+  releases: () => ipcRenderer.invoke('fw:releases'),
+  download: (url) => ipcRenderer.invoke('fw:download', url),
+  openLocal: () => ipcRenderer.invoke('fw:openLocal'),
+  volumes: () => ipcRenderer.invoke('fw:volumes'),
+  stageRecovery: (a) => ipcRenderer.invoke('fw:stageRecovery', a),
+  onProgress: (cb) => {
+    const fn = (_e, p) => cb(p);
+    ipcRenderer.on('fw:progress', fn);
+    return () => ipcRenderer.removeListener('fw:progress', fn);
+  },
+});

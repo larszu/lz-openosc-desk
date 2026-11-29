@@ -47,6 +47,7 @@ export type State = {
   panel: boolean; // the remote front panel (views/RemotePanel.tsx)
   consoleLog: string[];
   shot: boolean;
+  fwUpdate: boolean; // the firmware update dialog (views/FirmwareUpdate.tsx)
   stats: string;
   theme: Theme; // set through theme.ts, which also applies and saves it
   // View-only flags: kept out of the dmm/scope slices so toggling them sends no SCPI.
@@ -124,6 +125,7 @@ export const useDev = create<State>((set) => ({
   panel: false,
   consoleLog: [],
   shot: false,
+  fwUpdate: false,
   update: false,
   offline: false,
   stats: '',

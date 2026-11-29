@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const mcp = require('./mcp-server.cjs');
+const firmware = require('./firmware.cjs');
 
 const VID = 0x0483; // OpenOSC CDC/USBTMC (STM32 VID)
 const PID = 0x572a;
@@ -102,6 +103,7 @@ app.whenReady().then(() => {
   });
   wireSerial(session.defaultSession);
   wireDownloads(session.defaultSession);
+  firmware.register();
   if (process.platform !== 'darwin') Menu.setApplicationMenu(null);
   createWindow();
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });

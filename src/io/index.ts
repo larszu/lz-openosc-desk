@@ -258,7 +258,20 @@ export async function deviceInfo() {
 
 export async function rebootToRecovery() {
   if (!confirm('Reboot the device into Recovery (USB drive for files and firmware)? The connection will close.')) return;
+  const err = await enterRecovery();
+  if (err && !err.startsWith('0,')) fail(`Recovery refused: ${err}`);
+}
+
+// Restarts into Recovery with `cmd`: SYST:REC (its USB drive), or SYST:REC:INST "<name>" (installs an
+// uploaded image, src/io/firmware.ts). The port closes on purpose, so no "disconnected" toast. Returns
+// the SYST:ERR? reply, '' when the port went before it came. Refused (-221): the link stays and polls again.
+export async function enterRecovery(cmd = 'SYST:REC'): Promise<string> {
   await stopLoop();
   expectClose = true;
-  await link.run(['SYST:REC']).catch(() => {});
+  const [err] = await link.texts([cmd, 'SYST:ERR?'], 5000).catch(() => ['']);
+  if (err && !err.startsWith('0,') && !link.closed) {
+    expectClose = false;
+    startLoop();
+  }
+  return err;
 }
