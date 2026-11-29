@@ -6,12 +6,14 @@ import { fwHas, PROFILE_OF, type Mode, type Profile } from '../device';
 import { matches, sleep, VID } from '../link';
 import { useDev, type State } from '../store';
 import { applying, ctl, current, errText, fail, get, type Key, lastSent, link, localAt, now, on, runLoop, set, stopLoop } from './core';
+import { decodeLoop } from './decode';
 import { dmmLoop, flushDmm, stopDmmLog } from './dmm';
 import { flushGen, readGen } from './gen';
 import { flushScope, forgetWav, scopeLoop } from './scope';
 
 export { download } from './core';
 export { atLimit, clearDmmData, dmmRec, exportDmmLog, liveTrig, logMatches, setTrig, startDmmLog, stopDmmLog } from './dmm';
+export { decodeData, exportDecodeCsv, saveDecodeOnDevice } from './decode';
 export { discardSaved, restoreSaved } from './saved';
 export { exportScopeCsv, scopeAuto, scopeData, scopeForce, scopeRun, scopeSingle, scopeStop } from './scope';
 export { bodeStop, bodeSweep } from './bode';
@@ -187,12 +189,14 @@ export async function setMode(m: Mode) {
   }
 }
 
-// One loop at a time, chosen by mode + profile; the generator view runs one only for a DMM log or an
+// One loop at a time, chosen by mode + profile (the decoder view polls the device's decoder); the generator view runs one only for a DMM log or an
 // armed trigger (it keeps the meter profile if opened from it), the Bode view none.
 function startLoop() {
   const { mode, profile, logging, armed } = get();
   if ((mode === 'dmm' || (mode === 'gen' && (logging || armed))) && profile === 'XDM1041') runLoop('dmm', dmmLoop);
   else if (mode === 'scope' && profile === 'DS1052') runLoop('scope', scopeLoop);
+  // No scope loop meanwhile: its held WAV frame would compete with the decoder for the record.
+  else if (mode === 'decode' && profile === 'DS1052') runLoop('decode', decodeLoop);
   else set({ stats: `CDC · ${profile} profile · idle` });
 }
 

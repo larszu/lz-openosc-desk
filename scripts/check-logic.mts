@@ -10,6 +10,7 @@ import { dmmDiff } from '../src/io/dmm.ts';
 import { genDiff } from '../src/io/gen.ts';
 import { initialTheme, THEMES, unsavedData, useDev } from '../src/store.ts';
 import { decimate, flushPlan, Recording, REC_MAX } from '../src/recording.ts';
+import { eventBytes, lineRoles, parseDecodeCsv, parseDecodeResult } from '../src/decode/devcsv.ts';
 
 let checks = 0;
 const near = (got: number, want: number, tol: number, what: string) => {
@@ -807,6 +808,69 @@ for (const [s, want, what] of [
     .flatMap((f) => literals(readFileSync(new URL(f, src), 'utf8')).map((m) => `${f}: ${m}`));
   assert.deepEqual(found, [], 'colours come from the theme tokens (index.css)');
   checks += 2;
+}
+
+// --- device decoder CSV: DEC:DATA? (firmware decode/export/csv_stream.cpp) and DEC:RES? ----------
+{
+  const real = parseDecodeCsv(readFileSync(new URL('../test/fixtures/DEC00001-dmx512.csv', import.meta.url), 'utf8'));
+  assert.deepEqual([real.version, real.protocol, real.events.length, real.samples], [3, 'dmx512', 3, 32768], 'fixture: format, protocol, events, record');
+  assert.ok(real.events.every((e) => e.kind === 'dmx_break' && e.status === 'BRK'), 'fixture: three BREAKs');
+  assert.deepEqual(real.events[2].flags, ['OPEN'], 'fixture: the last BREAK runs past the record');
+  assert.deepEqual(real.events[0].flags, [], 'fixture: an empty flags cell is no flag');
+  near(real.events[0].breakS!, 0.00113026, 1e-9, 'fixture: break_s');
+  near(real.fsHz, 3225806.45, 0.01, 'fixture: fs_hz');
+  assert.deepEqual(lineRoles(real.meta), ['CH1 = DATA+ thr 0 mV hyst 12 mV auto', 'CH2 = DATA- thr 0 mV hyst 12 mV auto'], 'fixture: source lines');
+  const breaks = eventBytes(real, 'CH1-CH2');
+  assert.deepEqual(breaks.map((b) => [b.value, b.err, b.line]), [[0, 'break', 'CH1-CH2'], [0, 'break', 'CH1-CH2'], [0, 'break', 'CH1-CH2']], 'fixture: three break markers');
+  checks += 6;
+
+  // The 50 v2 columns, in the firmware's order; v3 adds the four DMX512 ones.
+  const v2 = ['event_index', 'group', 'cont', 'group_last', 'start_sample', 'end_sample', 'start_s', 'end_s', 'time_ref',
+    'protocol', 'kind', 'status', 'flags', 'flags_hex', 'id_hex', 'id_bits', 'lin_pid_hex', 'rw', 'element_bits',
+    'element_count', 'data_hex', 'data_ascii', 'crc_model', 'crc_state', 'crc_received', 'crc_calculated', 'ack',
+    'nak_count', 'nak_first', 'start_cond', 'end_cond', 'can_extended', 'can_rtr', 'can_dlc', 'spi_partial_bits',
+    'dominant_bits', 'aux_hex', 'can_fd', 'can_brs', 'can_esi', 'can_rrs', 'can_res', 'crc_bits', 'sbc_received',
+    'sbc_value', 'sbc_calculated', 'sbc_parity', 'stop_field', 'crc_delimiter_bits', 'ack_bits'];
+  const v3 = [...v2, 'dmx_first_slot', 'dmx_slots', 'break_s', 'mab_s'];
+  assert.equal(v2.length, 50, 'v2 has 50 columns');
+  checks++;
+  // A row from named cells; data_ascii is quoted like the firmware writes it.
+  const row = (cols: string[], cells: Record<string, string>) => cols.map((c) => (c === 'data_ascii' ? `"${(cells[c] ?? '').replaceAll('"', '""')}"` : cells[c] ?? '')).join(',');
+  const file = (version: number, protocol: string, cols: string[], rows: Record<string, string>[]) =>
+    [`# format=openosc-decode-events-csv-v${version}`, `# protocol=${protocol}`, '# fs_numerator=10000000', '# fs_denominator=1', '# record_samples=100000',
+      cols.join(','), ...rows.map((r) => row(cols, r))].join('\r\n') + '\r\n';
+
+  const uart = parseDecodeCsv(file(2, 'rs485', v2, [
+    { event_index: '0', start_s: '0.001', end_s: '0.0013', kind: 'uart_data', status: 'ok', data_hex: '48 65 6C', data_ascii: 'He,"l' },
+    { event_index: '1', start_s: '0.002', end_s: '0.0021', kind: 'uart_data', status: 'FE', flags: 'FRAMING', data_hex: '00' },
+  ]));
+  assert.deepEqual([uart.version, uart.fsHz, uart.events[0].kind], [2, 10e6, 'uart_data'], 'v2: version, fs from the fraction, kind');
+  const ub = eventBytes(uart, 'RO');
+  assert.deepEqual(ub.map((b) => b.value), [0x48, 0x65, 0x6c, 0x00], 'v2: bytes from data_hex past a quoted comma and ""');
+  assert.ok(ub[0].t < ub[1].t && ub[1].t < ub[2].t && ub[2].t < ub[3].t, 'v2: byte times increase');
+  near(ub[0].t, 0.001, 1e-12, 'v2: the first byte at start_s');
+  assert.deepEqual(ub.map((b) => b.err), [undefined, undefined, undefined, 'framing'], 'v2: FRAMING flags its byte');
+  checks += 4;
+
+  // A packet of 3 slots split over a CONT row: break, START code, then the slots in order.
+  const dmx = parseDecodeCsv(file(3, 'dmx512', v3, [
+    { event_index: '0', group: '0', cont: '0', group_last: '0', start_s: '0.0001', end_s: '0.0003', kind: 'dmx_packet', status: 'ok', id_hex: '00', data_hex: '11 22', dmx_first_slot: '1', break_s: '0.000092', mab_s: '0.000012' },
+    { event_index: '1', group: '0', cont: '1', group_last: '1', start_s: '0.0003', end_s: '0.0004', kind: 'dmx_packet', status: 'ok', flags: 'CONT', id_hex: '00', data_hex: '33', dmx_first_slot: '3', dmx_slots: '3' },
+  ]));
+  const db = eventBytes(dmx, 'CH1-CH2');
+  assert.deepEqual(db.map((b) => [b.value, b.err]), [[0, 'break'], [0, undefined], [0x11, undefined], [0x22, undefined], [0x33, undefined]], 'v3: break, START, slots');
+  assert.ok(db.every((b, i) => !i || b.t > db[i - 1].t), 'v3: byte times increase across the CONT row');
+  near(db[4].t - db[1].t, 3 * 44e-6, 1e-12, 'v3: slot 3 is three slot times after the START code');
+  assert.deepEqual([dmx.events[1].cont, dmx.events[1].dmxSlots, dmx.events[0].dmxSlots], [true, 3, null], 'v3: cont and dmx_slots');
+  checks += 3;
+
+  const res = parseDecodeResult('done,DMX512,3,0,0,0,0,32768,32768,2,13474,1146334648,1072,0x834A0BE5,0x7AF1BF07,100000000,31,5');
+  assert.deepEqual(res && [res.status, res.events, res.samples, res.sequence, res.fingerprint, res.fsNumerator / res.fsDenominator, res.revision],
+    ['done', 3, 32768, 13474, '0x834A0BE5', 100000000 / 31, 5], 'DEC:RES?: 18 fields');
+  assert.equal(parseDecodeResult('NAN'), null, 'DEC:RES? NAN: no result yet');
+  assert.equal(parseDecodeResult('done,DMX512,3'), null, 'DEC:RES?: a short reply is no result');
+  assert.throws(() => parseDecodeCsv('time_s,CH1_V\n0,1.5\n'), /openosc-decode-events-csv-v/, 'a scope CSV is refused, naming the format');
+  checks += 4;
 }
 
 console.log(`check-logic: ${checks} checks passed`);

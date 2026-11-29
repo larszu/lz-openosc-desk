@@ -1,6 +1,6 @@
 import { clsx } from 'clsx';
 import {
-  Activity, AudioWaveform, Camera, ChartSpline, Check, Download, Gauge, Info, Loader2, Lock, LockOpen, LogOut,
+  Activity, AudioWaveform, Binary, Camera, ChartSpline, Check, Download, Gauge, Info, Loader2, Lock, LockOpen, LogOut,
   MoreVertical, Palette, RefreshCw, RotateCcw, ShieldAlert, SquareTerminal, TriangleAlert, Usb, X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
@@ -15,10 +15,12 @@ import { Dmm } from './views/Dmm';
 import { Scope } from './views/Scope';
 import { Generator } from './views/Generator';
 import { Bode } from './views/Bode';
+import { Decoder } from './views/Decoder';
 
 const TABS: { id: Mode; label: string; icon: React.ReactNode }[] = [
   { id: 'dmm', label: 'Multimeter', icon: <Gauge size={15} /> },
   { id: 'scope', label: 'Oscilloscope', icon: <Activity size={15} /> },
+  { id: 'decode', label: 'Decoder', icon: <Binary size={15} /> },
   { id: 'gen', label: 'Generator', icon: <AudioWaveform size={15} /> },
   { id: 'bode', label: 'Bode', icon: <ChartSpline size={15} /> },
 ];
@@ -40,6 +42,7 @@ export function App() {
           {mode === 'scope' && <Scope />}
           {mode === 'gen' && <Generator />}
           {mode === 'bode' && <Bode />}
+          {mode === 'decode' && <Decoder />}
           {link === 'switching' && <SwitchingOverlay />}
         </main>
         {consoleOpen && <Console />}
