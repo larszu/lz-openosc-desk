@@ -19,6 +19,27 @@ const CALL_TIMEOUT_S = 60;
 
 const toolError = (text) => ({ content: [{ type: 'text', text }], isError: true });
 
+// open_capture names a file on this machine; the renderer cannot read files, so main reads it and
+// forwards its text and name instead of the path (src/mcp/tools.ts FORWARDED checks what arrives).
+// Only a .json byte capture of at most CAPTURE_MAX_BYTES: the tool is not a general file reader.
+const CAPTURE_MAX_BYTES = 8 * 1024 * 1024;
+function prepareOpenCapture(args, fsys = fs) {
+  const p = args?.path;
+  if (typeof p !== 'string' || !path.isAbsolute(p)) return { error: 'path must be an absolute file path' };
+  if (path.extname(p).toLowerCase() !== '.json') return { error: `${path.basename(p)} is not a .json byte capture` };
+  let st;
+  try { st = fsys.statSync(p); } catch (e) { return { error: `Cannot open ${p}: ${e.code === 'ENOENT' ? 'no such file' : e.message}` }; }
+  if (!st.isFile()) return { error: `${p} is not a file` };
+  if (st.size > CAPTURE_MAX_BYTES) return { error: `${path.basename(p)} has ${st.size} bytes, over the ${CAPTURE_MAX_BYTES} byte limit` };
+  try {
+    const rest = { ...args };
+    delete rest.path;
+    return { args: { ...rest, text: fsys.readFileSync(p, 'utf8'), name: path.basename(p) } };
+  } catch (e) {
+    return { error: `Cannot read ${p}: ${e.message}` };
+  }
+}
+
 // {port, token} in <userData>/mcp.json: the token is made once, so a client configured with it keeps
 // working across restarts. Readable by the user only.
 function loadConfig(dir) {
@@ -96,7 +117,8 @@ async function createMcpServer(opts) {
 // Main ⇄ renderer: a call goes out as 'mcp:call' {id, name, args}, its answer comes back through
 // 'mcp:result'. The renderer registers the catalog ('mcp:catalog') once it has loaded. `send` returns
 // false while there is no window to send to. Electron objects are passed in, so this runs in plain Node too.
-function createForwarder({ ipcMain, send, isOurs = () => true, timeoutS = CALL_TIMEOUT_S }) {
+// fsys: the file system open_capture reads (the check passes a fake one to test a read error).
+function createForwarder({ ipcMain, send, isOurs = () => true, timeoutS = CALL_TIMEOUT_S, fsys = fs }) {
   let catalog = [], next = 0;
   const pending = new Map();
   const timeoutOf = (name) => catalog.find((t) => t.name === name)?._meta?.['lz-openosc-desk/timeoutS'] ?? timeoutS;
@@ -112,8 +134,14 @@ function createForwarder({ ipcMain, send, isOurs = () => true, timeoutS = CALL_T
     p.resolve(msg.result);
   });
 
-  function call(name, args) {
+  function call(name, rawArgs) {
     if (!catalog.length) return Promise.resolve(toolError('App window not ready: open LZ OpenOSC Desk and wait for it to load.'));
+    let args = rawArgs;
+    if (name === 'open_capture') {
+      const prep = prepareOpenCapture(rawArgs, fsys);
+      if (prep.error) return Promise.resolve(toolError(prep.error));
+      args = prep.args;
+    }
     const id = ++next;
     return new Promise((resolve) => {
       const timer = setTimeout(() => { pending.delete(id); resolve(toolError(`${name} timed out after ${timeoutOf(name)} s in the app`)); }, timeoutOf(name) * 1000);
@@ -136,4 +164,4 @@ function createForwarder({ ipcMain, send, isOurs = () => true, timeoutS = CALL_T
   return { call, catalog: () => catalog, reset };
 }
 
-module.exports = { createMcpServer, createForwarder, loadConfig };
+module.exports = { createMcpServer, createForwarder, loadConfig, prepareOpenCapture };

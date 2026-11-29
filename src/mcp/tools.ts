@@ -5,10 +5,13 @@ import { DMM_FUNCS, fwHas, SHAPES, TRIG_TYPES } from '../device';
 import { FOLDERS } from '../files';
 import { holdMs, keyCommand, needsConfirm, PANEL_KEYS, type PanelKeyId } from '../panel';
 import { DEC_PROTOCOLS, PRESETS, setupFromArgs } from '../decode/setup';
+import { BAUDS } from '../decode/uart';
+import { FFT_WINDOWS } from '../dsp';
 import { PROTOCOLS } from '../protocol/index';
 
+// type left out: the enum alone says what is allowed (decode_uart's baud is a rate or 'auto').
 type Prop = {
-  type: 'string' | 'number' | 'integer' | 'boolean';
+  type?: 'string' | 'number' | 'integer' | 'boolean';
   description: string;
   enum?: readonly (string | number)[];
   minimum?: number;
@@ -31,6 +34,8 @@ const DMM_LOG_MAX_S = 600;
 export const DMM_LOG_MAX_N = 10000;
 const CAPTURE_MAX_POINTS = 2000;
 export const FILE_MAX_BYTES = 4 * 1024 * 1024;
+// The record fetch of fft, analyses and decode_uart: up to 30 s a channel (fetchRecord), as scope_capture.
+const RECORD_TIMEOUT_S = 90;
 
 const obj = (properties: Record<string, Prop>, required: string[] = []): InputSchema => ({
   type: 'object', properties, ...(required.length ? { required } : {}), additionalProperties: false,
@@ -42,9 +47,11 @@ const tool = (name: string, description: string, inputSchema: InputSchema, write
 });
 const confirm: Prop = { type: 'boolean', description: 'Set true to confirm an action that can change what the device outputs or drop the USB link.' };
 const ch: Prop = { type: 'integer', description: 'Scope channel', enum: [1, 2] };
+const protocol: Prop = { type: 'string', description: 'Broadcast/AV control protocol to read the bytes as', enum: PROTOCOLS.map((p) => p.id) };
+const fftWindow = (dflt: string): Prop => ({ type: 'string', description: `FFT window (default ${dflt})`, enum: FFT_WINDOWS });
 
 export const CATALOG: readonly Tool[] = [
-  tool('identify', 'The connected instrument: *IDN? fields, model, firmware, profile (DS1052 scope or XDM1041 meter), the app view, remote lock and which gated features this firmware has. Works without a device (link state then says so).', obj({}), false),
+  tool('identify', 'The connected instrument: *IDN? fields, model, firmware, profile (DS1052 scope or XDM1041 meter), the app view, remote lock and which gated features this firmware has. Works without a device: model, serial, firmware, profile, instrument and features are then null, last_seen names the device of an earlier session and hint says what to do.', obj({}), false),
   tool('set_mode', 'Switch the instrument between multimeter and oscilloscope. A profile change re-enumerates USB (~1 s) and also switches the app view.', obj({ mode: { type: 'string', description: 'Instrument', enum: ['dmm', 'scope'] } }, ['mode']), true, 30),
   tool('dmm_read', 'The latest multimeter reading (value in the base unit, overload, function, range, hold and REL). Needs the meter (set_mode dmm).', obj({}), false),
   tool('dmm_configure', 'Set the meter function and range. range_max picks a range by its maximum in the base unit (e.g. 2.5 for the 2.5 V range) and turns autorange off; auto:true turns it back on.', obj({
@@ -76,6 +83,35 @@ export const CATALOG: readonly Tool[] = [
   tool('scope_capture', `Fetch the whole record of every enabled channel: per channel min, max, mean, Vpp, sample interval and count, plus at most ${CAPTURE_MAX_POINTS} points (min/max per column, so peaks survive).`, obj({
     points: { type: 'integer', description: `Points per channel to return (default 1000, 0 for summary only)`, minimum: 0, maximum: CAPTURE_MAX_POINTS },
   }), false, 90),
+  tool('fft', 'Spectrum of one channel over the whole record, as the app\'s FFT panel computes it: bin spacing, resolution, span, the strongest component in dBV rms, the top peaks, the panel\'s warnings and the spectrum (highest bin per column, so peaks survive).', obj({
+    channel: ch,
+    window: fftWindow('HANN'),
+    span: { type: 'string', description: 'AUTO: 1000 resolution steps (default); FULL: up to half the sample rate', enum: ['AUTO', 'FULL'] },
+    peaks: { type: 'integer', description: 'Peaks to list (default 5)', minimum: 1, maximum: 20 },
+    points: { type: 'integer', description: 'Spectrum columns to return (default 500, 0 for none)', minimum: 0, maximum: CAPTURE_MAX_POINTS },
+  }, ['channel']), false, RECORD_TIMEOUT_S),
+  tool('analyses', "The Analyses panel on one channel's whole record: harmonics (THD, THD+N, SINAD, ENOB, SFDR and the harmonic table of a sine), ripple (DC level, pp and rms ripple, dominant frequency) or ltc (SMPTE linear timecode frames, rate and direction).", obj({
+    channel: ch,
+    kind: { type: 'string', description: 'Which analysis', enum: ['harmonics', 'ripple', 'ltc'] },
+    window: fftWindow('BLACK; harmonics only'),
+    n: { type: 'integer', description: 'Harmonics: highest harmonic to list (default 10)', minimum: 2, maximum: 20 },
+  }, ['channel', 'kind']), false, RECORD_TIMEOUT_S),
+  tool('decode_uart', "Decode async serial (UART, RS-232, RS-422/485) from the whole record on the host, as the app's Serial decode panel does: per line the bytes with their times, framing/parity/break counts and a note when the record is too slow; with interpret, also the protocol telegrams.", obj({
+    source: { type: 'string', description: 'duplex: CH1 and CH2 each a line (default); CH1 or CH2 alone; pair: the difference CH1 − CH2 (RS-485, one RS-422 direction)', enum: ['duplex', 'CH1', 'CH2', 'pair'] },
+    baud: { description: 'Baud rate, or auto to measure it from the shortest bit on the first line (default auto)', enum: ['auto', ...BAUDS] },
+    bits: { type: 'integer', description: 'Data bits (default 8)', minimum: 5, maximum: 9 },
+    parity: { type: 'string', description: 'Parity (default none)', enum: ['none', 'even', 'odd'] },
+    stop: { type: 'number', description: 'Stop bits (default 1)', enum: [1, 1.5, 2] },
+    inverted: { type: 'boolean', description: 'Idle low on the wire (default false). RS-232 measured at the connector idles low: set true' },
+    threshold_v: { type: 'number', description: 'Decision threshold (V) on every line; default: the middle of the swing', minimum: -400, maximum: 400 },
+    hysteresis_v: { type: 'number', description: 'Hysteresis band, total width (V); default: 10 % of the swing', minimum: 0, maximum: 100 },
+    interpret: { ...protocol, description: 'Also read the bytes as this protocol' },
+    max_bytes: { type: 'integer', description: 'Most bytes to return per line (default 2000)', minimum: 0, maximum: 20000 },
+  }), false, RECORD_TIMEOUT_S),
+  tool('open_capture', 'Open a byte capture file the app saved (.json, lz-openosc-bytes, at most 8 MB; no device needed): its header (created, firmware, lines with baud and frame), the byte count and, with a protocol (the argument, else the one the file names), the telegrams (at most 500, with the total).', obj({
+    path: { type: 'string', description: 'Absolute path of the .json capture file', maxLength: 4096 },
+    protocol,
+  }, ['path']), false),
   tool('scope_measure', "The instrument's own measurements of one channel over the whole record (WAV:MEAS? REC): frequency, period, Vpp, RMS, mean, min, max, duty, amplitude, top, base, clipping.", obj({ channel: ch }, ['channel']), false, 30),
   tool('screenshot', 'The instrument screen as a PNG image (DISP:DATA?).', obj({}), false, 30),
   tool('files_list', 'List a folder of /openosc on the instrument (read-only).', obj({ folder: { type: 'string', description: 'Folder', enum: FOLDERS.map((f) => f.id) } }, ['folder']), false, 30),
@@ -137,8 +173,19 @@ export const CATALOG: readonly Tool[] = [
 
 const byName = new Map(CATALOG.map((t) => [t.name, t]));
 
+// Tools Electron main answers half of: it reads the file (the renderer cannot) and forwards what it read
+// instead of the path (electron/mcp-server.cjs prepareOpenCapture). These schemas check what arrives.
+const CAPTURE_MAX_BYTES = 8 * 1024 * 1024;
+const FORWARDED: Record<string, InputSchema> = {
+  open_capture: obj({
+    text: { type: 'string', description: 'The file as UTF-8', maxLength: CAPTURE_MAX_BYTES },
+    name: { type: 'string', description: 'Its file name', maxLength: 255 },
+    protocol,
+  }, ['text', 'name']),
+};
+
 const isNum = (v: unknown) => typeof v === 'number' && Number.isFinite(v);
-const TYPED: Record<Prop['type'], (v: unknown) => boolean> = {
+const TYPED: Record<NonNullable<Prop['type']>, (v: unknown) => boolean> = {
   boolean: (v) => typeof v === 'boolean',
   string: (v) => typeof v === 'string',
   integer: (v) => isNum(v) && Number.isInteger(v),
@@ -147,7 +194,7 @@ const TYPED: Record<Prop['type'], (v: unknown) => boolean> = {
 
 // The first rule of the property's schema that the value breaks.
 function propError(key: string, p: Prop, v: unknown): string | null {
-  if (!TYPED[p.type](v)) return `${key} must be ${p.type === 'integer' ? 'an integer' : `a ${p.type}`}`;
+  if (p.type && !TYPED[p.type](v)) return `${key} must be ${p.type === 'integer' ? 'an integer' : `a ${p.type}`}`;
   if (p.enum && !p.enum.includes(v as string | number)) return `${key} must be one of ${p.enum.join(', ')}`;
   const n = v as number;
   if (p.minimum !== undefined && n < p.minimum) return `${key} must be at least ${p.minimum}`;
@@ -164,13 +211,21 @@ const CROSS: Record<string, (a: Args) => string | null> = {
   decoder_setup: (a) => { const r = setupFromArgs(a); return 'error' in r ? r.error : null; },
 };
 
+type Checked = { ok: true; args: Args } | { error: string };
+
 // The arguments checked against the tool's schema, the way an MCP client may not have.
-export function validate(name: string, args: unknown): { ok: true; args: Args } | { error: string } {
+export function validate(name: string, args: unknown): Checked {
   const t = byName.get(name);
-  if (!t) return { error: `Unknown tool: ${name}` };
+  return t ? against(name, t.inputSchema, args) : { error: `Unknown tool: ${name}` };
+}
+
+// What the renderer receives: a forwarded tool's arguments as main rewrote them, the others as sent.
+export const validateCall = (name: string, args: unknown): Checked => (FORWARDED[name] ? against(name, FORWARDED[name], args) : validate(name, args));
+
+function against(name: string, schema: InputSchema, args: unknown): Checked {
   const a = args ?? {};
   if (typeof a !== 'object' || Array.isArray(a)) return { error: 'arguments must be an object' };
-  const { properties, required = [] } = t.inputSchema;
+  const { properties, required = [] } = schema;
   for (const k of required) if ((a as Args)[k] === undefined) return { error: `missing argument: ${k}` };
   for (const [k, v] of Object.entries(a)) {
     const p = properties[k];

@@ -13,6 +13,9 @@ const MIN_PERIODS = 2;
 // 8 div of screen, 256 ADC steps: 2 % of it is about 5 steps, too few to see the ripple's shape.
 const AC_HINT = 0.02;
 
+// The note for acHint, in the Analyses panel and the agent's analyses tool.
+export const RIPPLE_AC_HINT = 'Ripple under 2 % of the screen height: set the channel to AC coupling and a lower volts/div to resolve it (the mean then reads 0).';
+
 // `ac`: the channel was AC coupled, so the mean is ~0 V and says nothing about the supply.
 export function ripple(f: Frame, vdiv: number, ac = false): Ripple {
   const v = f.volts, n = v.length;

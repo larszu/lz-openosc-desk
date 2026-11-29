@@ -1,9 +1,9 @@
 import { clsx } from 'clsx';
 import { ChevronRight, FlaskConical } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { harmonics, minPeriods, type HarmonicNote } from '../analysis/harmonics';
+import { HARMONIC_NOTE, harmonics, minPeriods } from '../analysis/harmonics';
 import { decodeLtc, LTC_NOTE } from '../analysis/ltc';
-import { ripple } from '../analysis/ripple';
+import { ripple, RIPPLE_AC_HINT } from '../analysis/ripple';
 import { fmtHz, fmtTime, fmtVolt, vdiv } from '../device';
 import { FFT_WINDOWS, type FftWindow, type Frame } from '../dsp';
 import * as io from '../io';
@@ -16,13 +16,6 @@ const TABS: { id: Tab; label: string }[] = [{ id: 'harm', label: 'Harmonics' }, 
 const WINDOWS: Record<FftWindow, string> = { RECT: 'Rect', HANN: 'Hann', HAMM: 'Hamming', BLACK: 'Blackman' };
 // A long record of LTC holds hundreds of frames; the newest are what the list is for.
 const MAX_LTC_ROWS = 200;
-
-const HARM_NOTE: Record<HarmonicNote, string> = {
-  'few-periods': 'Fewer than 10 periods in the record: neighbouring harmonics share bins. Use a slower timebase.',
-  clipped: 'Signal clipped: the clipping itself makes harmonics. Raise volts/div.',
-  aliased: 'Harmonics above half the sample rate are left out. Use a faster timebase to see them.',
-  'adc-floor': 'ENOB above 7 bits measures the scope, not the signal: an ideal 8-bit ADC reaches 49.9 dB SINAD.',
-};
 
 const db = (v: number) => `${v.toFixed(1)} dB`;
 const pct = (v: number) => `${v < 0.1 ? v.toFixed(4) : v.toFixed(3)} %`;
@@ -117,7 +110,7 @@ function HarmonicsTab({ f, win, setWin }: { f: Frame; win: FftWindow; setWin: (w
           </table>
         </div>
       )}
-      <Notes items={h?.notes.map((n) => HARM_NOTE[n]) ?? []} />
+      <Notes items={h?.notes.map((n) => HARMONIC_NOTE[n]) ?? []} />
     </div>
   );
 }
@@ -133,7 +126,7 @@ function RippleTab({ f, vdiv: vd, ac }: { f: Frame; vdiv: number; ac: boolean })
         <M l="rms of mean" v={r.rmsPct === null ? '—' : pct(r.rmsPct)} />
         <M l="Dominant" v={r.dominantHz === null ? '—' : fmtHz(r.dominantHz)} hint="Strongest spectral peak; needs at least 2 periods in the record" />
       </div>
-      <Notes items={r.acHint ? ['Ripple under 2 % of the screen height: set the channel to AC coupling and a lower volts/div to resolve it (the mean then reads 0).'] : []} />
+      <Notes items={r.acHint ? [RIPPLE_AC_HINT] : []} />
     </div>
   );
 }

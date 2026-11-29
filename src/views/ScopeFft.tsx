@@ -3,8 +3,8 @@
 import { memo, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { fmtHz, fmtStable, fmtVolt, vdiv } from '../device';
 import {
-  extent, FFT_WINDOWS, fftNotes, fftSpanHz, findPeak, MIN_FFT_SAMPLES, peakNear, spectrumOf,
-  type FftNote, type FftWindow, type Frame, type Spectrum,
+  extent, FFT_NOTE, FFT_WINDOWS, fftNoteText, fftNotes, fftSpanHz, findPeak, MIN_FFT_SAMPLES, peakNear, spectrumOf,
+  type FftWindow, type Frame, type Spectrum,
 } from '../dsp';
 import * as io from '../io';
 import { useDev, type FftScale } from '../store';
@@ -27,18 +27,6 @@ const LEVEL: Record<FftScale, Level> = {
   DBV: { name: 'dBV rms', lines: 5, range: () => [20, -80], tick: dbText('dBV', 0), value: (a) => db(a / Math.SQRT2), text: dbText('dBV'), delta: dbText('dB') },
   DBFS: { name: 'dBFS (0 = ±4 div)', lines: 5, range: () => [0, -100], tick: dbText('dBFS', 0), value: (a, fs) => db(a / fs), text: dbText('dBFS'), delta: dbText('dB') },
   LIN: { name: 'V peak', lines: 4, range: (fs) => [fs, 0], tick: fmtVolt, value: (a) => a, text: fmtVolt, delta: fmtVolt },
-};
-
-const NOTE: Record<FftNote, string> = {
-  partial: 'Analysing the middle {n} % of the screen. For all of it, set Analyze → Acquisition → Deep memory to "Longer record" on the device (switch to Local if its keys are locked).',
-  clipped: 'Signal clipped: some peaks are false. Raise volts/div or move the trace.',
-  small: 'Signal small: weak peaks may be false. Lower volts/div.',
-  few: 'Too few samples: use a slower timebase.',
-  low: 'Strongest signal too low to measure: use a slower timebase.',
-  limit: 'Strongest signal at the frequency limit: use a faster timebase.',
-  periods: '≈ Fewer than 5 periods on screen: the level is rough. A slower timebase helps.',
-  rect: '≈ Rect window: values are rough. Use Hann for most signals.',
-  beyond: 'Strongest peak is outside the view: choose Full.',
 };
 
 const HELP: [head: string, text: string][] = [
@@ -103,7 +91,7 @@ function notes({ f, swing, vd, peak, spanHz }: Model): string[] {
   if (!f) return [];
   const samples = f.volts.length, screen = f.screen ?? samples;
   const ids = fftNotes({ samples, screen, clipped: f.clipped === true, swing, vdiv: vd, peak, spanHz });
-  return ids.map((id) => NOTE[id].replace('{n}', String(Math.round((100 * samples) / screen))));
+  return ids.map((id) => fftNoteText(id, samples, screen));
 }
 
 // --- readouts (measurements panel and PNG) --------------------------------------------------
@@ -279,7 +267,7 @@ function drawSpectrum(c: HTMLCanvasElement, m: Model) {
   if (!m.sp) {
     g.fillStyle = colors().muted;
     g.textAlign = 'center';
-    g.fillText(m.f ? NOTE.few : 'Waiting for spectrum data…', c.width / 2, c.height / 2);
+    g.fillText(m.f ? FFT_NOTE.few : 'Waiting for spectrum data…', c.width / 2, c.height / 2);
     return;
   }
   drawLevels(p, m);
