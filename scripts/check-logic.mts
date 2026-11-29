@@ -26,6 +26,7 @@ import { parseSony9 } from '../src/protocol/sony9.ts';
 import { sonyTiming, timingLine } from '../src/protocol/sony9timing.ts';
 import { parseTsl, parseTsl5, tallyText, TSL_RECENT, tslState } from '../src/protocol/tsl.ts';
 import { parseVisca } from '../src/protocol/visca.ts';
+import { viscaTiming, viscaTimingBad, viscaTimingLine } from '../src/protocol/viscatiming.ts';
 import { harmonics, minPeriods } from '../src/analysis/harmonics.ts';
 import { decodeLtc } from '../src/analysis/ltc.ts';
 import { ripple } from '../src/analysis/ripple.ts';
@@ -1413,6 +1414,128 @@ for (const [s, want, what] of [
   assert.equal(fromPaste.summary, null, 'sony timing: pasted hex has no summary');
   assert.equal(timingLine(fromPaste), 'Reply timing needs captured byte times; pasted hex has none.', 'sony timing: pasted note');
   assert.ok(fromPaste.packets.every((q) => !q.detail.includes('reply')), 'sony timing: pasted hex gives no latency');
+  checks += 4;
+}
+
+// --- VISCA timing (src/protocol/viscatiming.ts): ACK and Completion per camera at real byte times --
+{
+  // 9600 8N1: each byte starts one character (10 bits) after the one before.
+  const BT = 10 / 9600;
+  const hexBytes = (hex: string) => { const r = parseHex(hex); assert.ok('bytes' in r, `hex ${hex}`); return r.bytes.map((b) => b.value); };
+  const on = (hex: string, line: string, t0: number): SerialByte[] => hexBytes(hex).map((value, i) => ({ t: t0 + i * BT, value, line }));
+  // When a telegram of n bytes that starts at t0 has left the wire.
+  const endAt = (t0: number, n: number) => t0 + n * BT;
+  const run = (bytes: SerialByte[]) => viscaTiming(parseVisca(bytes), bytes);
+  const cmdOf = (r: ReturnType<typeof run>, name: string) => { const p = r.packets.find((q) => q.name === name); assert.ok(p, name); return p; };
+
+  // (1) Zoom Tele, ACK 2 ms after its end, Completion 30 ms after the ACK's end.
+  const ackT = endAt(0, 6) + 0.002, doneT = endAt(ackT, 3) + 0.030;
+  const normal = run([...on('81 01 04 07 02 FF', 'A', 0), ...on('90 41 FF', 'B', ackT), ...on('90 51 FF', 'B', doneT)]);
+  assert.equal(normal.cams.length, 1, 'visca timing: one camera');
+  const c1 = normal.cams[0];
+  near(c1.ack?.median ?? NaN, 0.002, 1e-9, 'visca timing: ACK from the command end');
+  near(c1.completion?.median ?? NaN, 0.002 + 3 * BT + 0.030, 1e-9, 'visca timing: Completion from the command end');
+  assert.deepEqual([c1.commands, c1.missing, c1.pending], [1, 0, 0], 'visca timing: nothing missing');
+  assert.equal(cmdOf(normal, 'Zoom Tele').detail, 'camera 1 · ACK 2.0 ms · done 35.1 ms', 'visca timing: command marked');
+  assert.equal(viscaTimingLine(normal), 'Camera 1: 1 commands · ACK min/median/max 2.0/2.0/2.0 ms · done median 35.1 ms · 0 missing', 'visca timing: line');
+  assert.equal(viscaTimingBad(normal), false, 'visca timing: not red');
+  checks += 5;
+
+  // (2) Zoom Position Inquiry: a Completion with data, no ACK expected.
+  const inq = run([...on('81 09 04 47 FF', 'A', 0), ...on('90 50 01 02 03 04 FF', 'B', endAt(0, 5) + 0.003)]);
+  const ci = inq.cams[0];
+  assert.deepEqual([ci.inquiries, ci.commands, ci.missing, ci.ack], [1, 0, 0, null], 'visca timing: inquiry needs no ACK');
+  near(ci.completion?.median ?? NaN, 0.003, 1e-9, 'visca timing: inquiry answer paired');
+  assert.ok(cmdOf(inq, 'Zoom Position Inquiry').detail.endsWith('reply 3.0 ms'), 'visca timing: inquiry marked');
+  checks += 2;
+
+  // (3) No reply while the capture goes on: missing, marked 'no ACK'.
+  const miss = run([...on('81 01 04 07 03 FF', 'A', 0), ...on('90 50 02 FF', 'B', 0.5)]);
+  assert.equal(miss.cams[0].missing, 1, 'visca timing: missing ACK');
+  assert.ok(cmdOf(miss, 'Zoom Wide').detail.includes('no ACK'), 'visca timing: no ACK marked');
+  assert.equal(viscaTimingBad(miss), true, 'visca timing: missing is red');
+  checks += 3;
+
+  // (4) Command buffer full: rejected, counted by name, not missing.
+  const full = run([...on('81 01 04 07 02 FF', 'A', 0), ...on('90 60 03 FF', 'B', endAt(0, 6) + 0.001), ...on('90 50 02 FF', 'B', 0.5)]);
+  assert.deepEqual([full.cams[0].errors['Command buffer full'], full.cams[0].missing], [1, 0], 'visca timing: buffer full is an error, not missing');
+  assert.ok(cmdOf(full, 'Zoom Tele').detail.endsWith('rejected: Command buffer full'), 'visca timing: rejected marked');
+  assert.ok(viscaTimingLine(full).endsWith('errors: Command buffer full 1'), 'visca timing: errors in the line');
+  checks += 3;
+
+  // (5) Two cameras on one half-duplex line: each reply goes to its own camera by header.
+  const two = run([
+    ...on('81 01 04 07 02 FF', 'A', 0), ...on('82 01 04 07 03 FF', 'A', endAt(0, 6) + 0.001),
+    ...on('A0 41 FF', 'A', 0.020), ...on('90 41 FF', 'A', 0.030), ...on('A0 51 FF', 'A', 0.050), ...on('90 51 FF', 'A', 0.070),
+  ]);
+  assert.deepEqual(two.cams.map((c) => [c.cam, c.commands, c.missing]), [[1, 1, 0], [2, 1, 0]], 'visca timing: two cameras');
+  near(two.cams[0].ack?.median ?? NaN, 0.030 - endAt(0, 6), 1e-9, 'visca timing: camera 1 ACK');
+  near(two.cams[1].ack?.median ?? NaN, 0.020 - endAt(endAt(0, 6) + 0.001, 6), 1e-9, 'visca timing: camera 2 ACK');
+  near(two.cams[1].completion?.median ?? NaN, 0.050 - endAt(endAt(0, 6) + 0.001, 6), 1e-9, 'visca timing: camera 2 Completion');
+  assert.ok(viscaTimingLine(two).startsWith('Camera 1: 1 commands') && viscaTimingLine(two).includes(' | Camera 2: '), 'visca timing: one part per camera');
+  checks += 2;
+
+  // (6) ACK seen, the capture ends 1 s later: pending, not missing.
+  const pend = run([...on('81 01 06 01 05 05 01 03 FF', 'A', 0), ...on('90 42 FF', 'B', endAt(0, 9) + 0.002), ...on('90 50 02 FF', 'B', 1)]);
+  assert.deepEqual([pend.cams[0].pending, pend.cams[0].missing], [1, 0], 'visca timing: Completion still due');
+  assert.ok(cmdOf(pend, 'Pan-tilt Drive').detail.endsWith('ACK 2.0 ms · not done yet'), 'visca timing: pending marked');
+  // The same, but the capture runs on 6 s past the ACK: the Completion is missing.
+  const late = run([...on('81 01 06 01 05 05 01 03 FF', 'A', 0), ...on('90 42 FF', 'B', endAt(0, 9) + 0.002), ...on('90 50 02 FF', 'B', 6)]);
+  assert.equal(late.cams[0].missing, 1, 'visca timing: Completion missing after the limit');
+  // A command right at the capture's end is pending: its ACK limit had not run out.
+  const tail = run([...on('90 50 02 FF', 'B', 0), ...on('81 01 04 07 00 FF', 'A', 0.010)]);
+  assert.deepEqual([tail.cams[0].pending, tail.cams[0].missing], [1, 0], 'visca timing: capture ended before the ACK was due');
+  checks += 4;
+
+  // Command Cancel on the drive's socket: 0x04 answers the cancel and closes the socket.
+  const cancel = run([
+    ...on('81 01 06 01 05 05 01 03 FF', 'A', 0), ...on('90 41 FF', 'B', endAt(0, 9) + 0.002),
+    ...on('81 21 FF', 'A', 0.100), ...on('90 61 04 FF', 'B', endAt(0.100, 3) + 0.004), ...on('90 50 02 FF', 'B', 0.5),
+  ]);
+  assert.deepEqual([cancel.cams[0].commands, cancel.cams[0].missing, cancel.cams[0].pending, cancel.cams[0].errors['Command canceled']], [2, 0, 0, 1], 'visca timing: cancel answered');
+  assert.ok(cmdOf(cancel, 'Pan-tilt Drive').detail.endsWith('ACK 2.0 ms · canceled: Command canceled'), 'visca timing: canceled command marked');
+  assert.ok(cmdOf(cancel, 'Command Cancel').detail.endsWith('Command canceled 4.0 ms'), 'visca timing: cancel marked');
+  assert.equal(viscaTimingBad(cancel), false, 'visca timing: an asked-for cancel is not red');
+  checks += 4;
+
+  // A late inquiry answer (after the ACK limit) while a command waits for its ACK: the answer must
+  // not close the command, which then gets its own ACK and Completion.
+  const lateInq = run([
+    ...on('81 09 04 47 FF', 'A', 0), ...on('81 01 04 07 02 FF', 'A', 0.200),
+    ...on('90 50 01 02 03 04 FF', 'B', endAt(0.200, 6) + 0.001), ...on('90 41 FF', 'B', endAt(0.200, 6) + 0.010),
+    ...on('90 51 FF', 'B', endAt(0.200, 6) + 0.050),
+  ]);
+  assert.deepEqual([lateInq.cams[0].missing, lateInq.cams[0].pending], [1, 0], 'visca timing: late inquiry answer leaves the command alone');
+  near(lateInq.cams[0].ack?.median ?? NaN, 0.010, 1e-9, 'visca timing: command ACK after a late inquiry answer');
+  assert.ok(cmdOf(lateInq, 'Zoom Tele').detail.endsWith('ACK 10.0 ms · done 50.0 ms'), 'visca timing: command still paired');
+  // IF_Clear to one camera completes on socket 0 without an ACK.
+  const clr = run([...on('81 01 00 01 FF', 'A', 0), ...on('90 50 FF', 'B', endAt(0, 5) + 0.002)]);
+  assert.deepEqual([clr.cams[0].commands, clr.cams[0].missing, clr.cams[0].pending], [1, 0, 0], 'visca timing: IF_Clear completes without an ACK');
+  // A Syntax error on socket 0 goes to the oldest wait: here the inquiry, not the later command.
+  const syn = run([
+    ...on('81 09 04 47 FF', 'A', 0), ...on('81 01 04 07 02 FF', 'A', endAt(0, 5) + 0.001),
+    ...on('90 60 02 FF', 'B', 0.020), ...on('90 41 FF', 'B', 0.030), ...on('90 51 FF', 'B', 0.060),
+  ]);
+  assert.ok(cmdOf(syn, 'Zoom Position Inquiry').detail.endsWith('error: Syntax error'), 'visca timing: syntax error to the inquiry');
+  assert.deepEqual([syn.cams[0].missing, syn.cams[0].pending], [0, 0], 'visca timing: command after it still paired');
+  // Inquiries only: no 'no ACK' in the line.
+  assert.ok(!viscaTimingLine(inq).includes('no ACK'), 'visca timing: inquiries need no ACK in the line');
+  checks += 6;
+
+  // Broadcasts (Address Set and its reply around the chain) are no camera's and never missing.
+  const bc = run([...on('88 30 01 FF', 'A', 0), ...on('88 30 02 FF', 'B', 0.010), ...on('81 09 04 00 FF', 'A', 0.020), ...on('90 50 02 FF', 'B', 0.030)]);
+  assert.deepEqual(bc.cams.map((c) => [c.cam, c.commands, c.inquiries, c.missing]), [[1, 0, 1, 0]], 'visca timing: broadcast left out');
+  checks += 1;
+
+  // One direction only, and pasted hex: a note, no cameras.
+  const onlyCmd = run(on('81 01 04 07 02 FF', 'A', 0));
+  assert.deepEqual([onlyCmd.cams, viscaTimingLine(onlyCmd)], [[], "No camera replies captured: decode the camera's TX line too."], 'visca timing: commands only');
+  const onlyReply = run(on('90 41 FF', 'B', 0));
+  assert.equal(onlyReply.note, 'No controller commands captured.', 'visca timing: replies only');
+  const pasted = parseHex('81 01 04 07 02 FF | 90 41 FF | 90 51 FF');
+  assert.ok('bytes' in pasted);
+  const fromPaste = viscaTiming(parseVisca(pasted.bytes), pasted.bytes);
+  assert.deepEqual([fromPaste.cams, viscaTimingLine(fromPaste)], [[], 'Reply timing needs captured byte times; pasted hex has none.'], 'visca timing: pasted note');
   checks += 4;
 }
 
