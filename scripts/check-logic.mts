@@ -20,7 +20,7 @@ import { ALGOS, analyze, clusters, csvField, diffCaptures, diffEmpty, exportCsv,
 import { parseHex, PASTE_LINE } from '../src/protocol/hex.ts';
 import { CAPTURE_FORMAT, CAPTURE_VERSION, captureLines, fromCapture, openCapture, toCapture } from '../src/protocol/capture.ts';
 import { noPortText } from '../src/link.ts';
-import { hexBaud, offlineTabs, shellFor } from '../src/offline.ts';
+import { captureFirmware, hexBaud, offlineTabs, shellFor } from '../src/offline.ts';
 import { holdMs, keyCommand, keyForEvent, keyTimeout, mirrorDelay, needsConfirm, PANEL_KEYS } from '../src/panel.ts';
 import { interpret, PROTOCOLS } from '../src/protocol/index.ts';
 import { parsePelcoD } from '../src/protocol/pelcod.ts';
@@ -2607,6 +2607,8 @@ for (const [s, want, what] of [
   checks += 3;
 
   // Pasted hex never takes the live lines' rate; a capture's rate wins while one is open.
+  assert.equal(captureFirmware('connected', '0.21.19'), '0.21.19', 'captureFirmware: live save notes the firmware');
+  for (const link of ['disconnected', 'connecting', 'switching'] as const) assert.equal(captureFirmware(link, '0.21.19'), undefined, `captureFirmware: ${link} (stale *IDN?) -> no firmware`);
   assert.equal(hexBaud({ pasted: true, liveBaud: 38400 }), undefined, 'hexBaud: pasted, no capture -> interpret default, not live 38400');
   assert.equal(hexBaud({ pasted: true, liveBaud: 38400, protoDefault: 9600 }), 9600, 'hexBaud: pasted, no capture -> protocol default');
   assert.equal(hexBaud({ pasted: true, captureBaud: 9600, liveBaud: 38400 }), 9600, 'hexBaud: pasted with a capture -> capture baud');
