@@ -1,0 +1,34 @@
+// The protocol layer: SerialByte streams (device decoder or host UART decoder) read as broadcast
+// and AV control protocols. Pure functions, no SCPI.
+import type { SerialByte } from '../decode/bytes';
+import { parseDmx, DMX_LINE } from './dmx';
+import { type LineFrame } from './frame';
+import { parsePelcoD, PELCOD_LINE } from './pelcod';
+import { parseSony9, SONY9_LINE } from './sony9';
+import { parseTsl, parseTsl5, TSL5_LINE, TSL_LINE } from './tsl';
+import type { Packet, ProtoId } from './types';
+import { parseVisca, VISCA_LINE } from './visca';
+
+// What the panel offers. TSL 3.1 and 4.0 are one entry: the decoder tells them apart per packet
+// (proto 'tsl31' / 'tsl4'). frame: the line settings the protocol document gives.
+export const PROTOCOLS: { id: Exclude<ProtoId, 'tsl4'>; label: string; defaultBaud: number; frame: LineFrame }[] = [
+  { id: 'sony9', label: 'Sony 9-pin', defaultBaud: SONY9_LINE.baud, frame: SONY9_LINE.frame },
+  { id: 'visca', label: 'VISCA', defaultBaud: VISCA_LINE.baud, frame: VISCA_LINE.frame },
+  { id: 'pelcod', label: 'Pelco-D', defaultBaud: PELCOD_LINE.baud, frame: PELCOD_LINE.frame },
+  { id: 'tsl31', label: 'TSL UMD 3.1 / 4.0', defaultBaud: TSL_LINE.baud, frame: TSL_LINE.frame },
+  { id: 'tsl5', label: 'TSL UMD 5.0 (DLE/STX)', defaultBaud: TSL5_LINE.baud, frame: TSL5_LINE.frame },
+  { id: 'dmx', label: 'DMX512', defaultBaud: DMX_LINE.baud, frame: DMX_LINE.frame },
+];
+
+// baud: the line's rate, for the idle gap that splits telegrams; the protocol's default if left out.
+// DMX512 is split by BREAKs, not gaps.
+export function interpret(id: ProtoId, bytes: SerialByte[], baud?: number): Packet[] {
+  switch (id) {
+    case 'sony9': return parseSony9(bytes, baud);
+    case 'visca': return parseVisca(bytes, baud);
+    case 'pelcod': return parsePelcoD(bytes, baud);
+    case 'tsl31': case 'tsl4': return parseTsl(bytes, baud);
+    case 'tsl5': return parseTsl5(bytes, baud);
+    case 'dmx': return parseDmx(bytes);
+  }
+}

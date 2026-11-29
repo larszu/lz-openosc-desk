@@ -7,6 +7,7 @@ import type { Frame } from '../dsp';
 import * as io from '../io';
 import { useDev } from '../store';
 import { Btn, Row, Seg, Select, SiField } from '../ui';
+import { ProtocolPanel } from './ProtocolPanel';
 
 // A line's level null is Auto from each record; set by hand it stays.
 type Settings = Omit<UartCfg, 'threshold' | 'hysteresis'> & { mode: SourceMode; levels: Record<string, Level | null>; ascii: boolean };
@@ -63,6 +64,8 @@ export function SerialDecode() {
   const set = (p: Partial<Settings>) => setS((o) => { const n = { ...o, ...p }; saveSettings(n); return n; });
   // Decoding follows the settings: a changed baud or threshold re-reads the record already fetched.
   const result = useMemo(() => (rec ? decodeAll(rec, s) : null), [rec, s]);
+  // One protocol stream per decoded line; stable between renders so the panel parses only on a new decode.
+  const streams = useMemo(() => result?.lines.map((l) => ({ line: l.line, bytes: l.bytes })) ?? [], [result]);
 
   const fetch = async (): Promise<Frame[] | null> => {
     setBusy(true); setMsg('Fetching full record…');
@@ -120,8 +123,8 @@ export function SerialDecode() {
               {result.lines.map((l) => <ByteList key={l.line} r={l} bits={s.bits} ascii={s.ascii} />)}
             </div>
           )}
-          {/* The protocol panel reads result.lines[k].bytes (SerialByte[] per line, in line order). */}
-          {/* protocol panel (#3) */}
+          {/* The lines' baud sets the idle gap that splits telegrams. Pasted hex works without a record. */}
+          <ProtocolPanel streams={streams} baud={s.baud} />
         </div>
       )}
     </section>
