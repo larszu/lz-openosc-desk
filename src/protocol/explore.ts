@@ -251,15 +251,22 @@ const minus = (x: number[], y: number[]) => x.filter((v) => !y.includes(v));
 // The check bytes of a cluster's best checksum candidate: they change with any data byte, so a
 // diff that listed them would point at the checksum, not at what the button sent.
 function checkBytes(ts: Tel[]): number[] {
-  const h = huntChecksum(ts.filter((t) => !t.errs).map((t) => t.bytes))[0];
+  const h = huntChecksum(ts.map((t) => t.bytes))[0];
   return h ? Array.from({ length: h.width }, (_, i) => h.checkAt + i) : [];
 }
 
+// A telegram with a framing or parity error may hold any value; it would show up as a value B
+// "added". Clean ones only, unless the cluster has nothing else.
+const clean = (ts: Tel[]) => { const ok = ts.filter((t) => !t.errs); return ok.length ? ok : ts; };
+
 // Per offset, the full value sets of A and B (not fieldMap's shortened list: a value beyond the
 // 16 shown would hide the one change that matters). Skipped: an offset that counts in both
-// captures (a sequence number differs on every run) and the check bytes found in A or in B.
-function offsetDiffs(a: Tel[], b: Tel[]): OffsetDiff[] {
-  const skip = new Set([...checkBytes(a), ...checkBytes(b)]);
+// captures (a sequence number differs on every run) and the check bytes found in A, in B or in
+// both together. The pooled hunt is the real-world case: an idle line repeats one telegram and a
+// held button another, so neither capture alone has two check values, but A and B together do.
+function offsetDiffs(ta: Tel[], tb: Tel[]): OffsetDiff[] {
+  const a = clean(ta), b = clean(tb);
+  const skip = new Set([...checkBytes(a), ...checkBytes(b), ...checkBytes([...a, ...b])]);
   const out: OffsetDiff[] = [];
   for (let offset = 0; offset < a[0].bytes.length; offset++) {
     const ca = a.map((t) => t.bytes[offset]), cb = b.map((t) => t.bytes[offset]);
@@ -284,12 +291,21 @@ function compareCluster(ta: Tel[], tb: Tel[], durA: number, durB: number, out: C
   if (ratio >= RATE_FACTOR || ratio <= 1 / RATE_FACTOR) out.rate.push({ line, len, rateA, rateB, ratio });
 }
 
+// Each source names its line differently (host UART "CH1", a device DECODE CSV its roles, pasted
+// hex "paste"), and A and B often come from two sources. One line on each side is the same line:
+// A takes B's name, or no cluster would ever be common. Two or more lines keep their names.
+function sameLine(a: Tel[], b: Tel[]): Tel[] {
+  const la = new Set(a.map((t) => t.line)), lb = new Set(b.map((t) => t.line));
+  if (la.size !== 1 || lb.size !== 1 || la.has(b[0].line)) return a;
+  return a.map((t) => ({ ...t, line: b[0].line }));
+}
+
 // What capture B (a button held) has that baseline A (the idle line) has not: clusters only in B,
 // clusters gone, value changes per offset within a cluster, and a cluster sent clearly faster or
 // slower. Clusters as the field map groups them, by line and length. dur*: the capture lengths in
 // seconds when the caller knows them better than the telegram times do.
 export function diffCaptures(a: Tel[], b: Tel[], opts: { durA?: number; durB?: number } = {}): ClusterDiff {
-  const ca = clusters(a), cb = clusters(b);
+  const ca = clusters(sameLine(a, b)), cb = clusters(b);
   const durA = opts.durA ?? span(a), durB = opts.durB ?? span(b);
   const out: ClusterDiff = { onlyB: [], onlyA: [], changed: [], rate: [] };
   for (const [k, tb] of cb) {

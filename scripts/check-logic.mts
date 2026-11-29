@@ -14,7 +14,7 @@ import { csvBaud, eventBytes, lineRoles, parseDecodeCsv, parseDecodeResult, save
 import { autoBaud, autoLevels, decodeLine, decodeUart, differential, fmtByte, levels, lineSources, samplesPerBit, slowNote, type UartCfg } from '../src/decode/uart.ts';
 import type { SerialByte } from '../src/decode/bytes.ts';
 import { dmxSlots, parseDmx } from '../src/protocol/dmx.ts';
-import { gapS, hx, telegrams } from '../src/protocol/frame.ts';
+import { gapS, hexOf, hx, telegrams } from '../src/protocol/frame.ts';
 import { ALGOS, analyze, clusters, csvField, diffCaptures, diffEmpty, exportCsv, exportJson, fieldMap, firstByteStats, huntChecksum, latencyStats, lengthHistogram, lineCount, pairReplies, splitTelegrams } from '../src/protocol/explore.ts';
 import { parseHex } from '../src/protocol/hex.ts';
 import { interpret, PROTOCOLS } from '../src/protocol/index.ts';
@@ -1330,6 +1330,20 @@ for (const [s, want, what] of [
   const dp2 = diffCaptures(idle, pressed);
   assert.deepEqual(dp2.changed.map((c) => c.offsets.map((o) => [o.offset, o.aValues, o.bValues, o.added, o.removed])), [[[3, [0x00], [0x20], [0x20], [0x00]]]],
     'diff: Pelco-D command 2 changed; sync, address and the sum8 at byte 6 are not reported');
+  // The real-world case: an idle line repeats one telegram and a held button another, so neither
+  // capture alone has two check values. The pooled hunt still finds the sum8 and leaves it out.
+  const still = (cmd2: number, line = 'A') => splitTelegrams(stream(Array.from({ length: 10 }, () => pd(cmd2, 0)), line), 9600);
+  assert.deepEqual(diffCaptures(still(0x00), still(0x20)).changed.map((c) => c.offsets.map((o) => o.offset)), [[3]],
+    'diff: constant idle vs constant pressed telegram reports command 2 only, not the checksum');
+  // A telegram with a framing error holds any value; it is not a value B "added".
+  const bad = stream([pd(0x00, 0)], 'A', 0.5).map((b, i) => (i === 3 ? { ...b, value: 0x77, err: 'framing' as const } : b));
+  const noisy = [...stream(Array.from({ length: 10 }, (_, k) => pd(0x00, k))), ...bad];
+  assert.ok(diffEmpty(diffCaptures(idle, splitTelegrams(noisy, 9600))), 'diff: a telegram with a framing error is not a change');
+  // A from the host UART decoder (line "CH1"), B from pasted hex: one line each is the same line.
+  const pasted = (() => { const r = parseHex(Array.from({ length: 5 }, () => hexOf(pd(0x20, 0))).join(' | ')); return splitTelegrams('bytes' in r ? r.bytes : [], 9600); })();
+  const xs = diffCaptures(still(0x00, 'CH1'), pasted);
+  assert.deepEqual([xs.onlyA.length, xs.onlyB.length, xs.changed.map((c) => [c.line, c.offsets.map((o) => o.offset)])], [0, 0, [['paste', [3]]]],
+    'diff: one line on each side compares across sources with different line names');
   // A sequence number with different start values in A and B: differs in value, not in meaning.
   const ctr = (start: number) => splitTelegrams(stream(Array.from({ length: 10 }, (_, k) => [0xAA, (start + k) & 0xFF, 0x01])), 9600);
   assert.ok(diffEmpty(diffCaptures(ctr(0x10), ctr(0xF8))), 'diff: a counter byte is not reported');
@@ -1350,7 +1364,7 @@ for (const [s, want, what] of [
   assert.deepEqual([withDiff.diff.onlyB[0].example, Object.keys(JSON.parse(plain)).includes('diff')], ['42 01 02 03 04 05', false], 'export: diff in the JSON, none without a baseline');
   const { diff: _d, ...rest } = withDiff;
   assert.equal(JSON.stringify(rest, null, 2), plain, 'export: without a diff byte-identical to the rest of the export');
-  checks += 11;
+  checks += 14;
 }
 
 // --- analyses: distortion, ripple and LTC on synthetic records with known answers -------------
