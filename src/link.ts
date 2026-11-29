@@ -196,6 +196,13 @@ export class Link {
   }
 }
 
+// The desktop shell picks the port itself (electron/main.cjs) and answers '' when no ZT703S/ZT706S
+// is plugged in, which Chromium reports as "No port selected". In a browser that is the user
+// cancelling the picker, so it stays quiet; on the desktop no picker was shown and silence reads
+// as a dead Connect button.
+export const noPortText = (userAgent: string) =>
+  /\bElectron\//.test(userAgent) ? 'No ZT703S/ZT706S found on USB. Check the cable and Settings → Files & USB on the device.' : null;
+
 export const matches = (p: SerialPort) => {
   const i = p.getInfo();
   return i.usbVendorId === VID && i.usbProductId === PID;

@@ -1120,6 +1120,28 @@ async function runBode(setup: (st: ReturnType<typeof fakeBode>['st']) => void, s
   checks += 2;
 }
 
+// --- no device plugged in: the desktop shell answers '' (Chromium: "No port selected"). A browser
+// user cancelled the picker and hears nothing; the desktop has no picker, so it says no device ---
+{
+  const notFound = Object.assign(new Error('No port selected by the user.'), { name: 'NotFoundError' });
+  Object.defineProperty(navigator, 'serial', { configurable: true, value: { getPorts: async () => [], requestPort: async () => { throw notFound; } } });
+  const tryWith = async (ua: string) => {
+    Object.defineProperty(navigator, 'userAgent', { configurable: true, value: ua });
+    useDev.setState({ link: 'disconnected', error: null });
+    await connect();
+    return useDev.getState();
+  };
+  const browser = await tryWith('Mozilla/5.0 Chrome/150.0 Safari/537.36');
+  assert.equal(browser.link, 'disconnected');
+  assert.equal(browser.error, null, 'browser: a cancelled picker stays quiet');
+  const desk = await tryWith('Mozilla/5.0 LZOpenOSCDesk/0.3.0 Chrome/156.0 Electron/45.5.0 Safari/537.36');
+  assert.equal(desk.link, 'disconnected');
+  assert.match(desk.error ?? '', /No ZT703S\/ZT706S found on USB/, 'desktop: says no device was found');
+  delete (navigator as unknown as Record<string, unknown>).userAgent;
+  useDev.setState({ error: null });
+  checks += 4;
+}
+
 // --- decoder loop: NAN while there is no result (then *CLS), the CSV fetched once per result and again
 // only for a new one (here: the same record re-decoded, revision 2); a busy export (-200) is asked
 // again, and the CSV goes once the device has no result ---------------------------------------------
