@@ -38,7 +38,7 @@ const NAMES = new Map<number, string>([
 // frames (drop-frame, colour-frame), seconds (field) and hours bytes are flags, not digits.
 const TIME = new Set([key(2, 0x31), key(4, 0x04), key(7, 0x00), key(7, 0x04), key(7, 0x06)]);
 
-const NAK_BITS: [number, string][] = [
+export const NAK_BITS: [number, string][] = [
   [0x01, 'unknown command'], [0x04, 'checksum error'], [0x10, 'parity error'],
   [0x20, 'overrun'], [0x40, 'framing error'], [0x80, 'time-out'],
 ];

@@ -5,6 +5,7 @@ import { dmxSlots } from '../protocol/dmx';
 import { hexOf } from '../protocol/frame';
 import { parseHex } from '../protocol/hex';
 import { TC_RATES, timecodeTrack, type TcRate } from '../protocol/sony9tc';
+import { replyCheckBad, replyCheckLine, sonyReplyCheck, type ReplyCheck } from '../protocol/sony9reply';
 import { sonyTiming, timingLine, type SonyTiming } from '../protocol/sony9timing';
 import { tallyText, tslState } from '../protocol/tsl';
 import { viscaTiming, viscaTimingBad, viscaTimingLine, type ViscaTiming } from '../protocol/viscatiming';
@@ -56,7 +57,7 @@ export const ProtocolPanel = memo(function ProtocolPanel({ streams, baud }: { st
   const bytes = useMemo(() => (pasted && 'bytes' in pasted ? pasted.bytes : merge(streams)), [pasted, streams]);
   const decoded = useMemo(() => (proto === 'unknown' ? [] : interpret(proto, bytes, baud)), [proto, bytes, baud]);
   const [tcRate, setTcRate] = useState<TcRate>('25');
-  const { packets, timing, visca, tc } = useTiming(proto, decoded, bytes, baud, tcRate);
+  const { packets, timing, replies, visca, tc } = useTiming(proto, decoded, bytes, baud, tcRate);
   const kinds = useMemo(() => [...new Set(packets.map((p) => p.kind))], [packets]);
   // A kind picked for one protocol may not occur in the next one: fall back to all, not to an empty list.
   const want = kinds.includes(kind as PacketKind) ? kind : 'all';
@@ -97,6 +98,7 @@ export const ProtocolPanel = memo(function ProtocolPanel({ streams, baud }: { st
         {!info && <ExploreSection bytes={bytes} baud={baud ?? pickBaud} />}
         {info && <PacketTable shown={shown} />}
         <SonyTimingLine timing={timing} />
+        <ReplyCheckLine check={replies} />
         <SonyTcLine track={tc} rate={tcRate} onRate={setTcRate} />
         <ViscaTimingLine timing={visca} />
         {packets.length > shown.length && want === 'all' && <p className="text-[11px] text-muted">Showing the newest {MAX_ROWS} of {packets.length}.</p>}
@@ -155,16 +157,18 @@ function PacketTable({ shown }: { shown: Packet[] }) {
   );
 }
 
-// Sony 9-pin: reply time and byte gaps against the protocol's limits, then timecode continuity at
-// the chosen rate; VISCA: ACK and Completion per camera. All marked in the Detail column. Other
+// Sony 9-pin: reply time and byte gaps against the protocol's limits, timecode continuity at the
+// chosen rate, then each reply's type and length against its command (last, so timecodeTrack still
+// reads a wrong-type time reply as the time it carries); VISCA: ACK and Completion per camera. All marked in the Detail column. Other
 // protocols pass through with no timing. A hook, so the panel stays one flat list of steps.
 function useTiming(proto: ProtoChoice, decoded: Packet[], bytes: SerialByte[], baud: number | undefined, tcRate: TcRate) {
   return useMemo(() => {
     const timing = proto === 'sony9' ? sonyTiming(decoded, bytes, baud) : null;
     const rate = TC_RATES.find((r) => r.id === tcRate) ?? TC_RATES[1];
     const tc = timing ? timecodeTrack(timing.packets, rate.fps, rate.df) : null;
+    const replies = timing ? sonyReplyCheck(timing, tc?.packets) : null;
     const visca = proto === 'visca' ? viscaTiming(decoded, bytes, baud) : null;
-    return { packets: tc?.packets ?? visca?.packets ?? decoded, timing, visca, tc };
+    return { packets: replies?.packets ?? visca?.packets ?? decoded, timing, replies, visca, tc };
   }, [proto, decoded, bytes, baud, tcRate]);
 }
 
@@ -174,6 +178,13 @@ function SonyTimingLine({ timing }: { timing: SonyTiming | null }) {
   const s = timing.summary;
   const bad = !!s && (s.late > 0 || s.missing > 0 || s.gapsOver > 0);
   return <p className={clsx('text-xs', bad ? 'text-danger' : 'text-muted')}>{timingLine(timing)}</p>;
+}
+
+// Sony 9-pin replies against their commands; nothing when the timing could not pair. A wrong one is red.
+function ReplyCheckLine({ check }: { check: ReplyCheck | null }) {
+  const text = check ? replyCheckLine(check.summary) : '';
+  if (!check || !text) return null;
+  return <p className={clsx('text-xs', replyCheckBad(check.summary) ? 'text-danger' : 'text-muted')}>{text}</p>;
 }
 
 // VISCA reply timing per camera, or why it cannot be measured. A missing reply or an error is red.

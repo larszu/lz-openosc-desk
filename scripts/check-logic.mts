@@ -25,6 +25,7 @@ import { parsePelcoP } from '../src/protocol/pelcop.ts';
 import { identifyProtocol } from '../src/protocol/identify.ts';
 import { parseSony9, sonyTimeOf } from '../src/protocol/sony9.ts';
 import { sonyTiming, timingLine } from '../src/protocol/sony9timing.ts';
+import { replyCheckLine, sonyReplyCheck } from '../src/protocol/sony9reply.ts';
 import { tcLine, timecodeTrack } from '../src/protocol/sony9tc.ts';
 import { parseTsl, parseTsl5, tallyText, TSL_RECENT, tslState } from '../src/protocol/tsl.ts';
 import { parseVisca, s16 } from '../src/protocol/visca.ts';
@@ -2355,6 +2356,71 @@ for (const [s, want, what] of [
   // Broadcast sets nothing and makes no row.
   assert.equal(viscaState(parseVisca(seq(['88 01 04 00 03 FF', 'TX']))).length, 0, 'visca state: broadcast ignored');
   checks += 3;
+}
+
+// --- Sony 9-pin reply check (src/protocol/sony9reply.ts): reply type and length per command --------
+{
+  // 38400 8O1 byte times; the controller on A, the deck on B, each reply 2 ms after its command.
+  const step = 11 / 38400;
+  // One telegram from hex, its sum8 appended, as timed bytes on one line.
+  const sent = (hex: string, line: string, t0: number): SerialByte[] => {
+    const v = hex.trim().split(/\s+/).map((h) => parseInt(h, 16));
+    return [...v, v.reduce((a, b) => a + b, 0) & 0xFF].map((value, i) => ({ value, line, t: t0 + i * step }));
+  };
+  // Command/reply pairs 30 ms apart.
+  const talk = (pairs: [string, string][]) => pairs.flatMap(([c, r], k) => {
+    const cmd = sent(c, 'A', k * 0.03);
+    return [...cmd, ...sent(r, 'B', k * 0.03 + cmd.length * step + 0.002)];
+  });
+  const check = (pairs: [string, string][]) => { const bytes = talk(pairs); return sonyReplyCheck(sonyTiming(parseSony9(bytes), bytes)); };
+  const deck = (r: ReturnType<typeof check>) => r.packets.filter((p) => p.line === 'B');
+
+  assert.equal(sent('61 0C 01', 'A', 0)[3].value, 0x6E, 'fixture: 61 0C 01 sums to 6E');
+  assert.equal(sent('61 20 05', 'A', 0)[3].value, 0x86, 'fixture: 61 20 05 sums to 86');
+  const clean = check([['20 01', '10 01'], ['61 20 05', '75 20 00 01 80 00 00'], ['61 0C 01', '74 04 07 56 34 12'], ['00 11', '12 11 20 E0']]);
+  assert.deepEqual(clean.summary, { checked: 4, wrongType: 0, wrongLength: 0, naks: 0, nak: {} }, 'reply check: four right replies');
+  assert.ok(deck(clean).every((p) => p.check === 'ok' && !p.detail.includes('wrong')), 'reply check: right replies stay ok');
+  assert.equal(replyCheckLine(clean.summary), 'Replies checked 4 · 0 wrong type · 0 wrong length · NAK 0', 'replyCheckLine: clean');
+  checks += 4;
+
+  // ACK to Current Time Sense: wrong type, the ACK row turns bad.
+  const ackTime = check([['61 0C 01', '10 01']]);
+  const ackRow = deck(ackTime)[0];
+  assert.deepEqual([ackTime.summary?.wrongType, ackTime.summary?.wrongLength], [1, 0], 'reply check: ACK to a time sense is wrong type');
+  assert.equal(ackRow.check, 'bad', 'reply check: wrong reply row is bad');
+  assert.equal(ackRow.err, 'expected time data (74 04 / 74 14), got ACK (10 01)', 'reply check: wrong type error');
+  assert.equal(ackRow.detail, 'wrong reply type', 'reply check: mark joins the detail');
+  checks += 4;
+
+  // Status Sense for 5 bytes answered with 3: wrong length.
+  const short = check([['61 20 05', '73 20 00 01 80']]);
+  assert.deepEqual([short.summary?.wrongType, short.summary?.wrongLength], [0, 1], 'reply check: short status data is wrong length');
+  assert.equal(deck(short)[0].err, 'expected 75 20 with 5 bytes, got 3', 'reply check: wrong length error');
+  // LTC asked, Timer-1 answered.
+  const timer = check([['61 0C 01', '74 00 00 00 00 00']]);
+  assert.equal(timer.summary?.wrongType, 1, 'reply check: Timer-1 for LTC is wrong type');
+  // LTC and its user bits asked: one 78 04 reply of 8 bytes is right; a 74 04 too.
+  assert.equal(check([['61 0C 11', '78 04 00 00 00 10 00 00 00 00'], ['61 0C 11', '74 05 00 00 00 00']]).summary?.checked, 2, 'reply check: TC+UB request takes 78 04 and 74 05');
+  assert.equal(check([['61 0C 11', '78 04 00 00 00 10 00 00 00 00'], ['61 0C 11', '74 05 00 00 00 00']]).summary?.wrongType, 0, 'reply check: TC+UB replies are right');
+  assert.equal(check([['61 0C 01', '78 04 00 00 00 10 00 00 00 00']]).summary?.wrongLength, 1, 'reply check: 8 bytes for LTC alone is wrong length');
+  checks += 6;
+
+  // NAK with unknown command and time-out bits: counted per reason, not wrong type.
+  const nak = check([['20 01', '11 12 81']]);
+  assert.deepEqual(nak.summary, { checked: 1, wrongType: 0, wrongLength: 0, naks: 1, nak: { 'unknown command': 1, 'time-out': 1 } }, 'reply check: NAK reasons');
+  assert.equal(deck(nak)[0].check, 'ok', 'reply check: a NAK is no wrong reply');
+  // Group 5 is not in the table: not judged, not counted.
+  const unknown = check([['50 01', '10 01']]);
+  assert.deepEqual([unknown.summary?.checked, deck(unknown)[0].check], [0, 'ok'], 'reply check: an unknown command is not judged');
+  checks += 3;
+
+  assert.equal(replyCheckLine({ checked: 12, wrongType: 1, wrongLength: 2, naks: 3, nak: { 'unknown command': 2, 'time-out': 1 } }),
+    'Replies checked 12 · 1 wrong type · 2 wrong length · NAK 3 (unknown command x2, time-out x1)', 'replyCheckLine: faults');
+  // One line only (or pasted hex): no pairs, no line.
+  const alone = sent('20 01', 'A', 0);
+  const single = sonyReplyCheck(sonyTiming(parseSony9(alone), alone));
+  assert.deepEqual([single.summary, replyCheckLine(single.summary)], [null, ''], 'reply check: nothing without pairs');
+  checks += 2;
 }
 
 console.log(`check-logic: ${checks} checks passed`);
