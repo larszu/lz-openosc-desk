@@ -140,6 +140,7 @@ export const PRESETS: readonly Preset[] = [
   pelco(2400), pelco(4800), pelco(9600),
   { id: 'tsl31', label: 'TSL 3.1 (RS-422, 38400 8E1)', protocol: 'RS485', values: { ...RS485_DIFF, ...frame(38400, 'EVEN') } },
   { id: 'dmx', label: 'DMX512 (RS-485, 250k 8N2)', protocol: 'DMX512', values: RS485_DIFF },
+  { id: 'probel', label: 'Probel SW-P-08 (RS-422/485, 38400 8N1)', protocol: 'RS485', values: { ...RS485_DIFF, ...frame(38400, 'NONE') } },
 ];
 
 // The edits a preset makes: its protocol, switched on, with its framing.

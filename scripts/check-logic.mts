@@ -14,6 +14,7 @@ import { csvBaud, decodeStreams, eventBytes, lineRoles, parseDecodeCsv, parseDec
 import { dmxTiming, pairLevels, phyCheck, phyValue, serialLine, type PhyRow } from '../src/decode/phy.ts';
 import { autoBaud, autoLevels, decodeLine, decodeUart, differential, fmtByte, levels, lineSources, samplesPerBit, slowNote, type UartCfg } from '../src/decode/uart.ts';
 import type { SerialByte } from '../src/decode/bytes.ts';
+import type { Packet } from '../src/protocol/types.ts';
 import { dmxSlots, parseDmx } from '../src/protocol/dmx.ts';
 import { dmxGlitches, dmxWatch, WATCH_MAX } from '../src/protocol/dmxwatch.ts';
 import { gapS, hexOf, hx, telegrams } from '../src/protocol/frame.ts';
@@ -33,6 +34,8 @@ import { holdMs, keyCommand, keyForEvent, keyTimeout, mirrorDelay, needsConfirm,
 import { interpret, PROTOCOLS } from '../src/protocol/index.ts';
 import { parsePelcoD } from '../src/protocol/pelcod.ts';
 import { parsePelcoP } from '../src/protocol/pelcop.ts';
+import { parseProbel, probelFrame, probelPacketData } from '../src/protocol/probel.ts';
+import { PROBEL_CONFIRM_S, probelState, type ProbelRow } from '../src/protocol/probelstate.ts';
 import { identifyProtocol } from '../src/protocol/identify.ts';
 import { parseSony9, sonyTimeOf } from '../src/protocol/sony9.ts';
 import { SONY9_DEVICES, sonyDeckOf, sonyDeviceName, unsupportedNotes } from '../src/protocol/sony9devices.ts';
@@ -1316,6 +1319,78 @@ for (const [s, want, what] of [
   assert.deepEqual(ts.map((r) => [r.key, r.label, r.text, r.changes]), [['A:a1', 'A · Address 1', 'A1', 0], ['B:a1', 'B · Address 1', 'B1', 0]], 'tsl state: one table per line');
   checks += 11;
 
+  // Probel SW-P-08 (#117). Sources: SW-P-88 Issue 4b sections 7-8 and Appendix 1 (the four frames
+  // below are its own examples), SW-P-08 Issue 32 sections 3.4-3.5 for the extended commands.
+  const pb = (data: number[]) => hexOf(probelFrame(data));
+  p = one(parseProbel(sb('10 02 01 11 00 01 04 E9 10 03')), 'probel interrogate');
+  assert.deepEqual([p.proto, p.kind, p.name, p.detail, p.check], ['probel', 'command', 'Crosspoint Interrogate', 'matrix 1 · level 1 · dest 1', 'ok'], 'probel: SW-P-88 10.2 interrogate');
+  assert.match(p.info ?? '', /^cmd 1 \(0x01\) .*\(\+1 = panel numbering\)$/, 'probel: info names the command and the 0-based numbering');
+  p = one(parseProbel(sb('10 02 03 11 01 01 19 05 CC 10 03')), 'probel tally');
+  assert.deepEqual([p.kind, p.name, p.detail, p.check], ['reply', 'Crosspoint Tally', 'matrix 1 · level 1 · dest 1 · src 153', 'ok'], 'probel: SW-P-88 10.2 tally, source 153 via the multiplier');
+  assert.deepEqual([parseProbel(sb('10 02 02 11 00 02 00 05 E6 10 03'))[0].detail, parseProbel(sb('10 02 04 11 00 02 00 05 E4 10 03'))[0].name],
+    ['matrix 1 · level 1 · dest 2 · src 0', 'Crosspoint Connected'], 'probel: SW-P-88 10.3 connect and connected');
+  assert.deepEqual([pb([0x01, 0x11, 0x00, 0x01]), pb([0x03, 0x11, 0x01, 0x01, 0x19])], ['10 02 01 11 00 01 04 E9 10 03', '10 02 03 11 01 01 19 05 CC 10 03'], 'probelFrame: matches the SW-P-88 examples');
+  // DLE stuffing both ways: dest MOD 128 = 0x10 and a checksum of 0x10 (5A + 7F + 02 + 10 + 05 = 0x1F0).
+  const stuffed = '10 02 02 5A 00 10 10 7F 05 10 10 10 03';
+  assert.equal(pb([0x02, 0x5A, 0x00, 0x10, 0x7F]), stuffed, 'probelFrame: DLE in DATA and CHK doubled');
+  p = one(parseProbel(sb(stuffed)), 'probel stuffed');
+  assert.deepEqual([p.check, p.detail, p.bytes.length, probelPacketData(p)], ['ok', 'matrix 5 · level 10 · dest 16 · src 127', 13, [0x02, 0x5A, 0x00, 0x10, 0x7F]], 'probel: DLE DLE de-stuffed before count and checksum');
+  // Bad framing, said with what was expected.
+  p = one(parseProbel(sb('10 02 01 11 00 01 04 E8 10 03')), 'probel bad chk');
+  assert.deepEqual([p.check, p.err], ['bad', 'checksum 0xE8, expected 0xE9'], 'probel: wrong checksum');
+  p = one(parseProbel(sb('10 02 01 11 00 01 05 E8 10 03')), 'probel bad btc');
+  assert.deepEqual([p.check, p.err], ['bad', 'byte count 5, expected 4'], 'probel: byte count mismatch');
+  assert.deepEqual([one(parseProbel(sb('10 02 01 11 00 01 04 E9')), 'no etx').err, one(parseProbel(sb('10 02 01 11 00 10 01 04 E9 10 03')), 'lone').err?.split('; ')[0], one(parseProbel(sb('55 AA')), 'junk').err],
+    ['no DLE ETX', 'lone DLE at byte 6', 'no DLE STX'], 'probel: missing DLE ETX, lone DLE, bytes outside a frame');
+  assert.deepEqual(parseProbel(sb('10 02 01 11 00 01 04 E9 10 02 03 11 01 01 19 05 CC 10 03')).map((q) => [q.name, q.check, q.err]),
+    [['Crosspoint Interrogate', 'bad', 'no DLE ETX before the next DLE STX'], ['Crosspoint Tally', 'ok', undefined]], 'probel: a DLE STX inside a frame starts the next one');
+  p = one(parseProbel(sb('10 02 01 11 00 10 06 01 04 E9 10 03')), 'probel embedded');
+  assert.deepEqual([p.check, /1 embedded ACK\/NAK/.test(p.info ?? '')], ['ok', true], 'probel: an embedded DLE ACK is legal and noted');
+  assert.equal(one(parseProbel(sb(pb([0x02, 0x00, 0x00, 0x01]))), 'short').err, '3 message bytes, cmd 2 (0x02) has 4', 'probel: a connect one byte short');
+  // ACK / NAK: own packets, nothing to check.
+  assert.deepEqual(parseProbel(sb(`${pb([0x01, 0x11, 0x00, 0x01])} 10 06 10 15`)).map((q) => [q.kind, q.name, q.check]),
+    [['command', 'Crosspoint Interrogate', 'ok'], ['ack', 'ACK', 'none'], ['nak', 'NAK', 'none']], 'probel: DLE ACK and DLE NAK');
+  // The multiplier ([88] 8.1.1 byte 2): dest 300 = 2 * 128 + 44, src 129 = 1 * 128 + 1 -> 0x21; bit 3 source bad.
+  const mult = [0x02, 0x03, 0x04].map((c) => one(parseProbel(sb(pb([c, 0x00, 0x21, 0x2C, 0x01]))), `mult ${c}`));
+  assert.deepEqual(mult.map((q) => [q.name, q.detail, q.check]), [
+    ['Crosspoint Connect', 'matrix 0 · level 0 · dest 300 · src 129', 'ok'], ['Crosspoint Tally', 'matrix 0 · level 0 · dest 300 · src 129', 'ok'],
+    ['Crosspoint Connected', 'matrix 0 · level 0 · dest 300 · src 129', 'ok']], 'probel: dest 300 / src 129 through the multiplier');
+  assert.equal(one(parseProbel(sb(pb([0x03, 0x00, 0x29, 0x2C, 0x01]))), 'bad src').detail, 'matrix 0 · level 0 · dest 300 · src 129 (source bad)', 'probel: multiplier bit 3 = source bad');
+  assert.equal(one(parseProbel(sb(pb([0x02, 0x00, 0xA1, 0x2C, 0x01]))), 'bit7').err, 'multiplier bit 7 set (must be 0)', 'probel: multiplier bit 7');
+  // Extended ([08] 3.4.2 / 3.5.2): dest 1500 = 0x05DC, own matrix and level bytes; 132 carries a status byte.
+  p = one(parseProbel(sb(pb([0x82, 0x11, 0x02, 0x05, 0xDC, 0x01, 0x2C]))), 'ext connect');
+  assert.deepEqual([p.name, p.detail, p.check], ['Extended Crosspoint Connect', 'matrix 17 · level 2 · dest 1500 · src 300', 'ok'], 'probel: extended connect 0x82');
+  assert.deepEqual([pb([0x84, 0x11, 0x02, 0x05, 0xDC, 0x01, 0x2C, 0x00]), pb([0x84, 0x11, 0x02, 0x05, 0xDC, 0x01, 0x2C])].map((h) => one(parseProbel(sb(h)), 'ext').check), ['ok', 'ok'], 'probel: 0x84 with or without its status byte');
+  assert.match(one(parseProbel(sb(pb([0x99, 0x01]))), 'other').name, /^Message 153 \(0x99\)$/, 'probel: an unread command keeps its checked frame');
+  // Tally dumps: [88] 8.2.3 byte (dest 4.., sources 5 6 7), 8.2.4 word, [08] 3.5.7 extended word.
+  p = one(parseProbel(sb(pb([0x16, 0x12, 0x03, 0x04, 0x05, 0x06, 0x07]))), 'dump byte');
+  assert.deepEqual([p.name, p.detail, /4=5, 5=6, 6=7/.test(p.info ?? '')], ['Crosspoint Tally Dump (byte)', 'matrix 1 · level 2 · 3 tallies · dest 4-6', true], 'probel: tally dump (byte)');
+  assert.equal(one(parseProbel(sb(pb([0x16, 0x12, 0x03, 0x04, 0x05, 0x06]))), 'dump short').err, '3 tallies need 4 bytes after the count, got 3', 'probel: tally dump count mismatch');
+  assert.equal(one(parseProbel(sb(pb([0x17, 0x00, 0x02, 0x01, 0x2C, 0x00, 0x09, 0x04, 0x00]))), 'dump word').detail, 'matrix 0 · level 0 · 2 tallies · dest 300-301', 'probel: tally dump (word)');
+  assert.equal(one(parseProbel(sb(pb([0x97, 0x14, 0x00, 0x01, 0x05, 0xDC, 0x00, 0x07]))), 'ext dump').detail, 'matrix 20 · level 0 · 1 tally · dest 1500-1500', 'probel: extended tally dump (word)');
+  assert.deepEqual([pb([0x15, 0x12]), pb([0x95, 0x14, 0x00])].map((h) => one(parseProbel(sb(h)), 'req').detail), ['matrix 1 · level 2', 'matrix 20 · level 0'], 'probel: dump requests 21 (0x15) and 149 (0x95)');
+  assert.equal(interpret('probel', sb('10 02 01 11 00 01 04 E9 10 03'))[0].name, 'Crosspoint Interrogate', 'interpret: probel');
+  checks += 28;
+
+  // Probel state: rows per matrix/level/dest; a connect waits PROBEL_CONFIRM_S for its CONNECTED.
+  const pAt = (data: number[], t: number, line = 'TX') => parseProbel(sb(pb(data), line, t));
+  const conn = (dest: number, src: number, t: number) => pAt([0x02, 0x00, 0x00, dest, src], t);
+  const conned = (dest: number, src: number, t: number) => pAt([0x04, 0x00, 0x00, dest, src], t, 'RX');
+  const row = (ps: Packet[], dest: number) => probelState(ps)!.find((r) => r.dest === dest)!;
+  const pick = (r: ProbelRow) => [r.src, r.by, r.confirm, r.unconfirmed];
+  assert.deepEqual(pick(row([...conn(3, 1, 0), ...conned(3, 1, 0.05)], 3)), [1, 'reported', 'confirmed', 0], 'probel state: connect confirmed by CONNECTED');
+  assert.deepEqual(pick(row([...conn(3, 1, 0), ...conned(3, 2, 0.05)], 3)), [2, 'reported', 'other', 0], 'probel state: CONNECTED names another source');
+  assert.deepEqual(pick(row([...conn(3, 1, 0), ...pAt([0x01, 0x00, 0x00, 0x07], PROBEL_CONFIRM_S + 0.1)], 3)), [1, 'commanded', 'unconfirmed', 1], 'probel state: no CONNECTED within the window = unconfirmed');
+  assert.deepEqual(pick(row([...conn(3, 1, 0), ...pAt([0x01, 0x00, 0x00, 0x07], PROBEL_CONFIRM_S - 0.1)], 3)), [1, 'commanded', 'pending', 0], 'probel state: capture ends inside the window = pending, not flagged');
+  assert.deepEqual(pick(row([...conn(3, 1, 0), ...conned(3, 1, PROBEL_CONFIRM_S + 0.2)], 3)), [1, 'reported', 'late', 1], 'probel state: a late CONNECTED counts as unconfirmed');
+  assert.deepEqual(pick(row([...conn(3, 1, 0), ...conn(3, 2, 1), ...conned(3, 2, 1.01)], 3)), [2, 'reported', 'confirmed', 1], 'probel state: an earlier lost connect stays counted');
+  // A dump request and its byte dump fill one row per destination; a bad frame sets nothing.
+  const dumped = probelState([...pAt([0x15, 0x00], 0), ...pAt([0x16, 0x00, 0x04, 0x00, 0x05, 0x06, 0x07, 0x08], 0.01, 'RX'), ...parseProbel(sb('10 02 03 00 00 09 01 05 00 10 03', 'RX', 0.02))])!;
+  assert.deepEqual(dumped.map((r) => [r.matrix, r.level, r.dest, r.src, r.by]), [[0, 0, 0, 5, 'reported'], [0, 0, 1, 6, 'reported'], [0, 0, 2, 7, 'reported'], [0, 0, 3, 8, 'reported']], 'probel state: tally dump fills rows, bad checksum ignored');
+  assert.deepEqual([probelState(pAt([0x15, 0x00], 0)), probelState(parsePelcoD(sb('FF 01 00 04 20 00 25')))], [null, null], 'probel state: no crosspoint yet');
+  assert.ok(row([...conn(3, 1, 0), ...conned(3, 1, 0.05)], 3).changed.has('confirm'), 'probel state: recent change highlighted');
+  checks += 9;
+
   // DMX512
   const pk = parseDmx(sb('BRK 00 10 20 30 BRK 00 10 99 30'));
   assert.deepEqual(pk.map((q) => [q.name, q.bytes.length, q.check]), [['Dimmer (NULL)', 4, 'none'], ['Dimmer (NULL)', 4, 'none']], 'dmx packets');
@@ -1445,7 +1520,7 @@ for (const [s, want, what] of [
 
   // Dispatch, paste, table
   assert.equal(interpret('tsl4', sb(`81 03 ${text('X')}`))[0].proto, 'tsl31', 'interpret tsl4 uses the 3.1/4.0 decoder');
-  assert.deepEqual(PROTOCOLS.map((q) => q.id), ['sony9', 'visca', 'pelcod', 'pelcop', 'tsl31', 'tsl5', 'dmx'], 'protocol list');
+  assert.deepEqual(PROTOCOLS.map((q) => q.id), ['sony9', 'visca', 'pelcod', 'pelcop', 'tsl31', 'tsl5', 'dmx', 'probel'], 'protocol list');
   assert.deepEqual(parseHex('0x20,01 2101'), { bytes: [0x20, 0x01, 0x21, 0x01].map((value) => ({ t: 0, value, line: 'paste' })) }, 'paste hex forms');
   assert.deepEqual(parseHex('20 1'), { error: 'not hex bytes: 1' }, 'paste hex: odd digits');
   checks += 4;
@@ -2269,6 +2344,8 @@ for (const [s, want, what] of [
     ['tsl31', times(`${umd(1, 0x03, 'CAM 1')} | ${umd(2, 0x01, 'CAM 2')}`, 2)],
     ['tsl5', times('FE 02 0C 00 00 00 00 00 01 00 C9 00 02 00 41 42', 3)],
     ['dmx', times('BRK 00 10 20 30 40 50 60 70 80', 3)],
+    // SW-P-88 Appendix 1 10.2: interrogate, ACK, tally, ACK.
+    ['probel', times('10 02 01 11 00 01 04 E9 10 03 | 10 06 | 10 02 03 11 01 01 19 05 CC 10 03 | 10 06', 2)],
   ];
   for (const [id, hex] of fixtures) {
     const r = identifyProtocol(sb(hex));
@@ -2301,6 +2378,13 @@ for (const [s, want, what] of [
   const fe = sb(fixtures[0][1]); fe[1].err = 'parity';
   assert.match(identifyProtocol(fe).candidates[0].reason, /1 parity\/framing error: check the line's baud and frame setting$/, 'identify: line errors hint at the frame setting');
   checks += 9;
+  // SW-P-08 ACKs (10 06) carry nothing to check: a line of only ACKs, or idle 0x10 bytes, is no
+  // Probel evidence; with frames around them the ACKs neither help nor hurt.
+  const probelFx = fixtures.find(([id]) => id === 'probel')![1];
+  const pc = identifyProtocol(sb(probelFx)).candidates[0];
+  assert.deepEqual([identifyProtocol(sb(times('10 06', 20))).verdict, identifyProtocol(sb(Array(40).fill('10').join(' '))).verdict, pc.score, pc.reason],
+    ['not-enough', 'not-enough', 1, '42 of 50 bytes in 4 checksum-OK Probel SW-P-08 telegrams'], 'identify: ACK-only and all-DLE lines are not Probel; ACKs are neutral');
+  checks++;
 }
 
 // --- Sony 9-pin timecode continuity (src/protocol/sony9tc.ts): the deck's time against its transport
@@ -2759,6 +2843,20 @@ for (const [s, want, what] of [
   const visca = example('visca-zoom.json');
   const viscaT = viscaTiming(parseVisca(visca.bytes), visca.bytes);
   assert.deepEqual([viscaTimingBad(viscaT), viscaT.cams[0]?.commands, viscaT.cams[0]?.inquiries], [false, 1, 1], 'capture: VISCA example is on time');
+  // Probel: identify ranks it first; the crosspoint table holds the dump, both confirmed connects
+  // and the lost one, flagged; the other examples never read as Probel.
+  const probel = example('probel-connect.json');
+  const probelId = identifyProtocol(probel.bytes);
+  assert.deepEqual([probelId.verdict, probelId.candidates[0].id], ['ok', 'probel'], 'capture: Probel example identifies as Probel');
+  assert.deepEqual(probelState(parseProbel(probel.bytes))!.map((r) => [r.dest, r.src, r.by, r.confirm, r.unconfirmed]), [
+    [0, 5, 'reported', null, 0], [1, 6, 'reported', null, 0], [2, 7, 'reported', null, 0], [3, 8, 'reported', 'confirmed', 0],
+    [10, 2, 'commanded', 'unconfirmed', 1], [1500, 7, 'reported', 'confirmed', 0],
+  ], 'capture: Probel example state table');
+  for (const name of ['sony9-play-status.json', 'visca-zoom.json', 'dmx-breaks.json']) {
+    const ids = identifyProtocol(example(name).bytes).candidates.map((c) => c.id);
+    assert.ok(ids[0] !== 'probel', `capture: ${name} does not identify as Probel (${ids.join(', ')})`);
+  }
+  checks += 5;
   const dmx = example('dmx-breaks.json');
   const dmxP = parseDmx(dmx.bytes);
   assert.deepEqual(dmxP.map((p) => p.bytes.length), [17, 17, 17], 'capture: DMX example, three packets of START + 16 slots');
@@ -3661,6 +3759,7 @@ for (const [type, volts, junction, what] of [
     'pelcod-9600': ['DEC:UART:BAUD 9600', 'DEC:PROT RS485'],
     tsl31: ['DEC:UART:BAUD 38400', 'DEC:UART:PAR EVEN', 'DEC:PROT RS485'],
     dmx: ['DEC:PROT DMX512'],
+    probel: ['DEC:UART:BAUD 38400', 'DEC:PROT RS485'],
   };
   assert.deepEqual(PRESETS.map((p) => p.id), Object.keys(WANT), 'PRESETS: the listed ones');
   for (const p of PRESETS) assert.deepEqual(from(presetEdits(p)), WANT[p.id], `setupCommands: preset ${p.id} from the defaults`);
@@ -3744,8 +3843,8 @@ for (const [type, volts, junction, what] of [
   assert.ok(!FIELDS.DMX512.some((x) => x.key === 'baud'), 'FIELDS: DMX512 framing is fixed');
   checks += 4;
 
-  assert.deepEqual(['sony9', 'visca', 'tsl31', 'tsl', 'dmx', 'tsl5', 'pelcop', 'unknown'].map((id) => presetForProtocol(id)?.id ?? null),
-    ['sony9', 'visca', 'tsl31', 'tsl31', 'dmx', null, null, null], 'presetForProtocol: ids');
+  assert.deepEqual(['sony9', 'visca', 'tsl31', 'tsl', 'dmx', 'tsl5', 'pelcop', 'probel', 'unknown'].map((id) => presetForProtocol(id)?.id ?? null),
+    ['sony9', 'visca', 'tsl31', 'tsl31', 'dmx', null, null, 'probel', null], 'presetForProtocol: ids');
   assert.deepEqual([undefined, 2400, 4800, 9600, 19200].map((b) => presetForProtocol('pelcod', b)?.id), ['pelcod-2400', 'pelcod-2400', 'pelcod-4800', 'pelcod-9600', 'pelcod-2400'], 'presetForProtocol: Pelco-D by line rate');
   for (const p of PROTOCOLS) assert.ok(presetForProtocol(p.id) === null || presetForProtocol(p.id)!.values.baud === undefined || presetForProtocol(p.id, p.defaultBaud)!.values.baud === p.defaultBaud, `presetForProtocol: ${p.id} at its standard rate`);
   checks += 2 + PROTOCOLS.length;

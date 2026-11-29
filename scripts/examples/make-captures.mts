@@ -5,6 +5,7 @@ import { writeFileSync } from 'node:fs';
 import type { SerialByte } from '../../src/decode/bytes';
 import { toCapture, type CaptureMeta } from '../../src/protocol/capture';
 import { byteTime, type LineFrame } from '../../src/protocol/frame';
+import { probelFrame } from '../../src/protocol/probel';
 
 // A fixed date: a rerun gives the same files.
 const CREATED = '2026-11-29T00:00:00.000Z';
@@ -66,4 +67,26 @@ function write(name: string, protocol: string, baud: number, frame: LineFrame, w
     line.send(t0 + 100e-6 + 12e-6, [0x00, 64 * (k + 1), ...Array.from({ length: 15 }, (_, i) => i * 16)]);
   }
   write('dmx-breaks.json', 'dmx', 250000, '8N2', [line], ['CH1']);
+}
+
+// Probel SW-P-08, 38400 8N1. CH1 the remote panel, CH2 the router controller; each side ACKs
+// (10 06) a message 2 ms after it ends. A connect of matrix 0 / level 0 dest 3 to source 1,
+// CONNECTED 20 ms later; a tally dump request answered with a byte dump of dests 0-3; an extended
+// connect of dest 1500 to source 7 (SW-P-08 Issue 32 cmd 130), CONNECTED (cmd 132) 30 ms later;
+// a connect of dest 10 to source 2 that the router ACKs but never confirms; 0.7 s later an
+// interrogate of dest 1 and its tally, so the lost connect is past the 500 ms window.
+{
+  const panel = wire('CH1', 38400, '8N1'), router = wire('CH2', 38400, '8N1');
+  const ACK = [0x10, 0x06];
+  // One exchange: a message, the other side's ACK, and the reply (if any) with its ACK.
+  const ask = (t0: number, msg: number[], reply?: number[], after = 0.020) => {
+    const acked = router.send(panel.send(t0, probelFrame(msg)) + 0.002, ACK);
+    if (reply) panel.send(router.send(acked + after, probelFrame(reply)) + 0.002, ACK);
+  };
+  ask(0, [0x02, 0x00, 0x00, 0x03, 0x01], [0x04, 0x00, 0x00, 0x03, 0x01]);
+  ask(0.100, [0x15, 0x00], [0x16, 0x00, 0x04, 0x00, 0x05, 0x06, 0x07, 0x08], 0.005);
+  ask(0.200, [0x82, 0x00, 0x00, 1500 >> 8, 1500 & 0xFF, 0x00, 0x07], [0x84, 0x00, 0x00, 1500 >> 8, 1500 & 0xFF, 0x00, 0x07, 0x00], 0.030);
+  ask(0.300, [0x02, 0x00, 0x00, 0x0A, 0x02]);
+  ask(1.000, [0x01, 0x00, 0x00, 0x01], [0x03, 0x00, 0x00, 0x01, 0x06], 0.005);
+  write('probel-connect.json', 'probel', 38400, '8N1', [panel, router], ['CH1', 'CH2']);
 }

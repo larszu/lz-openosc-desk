@@ -73,8 +73,8 @@ install, no backend. Your data never leaves your machine.
   the instrument (Analyze → Decoder) and the app reads it.
 - **Decode both directions of an RS-422 link at once**: CH1 and CH2 as two lines, or CH1−CH2 as
   a pair, with automatic levels and baud rate, parity, stop bits, breaks and framing errors.
-- **Read the bytes as studio protocols**: Sony 9-pin, VISCA, Pelco-D, Pelco-P, TSL UMD 3.1/4.0/5.0 and
-  DMX512/RDM, with named commands, checksum OK/bad and a 512-slot DMX grid that marks changed
+- **Read the bytes as studio protocols**: Sony 9-pin, VISCA, Pelco-D, Pelco-P, TSL UMD 3.1/4.0/5.0,
+  Probel SW-P-08 and DMX512/RDM, with named commands, checksum OK/bad and a 512-slot DMX grid that marks changed
   slots; click up to 8 slots (or 16-bit coarse/fine pairs) to plot them over time with spikes, ±1
   jitter and split 16-bit values flagged. Sony 9-pin Status Data replies read as deck state (play, record, servo lock, ...), and
   reply times and byte gaps are checked against the 9 ms / 10 ms protocol limits. Each reply is
@@ -92,7 +92,9 @@ install, no backend. Your data never leaves your machine.
   responder table lists each fixture's address range with overlaps marked red. TSL UMD
   traffic builds a bus table, one row per display address with tally lamps, text and recent
   changes highlighted. Pelco-D and Pelco-P traffic fills a per-address table (last command,
-  pan/tilt speed, zoom/focus/iris, presets, aux, bad checksums). A Pelco-P
+  pan/tilt speed, zoom/focus/iris, presets, aux, bad checksums). Probel SW-P-08 router traffic
+  (connect, tally, connected, tally dumps, extended forms) fills a crosspoint table per matrix,
+  level and destination; a connect without a CONNECTED within 500 ms is flagged. A Pelco-P
   stream opened as Pelco-D gets a hint and a one-click switch. **Identify** scores every decoder
   on the captured bytes and ranks the likely protocols, with a note when the line rate looks wrong.
   Paste hex to try it without a device, or **save a capture** with its byte times and open it

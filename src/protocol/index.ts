@@ -5,6 +5,7 @@ import { parseDmx, DMX_LINE } from './dmx';
 import { type LineFrame } from './frame';
 import { parsePelcoD, PELCOD_LINE } from './pelcod';
 import { parsePelcoP, PELCOP_LINE } from './pelcop';
+import { parseProbel, PROBEL_LINE } from './probel';
 import { parseSony9, SONY9_LINE } from './sony9';
 import { parseTsl, parseTsl5, TSL5_LINE, TSL_LINE } from './tsl';
 import type { Packet, ProtoId } from './types';
@@ -20,6 +21,7 @@ export const PROTOCOLS: { id: Exclude<ProtoId, 'tsl4'>; label: string; defaultBa
   { id: 'tsl31', label: 'TSL UMD 3.1 / 4.0', defaultBaud: TSL_LINE.baud, frame: TSL_LINE.frame },
   { id: 'tsl5', label: 'TSL UMD 5.0 (DLE/STX)', defaultBaud: TSL5_LINE.baud, frame: TSL5_LINE.frame },
   { id: 'dmx', label: 'DMX512', defaultBaud: DMX_LINE.baud, frame: DMX_LINE.frame },
+  { id: 'probel', label: 'Probel SW-P-08', defaultBaud: PROBEL_LINE.baud, frame: PROBEL_LINE.frame },
 ];
 
 // baud: the line's rate, for the idle gap that splits telegrams; the protocol's default if left out.
@@ -33,5 +35,6 @@ export function interpret(id: ProtoId, bytes: SerialByte[], baud?: number): Pack
     case 'tsl31': case 'tsl4': return parseTsl(bytes, baud);
     case 'tsl5': return parseTsl5(bytes, baud);
     case 'dmx': return parseDmx(bytes);
+    case 'probel': return parseProbel(bytes, baud);
   }
 }

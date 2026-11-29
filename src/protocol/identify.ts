@@ -21,13 +21,19 @@ const MIN_PACKETS = 2;
 // telegram must not sink the right protocol, a stream of rejects must sink a wrong one.
 const BAD_WEIGHT = 0.5;
 
+// A bare acknowledgement with nothing to check (SW-P-08 DLE ACK / DLE NAK, 2 bytes) is neither
+// evidence for its protocol nor against it: a panel answering ACKs on an otherwise idle line, or a
+// stray 10 06 in other traffic, would else read as confident Probel. Its bytes count on neither
+// side and leave that decoder's total, so a capture full of ACKs still scores on its frames alone.
+const isNeutral = (p: Packet) => p.check === 'none' && (p.kind === 'ack' || p.kind === 'nak');
+
 // check 'none' is a pass only for a packet the decoder recognised (TSL 3.1, DMX with a named START
 // code); an 'unknown' packet with nothing to check is still bytes it could not place. A checksum
 // telegram of only 0x00 bytes passes by arithmetic (Sony 9-pin: 00 00 00), not by evidence: a
 // stuck-low or idle line would otherwise read as confident Sony 9-pin.
 const isGood = (p: Packet) =>
   p.check === 'ok' ? p.bytes.some((b) => b !== 0)
-    : p.check === 'none' && p.kind !== 'unknown' && (p.proto !== 'dmx' || dmxKnownStart(p.bytes[0]));
+    : p.check === 'none' && p.kind !== 'unknown' && !isNeutral(p) && (p.proto !== 'dmx' || dmxKnownStart(p.bytes[0]));
 
 // Line errors from the UART: a few are noise, many say the baud or frame setting is off.
 const lineErrors = (bytes: SerialByte[]) => bytes.filter((b) => b.err === 'parity' || b.err === 'framing').length;
@@ -58,8 +64,9 @@ function score(info: Proto, bytes: SerialByte[], total: number, errs: number, ba
   const packets = interpret(info.id, bytes, baud);
   const good = packets.filter(isGood);
   const okBytes = good.reduce((n, p) => n + p.bytes.length, 0);
-  const badBytes = packets.filter((p) => !isGood(p)).reduce((n, p) => n + p.bytes.length, 0);
-  const s = total ? Math.max(0, (okBytes - BAD_WEIGHT * badBytes) / total) : 0;
+  const badBytes = packets.filter((p) => !isGood(p) && !isNeutral(p)).reduce((n, p) => n + p.bytes.length, 0);
+  const counted = total - packets.filter(isNeutral).reduce((n, p) => n + p.bytes.length, 0);
+  const s = counted > 0 ? Math.max(0, (okBytes - BAD_WEIGHT * badBytes) / counted) : 0;
   const note = baudNoteOf(info, baud);
   return {
     id: info.id, label: info.label, score: Math.min(1, s), packets: good.length, okBytes,
