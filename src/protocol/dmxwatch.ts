@@ -14,8 +14,9 @@ export const WATCH_MAX = 8;
 export type DmxWatchSeries = { slot: number; pair?: boolean; t: number[]; v: (number | null)[] };
 
 // t is the packet's BREAK time in seconds, or the packet's index when the packets were pasted
-// (untimed): pasted hex carries part numbers, not times.
-export type DmxWatch = { t: number[]; untimed: boolean; series: DmxWatchSeries[] };
+// (untimed): pasted hex carries part numbers, not times. line: the one decoded line watched;
+// others: how many further lines carried level packets and were left out.
+export type DmxWatch = { t: number[]; untimed: boolean; line?: string; others: number; series: DmxWatchSeries[] };
 
 // Only what a dimmer reads: NULL START (0x00) and not cut short or over 512 slots. Alternate START
 // codes (RDM, text, test, manufacturer) carry no levels, and a receiver discards a bad packet
@@ -46,14 +47,20 @@ function valueOf(bytes: number[], slot: number, pair: boolean): number | null {
   return f === undefined ? null : c * 256 + f;
 }
 
+// One line only: two decoded lines are two universes, and parseDmx lists them line after line, so
+// mixing them would interleave unrelated levels (a spike on every packet) and run the time axis
+// backwards at the seam. The watched line is the one of the newest level packet, the packet the
+// slot grid shows.
 export function dmxWatch(packets: Packet[], slots: number[], pairs: Set<number>): DmxWatch {
-  const kept = levelPackets(packets);
+  const all = levelPackets(packets), line = all.reduce<Packet | undefined>((m, p) => (!m || p.t >= m.t ? p : m), undefined)?.line;
+  const kept = all.filter((p) => p.line === line);
+  const others = new Set(all.map((p) => p.line)).size - (line === undefined ? 0 : 1);
   const untimed = kept.some((p) => p.line === PASTE_LINE);
   const t = kept.map((p, i) => (untimed ? i : p.t));
   const series = entries(slots, pairs).map(({ slot, pair }) => ({
     slot, ...(pair ? { pair } : {}), t, v: kept.map((p) => valueOf(p.bytes, slot, pair)),
   }));
-  return { t, untimed, series };
+  return { t, untimed, ...(line === undefined ? {} : { line }), others, series };
 }
 
 export type DmxGlitchKind = 'spike' | 'jitter' | 'pairWrap';
