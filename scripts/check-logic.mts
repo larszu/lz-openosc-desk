@@ -46,6 +46,7 @@ import { viscaTiming, viscaTimingBad, viscaTimingLine } from '../src/protocol/vi
 import { harmonics, minPeriods } from '../src/analysis/harmonics.ts';
 import { decodeLtc } from '../src/analysis/ltc.ts';
 import { ripple } from '../src/analysis/ripple.ts';
+import { assess, BOARD_IDS, crc32, defaultRelease, deviceName, errCode, expectedSha, parseImage, parseShaBlock, parseUplEnd, pickAsset, sha256Hex, updatePath, uploadLine, uploadPlan, uplError, type Release } from '../src/firmware/image.ts';
 import { catQuery, dataQuery, delCmd, fileKind, fmtBytes, nextStart, parseCatalog, parseDeviceScopeCsv, parseSessionCsv, skippedName, type Catalog } from '../src/files.ts';
 import { tcCelsius, tcEmf } from '../src/thermocouple.ts';
 
@@ -3123,6 +3124,119 @@ for (const [type, volts, junction, what] of [
   assert.deepEqual([log.length, log[0].at, log.at(-1)!.at], [LOG_MAX, LOG_MAX + 19, 20], 'withEntry: newest first, at most LOG_MAX');
   assert.deepEqual([agentActive(0, 1000), agentActive(1000, 1000 + SEEN_MS - 1), agentActive(1000, 1000 + SEEN_MS)], [false, true, false], 'agentActive: within the last minute');
   checks += 2;
+}
+
+// --- firmware update (#88): CRC-32, the .OSC header, release checksums, the asset, MMEM:UPL ----------
+{
+  const te = new TextEncoder();
+  assert.equal(crc32(te.encode('123456789')), 0xcbf43926, 'crc32: zlib check value');
+  assert.equal(crc32(new Uint8Array(0)), 0, 'crc32: empty');
+  checks += 2;
+
+  // package_image.py: '<8s6I32s' header of 1024 bytes, header CRC at 64 over the header with it zero.
+  const image = (o: { magic?: string; board?: number; version?: string; payload?: number } = {}) => {
+    const payload = Uint8Array.from({ length: o.payload ?? 3000 }, (_, i) => (i * 7 + 3) & 0xff);
+    const out = new Uint8Array(1024 + payload.length), v = new DataView(out.buffer);
+    out.set(te.encode(o.magic ?? 'OPENOSC1'));
+    [1, 1024, o.board ?? BOARD_IDS.ZT703S, 0x08010000, payload.length, crc32(payload)].forEach((x, i) => v.setUint32(8 + 4 * i, x, true));
+    out.set(te.encode(o.version ?? '0.22.7'), 32);
+    v.setUint32(64, crc32(out.subarray(0, 1024)), true);
+    out.set(payload, 1024);
+    return out;
+  };
+  const good = parseImage(image());
+  assert.deepEqual([good.ok, good.version, good.board, good.payloadLen, good.problems], [true, '0.22.7', 'ZT703S', 3000, []], 'parseImage: a valid image');
+  assert.equal(parseImage(image({ board: BOARD_IDS.ZT706S })).board, 'ZT706S', 'parseImage: ZT706S board id');
+  const magic = parseImage(image({ magic: 'OPENOSC2' }));
+  assert.deepEqual([magic.ok, magic.problems.length], [false, 1], 'parseImage: wrong magic');
+  const board = parseImage(image({ board: 0x12345678 }));
+  assert.ok(!board.ok && board.board === null && board.problems.some((p) => /board/.test(p)), 'parseImage: unknown board');
+  const hdr = image(); hdr[40] ^= 1; // a version byte: the header CRC no longer fits
+  assert.ok(parseImage(hdr).problems.includes('Header checksum is wrong'), 'parseImage: bad header CRC');
+  const cut = parseImage(image().subarray(0, 3000));
+  assert.ok(!cut.ok && cut.problems.some((p) => /Truncated/.test(p)), 'parseImage: truncated');
+  const body = image(); body[2000] ^= 0xff;
+  assert.ok(parseImage(body).problems.includes('Payload checksum is wrong'), 'parseImage: bad payload CRC');
+  assert.equal(parseImage(new Uint8Array(10)).ok, false, 'parseImage: too short');
+  checks += 8;
+
+  // The v0.21.19 release body (bve/OpenOSC), its SHA-256 section verbatim.
+  const NOTES = 'Fixes.\n\n## SHA-256\n\n```\n' +
+    'd4cab101816a2c883d0f95ea78f6ba340b8e230ab4511521c5a72e80a382b336  OpenOSC-Firmware-ZT703S.OSC\n' +
+    'b5f258f2f6ae7368124a8a52ee108cfc7df53e7f680595d93ab2324880f53054  OpenOSC-Firmware-ZT706S.OSC\n' +
+    'a9b9a8c120b0a045fc14ed698d75bc3b826242c7a816dfe6112c5606d8ff5113  OpenOSC-Recovery-ZT703S.ZTK\n' +
+    '51ed387d80c88c9d36bf34b495b3cef10c90b1cea03c7eb55bed55dc3aa151cc  OpenOSC-Recovery-ZT706S.ZTK\n```\n';
+  const shas = parseShaBlock(NOTES);
+  assert.equal(shas.size, 4, 'parseShaBlock: four lines incl. Recovery');
+  assert.equal(shas.get('OpenOSC-Firmware-ZT703S.OSC'), 'd4cab101816a2c883d0f95ea78f6ba340b8e230ab4511521c5a72e80a382b336', 'parseShaBlock: ZT703S');
+  assert.equal(shas.get('OpenOSC-Recovery-ZT706S.ZTK'), '51ed387d80c88c9d36bf34b495b3cef10c90b1cea03c7eb55bed55dc3aa151cc', 'parseShaBlock: Recovery line');
+  assert.equal(parseShaBlock('Notes only\n```\nd4cab101816a2c883d0f95ea78f6ba340b8e230ab4511521c5a72e80a382b336  X.OSC\n```').size, 0, 'parseShaBlock: no SHA-256 section');
+  checks += 4;
+
+  const asset = (name: string, digest: string | null = null) => ({ name, size: 1, digest, browser_download_url: `https://github.com/bve/OpenOSC/releases/download/v/${name}` });
+  const rel = (tag: string, pre: boolean, names: string[], notes = NOTES): Release => ({ tag, name: `OpenOSC ${tag}`, prerelease: pre, published_at: '2026-11-26T08:29:39Z', body: notes, assets: names.map((n) => asset(n)) });
+  const r19 = rel('v0.21.19', false, ['OpenOSC-Recovery-ZT703S.ZTK', 'OpenOSC-Firmware-ZT706S.OSC', 'OpenOSC-Firmware-ZT703S.OSC', 'OpenOSC-Recovery-ZT706S.ZTK']);
+  assert.equal(pickAsset(r19, 'ZT703S')?.name, 'OpenOSC-Firmware-ZT703S.OSC', 'pickAsset: ZT703S');
+  assert.equal(pickAsset(r19, 'ZT706S')?.name, 'OpenOSC-Firmware-ZT706S.OSC', 'pickAsset: ZT706S');
+  assert.equal(pickAsset(rel('v0.22.7', true, ['OpenOSC-Recovery-ZT703S-v0.22.7.ZTK', 'OpenOSC-Firmware-ZT703S-v0.22.7.OSC']), 'ZT703S')?.name, 'OpenOSC-Firmware-ZT703S-v0.22.7.OSC', 'pickAsset: versioned name (0.22.5+)');
+  assert.equal(pickAsset(rel('x', false, ['OpenOSC-Recovery-ZT703S.ZTK', 'OpenOSC-Firmware-ZT703S.ZTK', 'OpenOSC-Firmware-ZT706S.OSC']), 'ZT703S'), null, 'pickAsset: never a .ZTK, never the other model');
+  checks += 4;
+
+  const a703 = pickAsset(r19, 'ZT703S')!;
+  assert.deepEqual(expectedSha(r19, a703), { sha: 'd4cab101816a2c883d0f95ea78f6ba340b8e230ab4511521c5a72e80a382b336' }, 'expectedSha: from the notes');
+  assert.deepEqual(expectedSha(r19, { ...a703, digest: 'sha256:D4CAB101816A2C883D0F95EA78F6BA340B8E230AB4511521C5A72E80A382B336' }), { sha: 'd4cab101816a2c883d0f95ea78f6ba340b8e230ab4511521c5a72e80a382b336' }, 'expectedSha: notes and digest agree');
+  assert.ok('error' in expectedSha(r19, { ...a703, digest: `sha256:${'0'.repeat(64)}` }), 'expectedSha: notes and digest disagree');
+  assert.deepEqual(expectedSha({ ...r19, body: '' }, { ...a703, digest: `sha256:${'a'.repeat(64)}` }), { sha: 'a'.repeat(64) }, 'expectedSha: digest only');
+  assert.ok('error' in expectedSha({ ...r19, body: '' }, a703), 'expectedSha: none');
+  assert.equal(defaultRelease([rel('v0.22.7', true, []), r19])?.tag, 'v0.21.19', 'defaultRelease: never a pre-release');
+  assert.equal(defaultRelease([rel('v0.22.7', true, [])]), null, 'defaultRelease: only pre-releases');
+  assert.equal(await sha256Hex(te.encode('abc')), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad', 'sha256Hex: FIPS 180 vector');
+  checks += 8;
+
+  assert.equal(deviceName('OpenOSC-Firmware-ZT703S.OSC'), 'OpenOSC-Firmware-ZT703S.OSC', 'deviceName: release name kept');
+  assert.equal(deviceName('/home/u/retro go "x".osc'), 'retro_go__x_.OSC', 'deviceName: path, spaces and quotes');
+  assert.ok(deviceName('A'.repeat(80) + '.osc').length <= 47, 'deviceName: the firmware 47-character limit');
+  checks += 3;
+
+  const last = (n: number) => { const p = uploadPlan(n); return p.length ? n - p.at(-1)! : 0; };
+  assert.deepEqual([uploadPlan(0), last(0)], [[], 0], 'uploadPlan: 0 bytes');
+  assert.deepEqual([uploadPlan(1), last(1)], [[0], 1], 'uploadPlan: 1 byte');
+  assert.deepEqual([uploadPlan(512), last(512)], [[0], 512], 'uploadPlan: one full block');
+  assert.deepEqual([uploadPlan(513), last(513)], [[0, 512], 1], 'uploadPlan: 513 bytes');
+  const big = uploadPlan(1100716);
+  assert.deepEqual([big.length, big[1], big.at(-1), last(1100716)], [2150, 512, 1100288, 428], 'uploadPlan: a 1.1 MB image');
+  checks += 5;
+
+  const line = uploadLine('A.OSC', 1024, Uint8Array.from({ length: 512 }, () => 0x3f));
+  const head = 'MMEM:UPL:DATA "A.OSC",1024,#3512';
+  assert.equal(new TextDecoder().decode(line.subarray(0, head.length)), head, 'uploadLine: #3512 header');
+  assert.deepEqual([line.length, line[head.length], line.at(-1)], [head.length + 513, 0x3f, 0x0a], 'uploadLine: block then newline');
+  assert.deepEqual([...uploadLine('B.OSC', 0, Uint8Array.from([0x0a]))], [...te.encode('MMEM:UPL:DATA "B.OSC",0,#11'), 0x0a, 0x0a], 'uploadLine: #11, a newline byte in the block');
+  checks += 3;
+
+  assert.deepEqual(parseUplEnd('1100716,3405691582'), { bytes: 1100716, crc: 3405691582 }, 'parseUplEnd: bytes,crc');
+  assert.equal(parseUplEnd('NAN'), null, 'parseUplEnd: NAN');
+  assert.equal(parseUplEnd('12,abc'), null, 'parseUplEnd: garbage');
+  assert.equal(parseUplEnd('12,4294967296'), null, 'parseUplEnd: CRC over 32 bits');
+  checks += 4;
+
+  assert.deepEqual([-200, -221, -222, -113, -223, -161, -230, -224, 0].map((c) => uplError(c).action),
+    ['retry', 'retryEnd', 'restart', 'abort', 'abort', 'abort', 'abort', 'abort', 'ok'], 'uplError: actions');
+  assert.match(uplError(-230).text, /rejected/, 'uplError: -230 text');
+  assert.match(uplError(errCode('')).text, /no reply/, 'uplError: no reply');
+  assert.equal(errCode('-113,"Undefined header"'), -113, 'errCode');
+  assert.equal(updatePath('-113,"Undefined header"'), 'B', 'updatePath: 0.21.19 has no MMEM:UPL');
+  assert.equal(updatePath('-221,"Settings conflict"'), 'A', 'updatePath: anything else is path A');
+  checks += 6;
+
+  const base = { image: good, model: 'ZT703S' as const, newerOrSame: true, sha: { want: 'x', got: 'x' }, trusted: false };
+  assert.deepEqual(assess(base), { blockers: [], warnings: [] }, 'assess: all fine');
+  assert.equal(assess({ ...base, model: 'ZT706S' }).blockers.length, 1, 'assess: board ≠ device');
+  assert.equal(assess({ ...base, sha: { want: 'x', got: 'y' } }).blockers.length, 1, 'assess: SHA mismatch');
+  assert.equal(assess({ ...base, sha: null }).blockers.length, 1, 'assess: local file untrusted');
+  assert.deepEqual(assess({ ...base, sha: null, trusted: true }), { blockers: [], warnings: [] }, 'assess: local file trusted');
+  assert.equal(assess({ ...base, newerOrSame: false }).warnings.length, 1, 'assess: downgrade warns');
+  checks += 6;
 }
 
 console.log(`check-logic: ${checks} checks passed`);

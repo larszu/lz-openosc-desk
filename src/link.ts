@@ -12,7 +12,11 @@ export const VID = 0x0483;
 const PID = 0x572a;
 
 export type Reply = { text?: string; bin?: Uint8Array };
-export type Run = (lines: string[], timeout?: number) => Promise<Reply[]>;
+// A text command, or a binary line (an IEEE block command such as MMEM:UPL:DATA) that is written
+// verbatim, already newline-terminated, and never counts as a query: its bytes may hold any '?'.
+export type Line = string | Uint8Array;
+export type Run = (lines: Line[], timeout?: number) => Promise<Reply[]>;
+const isQuery = (l: Line) => typeof l === 'string' && l.includes('?');
 
 export class Link {
   port: SerialPort | null = null;
@@ -101,8 +105,12 @@ export class Link {
     });
   }
 
-  private async send(lines: string[]) {
-    if (lines.length) await this.writer!.write(enc.encode(lines.map((l) => l + '\n').join('')));
+  private async send(lines: Line[]) {
+    if (!lines.length) return;
+    const parts = lines.map((l) => (typeof l === 'string' ? enc.encode(l + '\n') : l));
+    const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+    parts.reduce((at, p) => (out.set(p, at), at + p.length), 0);
+    await this.writer!.write(out);
   }
 
   // Holds the FIFO chain for the whole of `fn`, so a multi-batch exchange (preamble, then data)
@@ -118,7 +126,7 @@ export class Link {
   }
 
   // Every line containing '?' gets one reply, in order.
-  run(lines: string[], timeout = 3000): Promise<Reply[]> {
+  run(lines: Line[], timeout = 3000): Promise<Reply[]> {
     return this.tx((run) => run(lines, timeout));
   }
 
@@ -126,9 +134,9 @@ export class Link {
   // only once the last reply has gone out, so answers stay in order (scpi/engine.cpp poll). At most
   // IN_FLIGHT lines go out past the last answered query: they all fit its 4-command parser queue, so no
   // line is ever left half-received behind a blocking command (3 s of that resets the parser: -102).
-  private async batch(lines: string[], timeout = 3000): Promise<Reply[]> {
+  private async batch(lines: Line[], timeout = 3000): Promise<Reply[]> {
     const out: Reply[] = [], queries: number[] = [];
-    let answered = -1, chunk: string[] = [];
+    let answered = -1, chunk: Line[] = [];
     const answer = async () => {
       const at = queries.shift()!;
       out.push(await this.next(timeout));
@@ -142,7 +150,7 @@ export class Link {
           while (i - answered > IN_FLIGHT && queries.length) await answer();
         }
         chunk.push(lines[i]);
-        if (lines[i].includes('?')) queries.push(i);
+        if (isQuery(lines[i])) queries.push(i);
       }
       await this.send(chunk);
       while (queries.length) await answer();

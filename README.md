@@ -195,6 +195,29 @@ The stock firmware has no remote control, so the panel can't connect to it. Two 
   [wiki](https://github.com/bve/OpenOSC/wiki/Installation) cover installing it and going back
   to stock. Flashing firmware is at your own risk.
 
+## Update firmware
+
+In the desktop app, **⋮ → Update firmware…** updates an instrument that already runs OpenOSC.
+Pick a release from [bve/OpenOSC](https://github.com/bve/OpenOSC/releases) (stable by default,
+pre-releases marked and only on request) or open a local `.OSC` file.
+
+Before anything reaches the device, the app checks the file: the SHA-256 from the release
+notes (and GitHub's own checksum, both must agree), the image header, its CRC and that the
+image is for your model (ZT703S or ZT706S). A local file has no published checksum, so you
+confirm that you trust it. Downgrades get a warning. Keep USB power connected.
+
+- **Keyless** (firmware with keyless update support, `MMEM:UPL`): the app uploads the image over
+  USB, the device restarts into Recovery, installs it and starts it. The app reconnects and
+  checks the version. A Recovery older than the firmware stops in its menu instead: press
+  UPDATE FIRMWARE, pick the file, F3, then START APPLICATION.
+- **Recovery drive** (every release so far, e.g. 0.21.19): the app restarts the device into
+  Recovery, copies the image to `openosc/UPDATE` on its USB drive, reads it back and ejects the
+  drive. At the device: **UPDATE FIRMWARE** → the file → **F3**, then **START APPLICATION**.
+  **Reconnect and check** confirms the new version.
+
+The app never writes the Recovery (`.ZTK`) or the factory block: Recovery updates stay on the
+documented path in the OpenOSC README. The browser version links to the release page instead.
+
 ## Good to know
 
 - Scope and multimeter can't run at the same time: they are separate USB profiles on the

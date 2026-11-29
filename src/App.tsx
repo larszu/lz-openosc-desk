@@ -1,6 +1,6 @@
 import { clsx } from 'clsx';
 import {
-  Activity, AudioWaveform, Binary, Bot, Camera, ChartSpline, Check, Download, Gauge, Info, Loader2, Lock, LockOpen, LogOut,
+  Activity, AudioWaveform, Binary, Bot, Camera, ChartSpline, Check, Cpu, Download, Gauge, Info, Loader2, Lock, LockOpen, LogOut,
   FolderOpen, Gamepad2, MoreVertical, Palette, RefreshCw, RotateCcw, ShieldAlert, SquareTerminal, TriangleAlert, Usb, X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
@@ -23,6 +23,7 @@ import { RemotePanel } from './views/RemotePanel';
 import { AgentBadge, AgentPanel } from './views/AgentPanel';
 import { useAgent } from './mcp/state';
 import './mcp/bridge';
+import { FirmwareUpdate } from './views/FirmwareUpdate';
 
 const TABS: { id: Mode; label: string; icon: React.ReactNode }[] = [
   { id: 'dmm', label: 'Multimeter', icon: <Gauge size={15} /> },
@@ -35,17 +36,23 @@ const TABS: { id: Mode; label: string; icon: React.ReactNode }[] = [
 
 export function App() {
   const link = useDev((s) => s.link);
+  const offline = useDev((s) => s.offline);
+  const fwUpdate = useDev((s) => s.fwUpdate);
+
+  const tabs = offlineTabs(link, offline);
+  // The firmware dialog sits at the same place in every shell: a device that leaves for Recovery
+  // switches to the connect screen, and the dialog keeps its state across that.
+  const shell = tabs === 'protocol' ? <OfflineShell /> : !tabs.length ? <ConnectScreen /> : <Live />;
+  return <>{shell}<FwDialog /><ErrorToast /><UpdateToast />{fwUpdate && <FirmwareUpdate />}</>;
+}
+
+function Live() {
+  const link = useDev((s) => s.link);
   const mode = useDev((s) => s.mode);
   const shot = useDev((s) => s.shot);
   const consoleOpen = useDev((s) => s.console);
-  const offline = useDev((s) => s.offline);
   const panelOpen = useDev((s) => s.panel);
   const agentOpen = useAgent((s) => s.open);
-
-  const tabs = offlineTabs(link, offline);
-  if (tabs === 'protocol') return <><OfflineShell /><FwDialog /><ErrorToast /><UpdateToast /></>;
-  if (!tabs.length) return <><ConnectScreen /><FwDialog /><ErrorToast /><UpdateToast /></>;
-
   return (
     <div className="flex h-dvh flex-col">
       <Header />
@@ -65,8 +72,6 @@ export function App() {
       </div>
       <StatusBar />
       {shot && <ScreenshotDialog />}
-      <ErrorToast />
-      <UpdateToast />
     </div>
   );
 }
@@ -137,6 +142,7 @@ function Header() {
             <div className="absolute right-0 top-full z-20 mt-1 w-60 rounded-md border border-border bg-panel p-1 text-sm shadow-xl" onMouseLeave={() => setMenu(false)}>
               <MenuItem icon={<Info size={14} />} label="Device info & diagnostics" onClick={item(() => void io.deviceInfo())} />
               {agentAvailable && <MenuItem icon={<Bot size={14} />} label="Agent access (MCP)" onClick={item(() => useAgent.setState((s) => ({ open: !s.open })))} />}
+              <MenuItem icon={<Cpu size={14} />} label="Update firmware…" onClick={item(() => set({ fwUpdate: true }))} />
               <MenuItem icon={<RotateCcw size={14} />} label="Reboot to Recovery (files)" onClick={item(() => void io.rebootToRecovery())} />
               <MenuItem icon={<LogOut size={14} />} label="Disconnect" danger onClick={item(() => void io.disconnect())} />
             </div>

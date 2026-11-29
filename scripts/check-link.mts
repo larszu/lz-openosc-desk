@@ -17,6 +17,8 @@ import { gzipSync } from 'node:zlib';
 import { NO_TRIG, useDev } from '../src/store.ts';
 import { runTool } from '../src/mcp/bridge.ts';
 import { useAgent } from '../src/mcp/state.ts';
+import { probePath, uploadImage } from '../src/io/firmware.ts';
+import { crc32, uploadLine } from '../src/firmware/image.ts';
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -1471,6 +1473,99 @@ async function runBode(setup: (st: ReturnType<typeof fakeBode>['st']) => void, s
   await link.close();
   useDev.setState({ link: 'disconnected' });
   checks += 21;
+}
+
+// --- binary lines (#88): a block is written verbatim and is never a query, whatever its bytes ------
+// A byte-level fake: an IEEE '#<d><len>' header is followed by <len> raw bytes and the newline, as the
+// firmware parser reads MMEM:UPL:DATA.
+// The firmware's way: up to a newline, unless a '#' comes first, whose block is then read by length.
+function takeCmd(buf: Uint8Array): { cmd: string; block?: Uint8Array; end: number } | null {
+  const nl = buf.indexOf(0x0a), hash = buf.indexOf(0x23);
+  if (hash < 0 || (nl >= 0 && nl < hash)) return nl < 0 ? null : { cmd: dec.decode(buf.subarray(0, nl)), end: nl + 1 };
+  const start = hash + 2 + buf[hash + 1] - 48;
+  const len = +dec.decode(buf.subarray(hash + 2, start));
+  if (buf.length < start + len + 1) return null; // the rest of the block is still on its way
+  return { cmd: dec.decode(buf.subarray(0, hash)), block: buf.slice(start, start + len), end: start + len + 1 };
+}
+
+function blockPort(answer: (cmd: string, block?: Uint8Array) => string | null) {
+  let out!: ReadableStreamDefaultController<Uint8Array>;
+  let buf = new Uint8Array(0);
+  const written: { cmd: string; block?: Uint8Array }[] = [];
+  const parse = () => {
+    for (let next = takeCmd(buf); next; next = takeCmd(buf)) {
+      buf = buf.slice(next.end);
+      written.push(next);
+      const a = answer(next.cmd, next.block);
+      if (a !== null) out.enqueue(enc.encode(a + '\n'));
+    }
+  };
+  const port = {
+    readable: new ReadableStream<Uint8Array>({ start(c) { out = c; } }),
+    writable: new WritableStream<Uint8Array>({
+      write(chunk) { const b = new Uint8Array(buf.length + chunk.length); b.set(buf); b.set(chunk, buf.length); buf = b; parse(); },
+    }),
+    open: async () => {},
+    close: async () => {},
+    getInfo: () => ({}),
+  };
+  return { port: port as unknown as SerialPort, written };
+}
+
+{
+  const nasty = enc.encode('?\n?#15\nA?\n'); // '?' and newlines inside the block
+  const dev = blockPort((c, b) => (b ? null : c.endsWith('?') ? c.slice(0, -1).toLowerCase() : null));
+  const l = new Link();
+  await l.open(dev.port);
+  const r = await l.run(['A?', uploadLine('X.OSC', 0, nasty), 'B?', uploadLine('X.OSC', nasty.length, nasty), 'C?']);
+  assert.deepEqual(r.map((x) => x.text), ['a', 'b', 'c'], 'binary lines: no reply expected, none shifted');
+  assert.deepEqual(dev.written.filter((w) => w.block).map((w) => [w.cmd, [...w.block!]]), [
+    ['MMEM:UPL:DATA "X.OSC",0,', [...nasty]], [`MMEM:UPL:DATA "X.OSC",${nasty.length},`, [...nasty]],
+  ], 'binary lines: blocks arrive whole, in order');
+  checks += 2;
+  await l.close();
+}
+
+// --- uploadImage: one round trip per block, -200 retried, END? checked against the file's CRC ---------
+{
+  const image = Uint8Array.from({ length: 1300 }, (_, i) => (i * 31) & 0xff);
+  let file = new Uint8Array(0), busyOnce = true, err = '0,"No error"';
+  const dev = blockPort((c, b) => {
+    if (c === 'SYST:ERR?') { const e = err; err = '0,"No error"'; return e; }
+    if (c === '*CLS') { err = '0,"No error"'; return null; }
+    if (b) {
+      const off = +c.match(/,(\d+),$/)![1];
+      if (off === 512 && busyOnce) { busyOnce = false; err = '-200,"Execution error"'; return null; }
+      if (off !== file.length) { err = '-222,"Data out of range"'; return null; }
+      const f = new Uint8Array(file.length + b.length); f.set(file); f.set(b, file.length); file = f;
+      return null;
+    }
+    if (c === 'MMEM:UPL:END?') return `${file.length},${crc32(file)}`;
+    return c.endsWith('?') ? 'NAN' : null;
+  });
+  await link.open(dev.port);
+  const steps: number[] = [];
+  await uploadImage('T.OSC', image, (_s, done) => { if (done) steps.push(done); });
+  assert.deepEqual([...file], [...image], 'uploadImage: the device holds the file');
+  assert.deepEqual(steps, [1, 2, 3], 'uploadImage: progress per block');
+  const offsets = dev.written.filter((w) => w.block).map((w) => +w.cmd.match(/,(\d+),$/)![1]);
+  assert.deepEqual(offsets, [0, 512, 512, 1024], 'uploadImage: the busy block is sent again');
+  await link.close();
+
+  // A device whose END? reports another CRC: the upload fails, nothing is installed.
+  const bad = blockPort((c) => (c === 'MMEM:UPL:END?' ? '1300,1' : c === 'SYST:ERR?' ? '0,"No error"' : null));
+  await link.open(bad.port);
+  await assert.rejects(uploadImage('T.OSC', image, () => {}), /mismatch/, 'uploadImage: CRC mismatch rejects');
+  assert.ok(!bad.written.some((w) => w.cmd.startsWith('SYST:REC')), 'uploadImage: never installs');
+  await link.close();
+
+  // 0.21.19: MMEM:UPL:END? is an undefined header (NAN, then -113): path B.
+  let e113 = '0,"No error"';
+  const old = blockPort((c) => (c === 'MMEM:UPL:END?' ? ((e113 = '-113,"Undefined header"'), 'NAN') : c === 'SYST:ERR?' ? e113 : null));
+  await link.open(old.port);
+  assert.equal(await probePath(), 'B', 'probePath: -113 is path B');
+  await link.close();
+  checks += 6;
 }
 
 console.log(`check-link: ${checks} checks passed`);
