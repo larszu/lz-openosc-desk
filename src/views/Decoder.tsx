@@ -6,26 +6,30 @@ import { csvBaud, decodeStreams, lineRoles, resultKey, statusHint, type DecodeCs
 import * as io from '../io';
 import { useDev } from '../store';
 import { Btn, Empty, Panel, Stat } from '../ui';
+import { DecoderSetup } from './DecoderSetup';
 import { ProtocolPanel } from './ProtocolPanel';
 
-// The instrument's own decoder result, read over SCPI. Nothing here changes the decoder: the device
-// takes its settings only from Analyze -> Decoder.
+// The instrument's own decoder result, read over SCPI. On firmware with DEC: settings the decoder is
+// also set up here (DecoderSetup); on 0.21.19 it takes its settings only from Analyze -> Decoder.
 export function Decoder() {
   useDev((s) => s.decodeRev); // io/decode.ts moves it on every change of decodeData
-  const { on, protocol, result, csv, error } = io.decodeData;
+  const { on, protocol, result, csv, error, setup } = io.decodeData;
 
   if (on === null) {
     return <Empty icon={<Loader2 size={18} className="animate-spin" />} text="Reading the instrument's decoder…" />;
   }
+  if (!on && setup) return <DecoderSetup />;
   if (!on) return <Empty icon={<Info size={18} />} text="Decoder is off on the instrument" sub="Switch it on under Analyze -> Decoder; this view follows it." />;
 
   return (
     <div className="space-y-4">
       <Summary protocol={protocol} result={result} csv={csv} />
-      <p className="flex items-start gap-2 rounded-md border border-border bg-panel px-3 py-2 text-xs text-muted">
-        <Info size={14} className="mt-0.5 shrink-0 text-accent" />
-        <span>Decoder settings are changed on the instrument: Analyze -&gt; Decoder.{result && <> Active: {result.protocol.toUpperCase()}, settings {result.settingsHash}{csv && `, sources ${lineRoles(csv.meta).map((l) => l.split(' ')[0]).join(' ')}`}.</>}</span>
-      </p>
+      {setup ? <DecoderSetup /> : (
+        <p className="flex items-start gap-2 rounded-md border border-border bg-panel px-3 py-2 text-xs text-muted">
+          <Info size={14} className="mt-0.5 shrink-0 text-accent" />
+          <span>Decoder settings are changed on the instrument: Analyze -&gt; Decoder.{result && <> Active: {result.protocol.toUpperCase()}, settings {result.settingsHash}{csv && `, sources ${lineRoles(csv.meta).map((l) => l.split(' ')[0]).join(' ')}`}.</>}</span>
+        </p>
+      )}
       {error && <p className="rounded-md border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger">{error}</p>}
       {csv && <Strip csv={csv} />}
       {/* DEC:SAVE writes the device's current result: only offered while that is the one shown. */}

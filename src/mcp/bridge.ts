@@ -5,8 +5,9 @@
 // Every write reports the exact SCPI lines it sent and a readback. In a browser this module does nothing.
 import { ampLimit, dmmBase, DMM_FUNCS, FW, fwHas, genMaxHz, MODELS, PROFILE_OF, TIMEBASES, type FwFeature, type Profile } from '../device';
 import { parseDecodeCsv, parseDecodeResult } from '../decode/devcsv';
+import { setupFromArgs } from '../decode/setup';
 import type { Folder } from '../files';
-import { fetchRecord, gunzip, listFolder, pressKey, readFile, setMode } from '../io';
+import { applySetup, decodeData, ensureSetupProbe, fetchRecord, gunzip, listFolder, pressKey, readFile, setMode } from '../io';
 import { ctlBatch, errText, get, lastSent, link, type Key } from '../io/core';
 import { dmmDiff } from '../io/dmm';
 import { genDiff } from '../io/gen';
@@ -290,6 +291,24 @@ async function decoderResults(a: Args): Promise<Out> {
   return { data: { ...base, fs_hz: csv.fsHz, total_events: csv.events.length, events } };
 }
 
+// The decoder set up over DEC: (io/decode.ts applySetup): the lines exactly as sent, the refused one and
+// the readback. 0.21.19 has no setter: the probe says so before anything is sent.
+async function decoderSetup(a: Args, sent: string[]): Promise<Out> {
+  needProfile('DS1052');
+  if (useAgent.getState().locked) throw new ToolError(writesBlocked(true)!);
+  const r = setupFromArgs(a);
+  if ('error' in r) throw new ToolError(r.error);
+  await ensureSetupProbe();
+  if (decodeData.setup === null) throw new ToolError('Could not tell whether this firmware takes decoder settings (no reply to DEC:UART:BAUD?): retry.');
+  if (!decodeData.setup) throw new ToolError(`This firmware (OpenOSC ${get().idn?.fw ?? 'unknown'}) cannot set up the decoder over SCPI: every DEC: setting is refused (-113). Set it up on the instrument (Analyze → Decoder), or update to a firmware with decoder setup (bve/OpenOSC a9afd46).`);
+  const report = await applySetup(r.edits);
+  sent.push(...report.sent);
+  if (report.invalid.length) throw new ToolError(`Not sent: ${report.invalid.join('; ')}`);
+  const out = { commands: report.commands, refused: report.refused, readback: report.readback };
+  if (report.refused) throw new ToolError(`${report.refused.command} refused (${report.refused.code}): ${report.refused.text}. Nothing after it was sent. ${JSON.stringify({ sent: report.sent, readback: report.readback })}`);
+  return { data: out };
+}
+
 async function interpretTool(a: Args): Promise<Out> {
   const p = parseHex(a.hex as string);
   if ('error' in p) throw new ToolError(p.error);
@@ -350,7 +369,7 @@ async function scpi(a: Args, sent: string[]): Promise<Out> {
 const HANDLERS: Record<string, Handler> = {
   identify, set_mode: setModeTool, dmm_read: dmmRead, dmm_configure: dmmConfigure, dmm_log: dmmLog,
   scope_settings: scopeSettings, scope_capture: scopeCapture, scope_measure: scopeMeasure, screenshot,
-  files_list: filesList, files_get: filesGet, press_key: pressKeyTool, decoder_results: decoderResults,
+  files_list: filesList, files_get: filesGet, press_key: pressKeyTool, decoder_results: decoderResults, decoder_setup: decoderSetup,
   interpret: interpretTool, generator_set: generatorSet, scpi,
 };
 

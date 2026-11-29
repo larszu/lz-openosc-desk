@@ -4,6 +4,7 @@
 import { DMM_FUNCS, fwHas, SHAPES, TRIG_TYPES } from '../device';
 import { FOLDERS } from '../files';
 import { holdMs, keyCommand, needsConfirm, PANEL_KEYS, type PanelKeyId } from '../panel';
+import { DEC_PROTOCOLS, PRESETS, setupFromArgs } from '../decode/setup';
 import { PROTOCOLS } from '../protocol/index';
 
 type Prop = {
@@ -92,6 +93,29 @@ export const CATALOG: readonly Tool[] = [
   tool('decoder_results', "The instrument's own serial decoder (Analyze → Decoder): state, protocol, the result summary and, when done, its decoded events.", obj({
     events: { type: 'integer', description: 'Most events to return (default 200, 0 for the summary only)', minimum: 0, maximum: 5000 },
   }), false, 30),
+  tool('decoder_setup', "Set up the instrument's protocol decoder (DEC: settings; needs OpenOSC with decoder setup over SCPI, not 0.21.19). Give a protocol or a preset; the other arguments change only what they name, routed to the protocol's own setting. on (default true) switches the decoder on with the protocol, on:false switches it off and keeps the settings. Returns the exact lines sent, a refused one with the device's error, and the readback.", obj({
+    protocol: { type: 'string', description: 'Decoder protocol; RS485 also decodes RS-422 (one direction), CANFD is the CAN decoder', enum: [...DEC_PROTOCOLS, 'CANFD'] },
+    preset: { type: 'string', description: 'Line settings of a known protocol', enum: PRESETS.map((p) => p.id) },
+    on: { type: 'boolean', description: 'Decoder on (default true) or off' },
+    baud: { type: 'integer', description: 'UART, RS232, RS485, LIN: baud', minimum: 50, maximum: 20_000_000 },
+    data_bits: { type: 'integer', description: 'UART family 5 to 9; SPI bits a word 4 to 16', minimum: 4, maximum: 16 },
+    parity: { type: 'string', description: 'UART family parity', enum: ['NONE', 'EVEN', 'ODD', 'MARK', 'SPAC'] },
+    stop_bits: { type: 'number', description: 'UART family stop bits', enum: [1, 1.5, 2] },
+    bit_order: { type: 'string', description: 'UART family or SPI bit order', enum: ['LSBF', 'MSBF'] },
+    polarity: { type: 'string', description: 'UART, RS485, DMX512: idle high (NORM) or low (INV); RS232 is always inverted', enum: ['NORM', 'INV'] },
+    source: { type: 'string', description: 'Input: UART/RS232/LIN CHAN1|CHAN2; RS485/DMX512 DIFF (CH1 − CH2) or a receiver RO on CHAN1|CHAN2; CAN CHAN1|CHAN2|DIFF; I2C the SDA channel; SPI the clock channel', enum: ['CHAN1', 'CHAN2', 'DIFF'] },
+    threshold_v: { type: 'number', description: 'RS232 threshold (±25 V); RS485/DMX512 and CAN differential threshold (±400 V)', minimum: -400, maximum: 400 },
+    threshold_ch1_v: { type: 'number', description: 'Single-ended threshold on CH1 at the probe tip (not RS232)', minimum: -400, maximum: 400 },
+    threshold_ch2_v: { type: 'number', description: 'Single-ended threshold on CH2 at the probe tip (not RS232)', minimum: -400, maximum: 400 },
+    hysteresis_v: { type: 'number', description: 'Manual hysteresis band (total width, V)', minimum: 0, maximum: 100 },
+    hysteresis_auto: { type: 'boolean', description: 'true: hysteresis from the signal swing' },
+    spi_mode: { type: 'integer', description: 'SPI mode', minimum: 0, maximum: 3 },
+    checksum: { type: 'string', description: 'LIN checksum', enum: ['CLAS', 'ENH'] },
+    bitrate: { type: 'integer', description: 'CAN nominal bit rate', minimum: 5000, maximum: 1_000_000 },
+    sample_point_pct: { type: 'number', description: 'CAN nominal sample point (%, 0.1 steps)', minimum: 10, maximum: 90 },
+    fd_bitrate: { type: 'integer', description: 'CAN FD data bit rate (not below the nominal one)', minimum: 5000, maximum: 10_000_000 },
+    fd_sample_point_pct: { type: 'number', description: 'CAN FD data sample point (%, 0.1 steps)', minimum: 10, maximum: 90 },
+  }), true, 30),
   tool('interpret', 'Read typed hex bytes as a broadcast/AV control protocol (no device needed). hex: "20 01 21", "0x20,0x01"; | separates telegrams; BRK is a DMX break.', obj({
     protocol: { type: 'string', description: 'Protocol', enum: PROTOCOLS.map((p) => p.id) },
     hex: { type: 'string', description: 'Bytes as hex', maxLength: 20000 },
@@ -137,6 +161,7 @@ const CROSS: Record<string, (a: Args) => string | null> = {
   dmm_log: (a) => ((a.count === undefined) === (a.duration_s === undefined) ? 'give either count or duration_s' : null),
   dmm_configure: (a) => (Object.keys(a).length ? (a.auto === true && a.range_max !== undefined ? 'auto:true and range_max exclude each other' : null) : 'nothing to configure'),
   generator_set: (a) => (Object.keys(a).some((k) => k !== 'confirm') ? null : 'nothing to set'),
+  decoder_setup: (a) => { const r = setupFromArgs(a); return 'error' in r ? r.error : null; },
 };
 
 // The arguments checked against the tool's schema, the way an MCP client may not have.
@@ -167,7 +192,7 @@ export const writesBlocked = (locked: boolean) => (locked ? LOCKED_TEXT : null);
 export function isWrite(name: string, args: Args): boolean {
   if (name === 'scope_settings') return args.action === 'set';
   if (name === 'scpi') return !isQuery(String(args.command ?? ''));
-  return ['set_mode', 'dmm_configure', 'press_key', 'generator_set'].includes(name);
+  return ['set_mode', 'dmm_configure', 'press_key', 'generator_set', 'decoder_setup'].includes(name);
 }
 
 // SCPI headers in short or long form, any case, with an optional leading colon: 'MMEMory' is MMEM or
