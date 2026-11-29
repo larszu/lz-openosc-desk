@@ -84,7 +84,7 @@ export function ScopeAnalysis() {
 function TabBody({ f, tab, win, setWin }: { f: Frame; tab: Tab; win: FftWindow; setWin: (w: FftWindow) => void }) {
   const ch = useDev((st) => st.scope.ch[f.ch]);
   if (tab === 'harm') return <HarmonicsTab f={f} win={win} setWin={setWin} />;
-  return tab === 'ripple' ? <RippleTab f={f} vdiv={vdiv(ch)} /> : <LtcTab f={f} />;
+  return tab === 'ripple' ? <RippleTab f={f} vdiv={vdiv(ch)} ac={ch.coup === 'AC'} /> : <LtcTab f={f} />;
 }
 
 function Notes({ items }: { items: string[] }) {
@@ -125,12 +125,12 @@ function HarmonicsTab({ f, win, setWin }: { f: Frame; win: FftWindow; setWin: (w
   );
 }
 
-function RippleTab({ f, vdiv: vd }: { f: Frame; vdiv: number }) {
-  const r = useMemo(() => ripple(f, vd), [f, vd]);
+function RippleTab({ f, vdiv: vd, ac }: { f: Frame; vdiv: number; ac: boolean }) {
+  const r = useMemo(() => ripple(f, vd, ac), [f, vd, ac]);
   return (
     <div className="space-y-2">
       <div className="grid w-fit grid-cols-[auto_auto] gap-x-4 gap-y-1 font-mono text-xs">
-        <M l="Mean (DC)" v={fmtVolt(r.mean)} />
+        <M l="Mean (DC)" v={ac ? '— (AC coupled)' : fmtVolt(r.mean)} />
         <M l="Ripple pp" v={fmtVolt(r.pp)} />
         <M l="Ripple rms" v={fmtVolt(r.rms)} hint="AC part, mean removed" />
         <M l="rms of mean" v={r.rmsPct === null ? '—' : pct(r.rmsPct)} />
