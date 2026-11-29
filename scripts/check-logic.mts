@@ -49,6 +49,9 @@ import { viscaState } from '../src/protocol/viscastate.ts';
 import { pelcoState, type PelcoAddrState } from '../src/protocol/pelcostate.ts';
 import { rdmParam, rdmResponders } from '../src/protocol/rdmparam.ts';
 import { viscaTiming, viscaTimingBad, viscaTimingLine } from '../src/protocol/viscatiming.ts';
+import { PANAPTZ_LINE, parsePanaPtz } from '../src/protocol/panaptz.ts';
+import { panaPtzState } from '../src/protocol/panaptzstate.ts';
+import { PANAPTZ_REPLY_S, panaPtzTiming, panaTimingBad, panaTimingLine } from '../src/protocol/panaptztiming.ts';
 import { HARMONIC_NOTE, harmonics, minPeriods } from '../src/analysis/harmonics.ts';
 import { decodeLtc, LTC_NOTE } from '../src/analysis/ltc.ts';
 import { ripple, RIPPLE_AC_HINT } from '../src/analysis/ripple.ts';
@@ -1520,7 +1523,7 @@ for (const [s, want, what] of [
 
   // Dispatch, paste, table
   assert.equal(interpret('tsl4', sb(`81 03 ${text('X')}`))[0].proto, 'tsl31', 'interpret tsl4 uses the 3.1/4.0 decoder');
-  assert.deepEqual(PROTOCOLS.map((q) => q.id), ['sony9', 'visca', 'pelcod', 'pelcop', 'tsl31', 'tsl5', 'dmx', 'probel'], 'protocol list');
+  assert.deepEqual(PROTOCOLS.map((q) => q.id), ['sony9', 'visca', 'pelcod', 'pelcop', 'tsl31', 'tsl5', 'dmx', 'probel', 'panaptz'], 'protocol list');
   assert.deepEqual(parseHex('0x20,01 2101'), { bytes: [0x20, 0x01, 0x21, 0x01].map((value) => ({ t: 0, value, line: 'paste' })) }, 'paste hex forms');
   assert.deepEqual(parseHex('20 1'), { error: 'not hex bytes: 1' }, 'paste hex: odd digits');
   checks += 4;
@@ -2945,6 +2948,169 @@ for (const [s, want, what] of [
   checks++;
 }
 
+// --- Panasonic PTZ (src/protocol/panaptz.ts, panaptzstate.ts, panaptztiming.ts, #118): Convertible
+// Protocol Ver3.05 framing, both command groups, reply pairing and the per-line state -----------
+{
+  const BT = 10 / 9600;
+  const asc = (s: string) => [...s].map((c) => c.charCodeAt(0));
+  const pt = (s: string) => [...asc(s), 0x0D];
+  const cam = (s: string) => [0x02, ...asc(s), 0x03];
+  const on = (v: number[], line: string, t0: number): SerialByte[] => v.map((value, i) => ({ t: t0 + i * BT, value, line }));
+  // Telegrams 150 ms apart in the given order, each on its line.
+  const seq = (...tels: [number[], string][]) => tels.flatMap(([v, line], k) => on(v, line, k * 0.15));
+  const only = (v: number[]) => { const ps = parsePanaPtz(on(v, 'A', 0)); assert.equal(ps.length, 1, asc.toString()); return ps[0]; };
+  const row = (p: { kind: string; name: string; detail: string; check: string; err?: string }) => [p.kind, p.name, p.detail, p.check, p.err];
+
+  assert.deepEqual(PANAPTZ_LINE, { baud: 9600, frame: '8N1' }, 'panaptz: 9600 8N1 (Convertible Protocol p. 1/29)');
+  assert.ok(PROTOCOLS.some((p) => p.id === 'panaptz' && p.defaultBaud === 9600), 'panaptz: in PROTOCOLS');
+  checks += 2;
+
+  // Every P/T command group and its reply.
+  const cases: [string, string, string][] = [
+    ['#O1', 'Power', '#O · power on'], ['#Of', 'Power', '#O · standby'], ['#O', 'Power Inquiry', '#O'],
+    ['p1', 'Power', 'p · power on'], ['p0', 'Power', 'p · standby'], ['p3', 'Power', 'p · starting'],
+    ['#P25', 'Pan Speed', '#P · left 25/49'], ['#P50', 'Pan Speed', '#P · stop'], ['pS99', 'Pan Speed', 'pS · right 49/49'],
+    ['#T60', 'Tilt Speed', '#T · up 10/49'], ['tS50', 'Tilt Speed', 'tS · stop'],
+    ['#PTS7550', 'Pan-Tilt Speed', '#PTS · pan right 25/49 · tilt stop'], ['#PTS5050', 'Pan-Tilt Speed', '#PTS · stop'], ['pTS5001', 'Pan-Tilt Speed', 'pTS · pan stop · tilt down 49/49'],
+    ['#Z50', 'Zoom Speed', '#Z · stop'], ['#Z99', 'Zoom Speed', '#Z · tele 49/49'], ['zS01', 'Zoom Speed', 'zS · wide 49/49'],
+    ['#F50', 'Focus Speed', '#F · stop'], ['fS70', 'Focus Speed', 'fS · far 20/49'],
+    ['#I50', 'Iris', '#I · iris 50/99'], ['iC99', 'Iris', 'iC · iris 99/99'],
+    ['#AXZ800', 'Zoom Position', '#AXZ · 800h'], ['#AXZ555', 'Zoom Position', '#AXZ · 555h (wide)'], ['#AXZ', 'Zoom Position Inquiry', '#AXZ'], ['axzFFF', 'Zoom Position', 'axz · FFFh (tele)'],
+    ['#AXF', 'Focus Position Inquiry', '#AXF'], ['axf9A0', 'Focus Position', 'axf · 9A0h'], ['#AXI6C0', 'Iris Position', '#AXI · 6C0h'],
+    ['#APC80008000', 'Pan-Tilt Absolute', '#APC · pan 8000h (center) · tilt 8000h (center)'], ['#APC', 'Pan-Tilt Absolute Inquiry', '#APC'],
+    ['aPC8A5C7D20', 'Pan-Tilt Absolute', 'aPC · pan 8A5Ch · tilt 7D20h'],
+    ['#APS80008000002', 'Pan-Tilt Absolute w/ Speed', '#APS · pan 8000h (center) · tilt 8000h (center) · preset speed 1/30 · FAST'],
+    ['#R00', 'Preset Recall', '#R · preset 1'], ['#R99', 'Preset Recall', '#R · preset 100'], ['#M04', 'Preset Store', '#M · preset 5'], ['s04', 'Preset', 's · preset 5'], ['q04', 'Preset Reached', 'q · preset 5'],
+    ['#DA1', 'Red Tally', '#DA · on'], ['dA0', 'Red Tally', 'dA · off'],
+    ['#GZ', 'Zoom Position Inquiry', '#GZ'], ['gz800', 'Zoom Position', 'gz · 800h'], ['gz---', 'Zoom Position', 'gz · standby'], ['gi6C01', 'Iris Position', 'gi · 6C0h · auto iris'],
+  ];
+  for (const [text, name, detail] of cases) {
+    const p = only(pt(text));
+    assert.deepEqual([p.name, p.detail, p.check, p.kind === (text.startsWith('#') ? 'command' : 'reply')], [name, detail, 'none', true], `panaptz: ${text}`);
+  }
+  checks += cases.length;
+
+  // Camera commands in STX … ETX; the camera's ACK then its reply. A reply on the other line than
+  // the command reads as a reply even without the ACK.
+  const camPs = parsePanaPtz(seq([cam('QID'), 'TX'], [[0x06, ...cam('OID:AW-UE150')], 'RX'], [cam('QLR'), 'TX'], [cam('OLR:1'), 'RX'], [cam('TLG:1'), 'TX']));
+  assert.deepEqual(camPs.map((p) => [p.kind, p.name, p.detail, p.check]), [
+    ['command', 'Model Inquiry', 'QID', 'none'], ['ack', 'ACK', 'camera accepted the command', 'none'], ['reply', 'Model', 'OID · AW-UE150', 'none'],
+    ['command', 'Red Tally Inquiry', 'QLR', 'none'], ['reply', 'Red Tally', 'OLR · on', 'none'], ['command', 'Green Tally', 'TLG · on', 'none'],
+  ], 'panaptz: camera group, ACK and replies');
+  // One shared half-duplex pair: the ACK before it makes OGU:38 a reply, without one it is a command.
+  const shared = parsePanaPtz(seq([cam('QGU'), 'L'], [[0x06, ...cam('OGU:38')], 'L'], [cam('OGU:3A'), 'L']));
+  assert.deepEqual(shared.map((p) => p.kind), ['command', 'ack', 'reply', 'command'], 'panaptz: shared line, direction from the ACK');
+  checks += 2;
+
+  // Out of range: hex positions below 555h, speed 00, preset speed past 1Dh; non-hex is not #AXZ.
+  assert.deepEqual(row(only(pt('#AXZ554'))), ['command', 'Zoom Position', '#AXZ · position 554h out of range 555h..FFFh', 'bad', 'position 554h out of range 555h..FFFh'], 'panaptz: #AXZ below 555h is bad');
+  assert.equal(only(pt('#AXI000')).check, 'bad', 'panaptz: #AXI 000h is bad');
+  assert.deepEqual([only(pt('#P00')).err, only(pt('#PTS5000')).err, only(pt('#Z00')).check], ['speed 00 out of range 01..99', 'speed 00 out of range 01..99', 'bad'], 'panaptz: speed 00 is bad');
+  assert.equal(only(pt('#APS800080001E2')).err, 'preset speed 1Eh out of range 00h..1Dh', 'panaptz: #APS preset speed past 1Dh');
+  assert.equal(only(pt('#APS80008000001')).err, 'speed table 1 not one of 0, 2', 'panaptz: #APS speed table 1 (MID is #RPS only)');
+  assert.deepEqual(row(only(pt('#AXZ8G0'))), ['unknown', 'Unknown', '#AXZ8G0', 'none', undefined], 'panaptz: non-hex #AXZ data is no #AXZ');
+  assert.deepEqual(row(only(pt('#APC8000800'))), ['unknown', 'Unknown', '#APC8000800', 'none', undefined], 'panaptz: #APC with 7 hex digits');
+  checks += 7;
+
+  // Errors: both spellings (serial P/T eR, camera and IP spec ER).
+  assert.deepEqual([only(pt('eR3:AXZ')).name, only(pt('ER1:XYZ')).name, only(cam('ER2:XSF')).name, only(cam('ER2:XSF')).kind], ['eR3 Out of range', 'ER1 Unsupported', 'ER2 System busy', 'error'], 'panaptz: error replies');
+  checks++;
+
+  // Framing errors: a byte outside 20h..7Eh, no terminator, STX without ETX; unknown ASCII is unknown.
+  assert.deepEqual(row(only([...asc('#P5'), 0x85, 0x0D])), ['unknown', 'Unknown', '', 'bad', 'non-printable byte 0x85 at byte 4'], 'panaptz: non-printable byte');
+  assert.deepEqual(row(only(asc('#PTS5050'))), ['unknown', 'Unknown', '#PTS5050', 'bad', 'no CR terminator'], 'panaptz: missing CR');
+  assert.deepEqual(row(only([0x02, ...asc('QID')])), ['unknown', 'Unknown', 'QID', 'bad', 'no ETX terminator'], 'panaptz: missing ETX');
+  assert.deepEqual(row(only(pt('hello world'))), ['unknown', 'Unknown', 'hello world', 'none', undefined], 'panaptz: plain ASCII is unknown');
+  // Two commands back to back in one telegram split on their CRs.
+  assert.deepEqual(parsePanaPtz(on([...pt('#P60'), ...pt('#T40')], 'A', 0)).map((p) => p.name), ['Pan Speed', 'Tilt Speed'], 'panaptz: split on CR');
+  checks += 5;
+
+  // Timing: reply time per command; a required reply that does not come is missing, an unanswered
+  // P/T control command is allowed; ER3 goes to the command it names; the last command is pending.
+  const timed = (...tels: [number[], string, number][]) => tels.flatMap(([v, line, t]) => on(v, line, t));
+  const bs = timed(
+    [pt('#PTS7550'), 'TX', 0], [pt('pTS7550'), 'RX', 0.015],
+    [pt('#GZ'), 'TX', 0.150],
+    [pt('#P60'), 'TX', 0.300],
+    [pt('#AXZ800'), 'TX', 0.450], [pt('#R02'), 'TX', 0.470], [pt('eR3:AXZ'), 'RX', 0.490], [pt('s02'), 'RX', 0.510],
+    [cam('QID'), 'TX', 0.700], [[0x06], 'RX', 0.708], [cam('OID:AW-HE40'), 'RX', 0.720],
+    [cam('QSV'), 'TX', 0.900],
+    [pt('#GF'), 'TX', 1.100],
+  );
+  const tm = panaPtzTiming(parsePanaPtz(bs), bs);
+  const det = (name: string, k = 0) => tm.packets.filter((p) => p.name === name)[k]?.detail;
+  const end = (v: number[], t: number) => ((t + v.length * BT) * 1000);
+  assert.deepEqual([tm.summary?.commands, tm.summary?.answered, tm.summary?.missing, tm.summary?.silent, tm.summary?.pending, tm.summary?.errors],
+    [8, 4, 2, 1, 1, { 'ER3 Out of range': 1 }], `panaptz timing: summary ${panaTimingLine(tm)}`);
+  assert.equal(det('Pan-Tilt Speed'), `#PTS · pan right 25/49 · tilt stop · reply ${(15 - end(pt('#PTS7550'), 0)).toFixed(1)} ms`, 'panaptz timing: reply time from the command end');
+  assert.match(det('Zoom Position Inquiry')!, / · no reply$/, 'panaptz timing: #GZ unanswered within the limit is missing (not at the capture end)');
+  assert.match(det('Pan Speed')!, / · no reply$/, 'panaptz timing: #P60 without reply is marked');
+  assert.match(det('Zoom Position')!, /error ER3 Out of range/, 'panaptz timing: ER3 paired with #AXZ');
+  assert.match(det('Preset Recall')!, /reply \d+\.\d ms$/, 'panaptz timing: s02 paired with #R02 after the error');
+  assert.match(det('Model Inquiry')!, /ACK \d+\.\d ms · reply \d+\.\d ms$/, 'panaptz timing: camera ACK and reply');
+  assert.match(det('Software Version Inquiry')!, /no ACK$/, 'panaptz timing: camera command without ACK is missing');
+  assert.match(det('Focus Position Inquiry')!, /pending$/, 'panaptz timing: last command is pending, not missing');
+  assert.ok(panaTimingBad(tm) && PANAPTZ_REPLY_S === 0.13, 'panaptz timing: red, limit 130 ms');
+  // Errors pair by group too: ER1 for a camera command, eR2 for the waiting P/T command.
+  const errs = timed([cam('XSF:1'), 'TX', 0], [[0x06, ...cam('ER2:XSF')], 'RX', 0.010], [pt('#DA1'), 'TX', 0.2], [pt('eR1:DA'), 'RX', 0.21]);
+  const et = panaPtzTiming(parsePanaPtz(errs), errs);
+  assert.deepEqual([et.summary?.answered, et.summary?.missing, et.summary?.errors], [2, 0, { 'ER2 System busy': 1, 'ER1 Unsupported': 1 }], 'panaptz timing: errors pair with their commands');
+  assert.equal(panaPtzTiming(parsePanaPtz(on(pt('#O1'), 'TX', 0)), on(pt('#O1'), 'TX', 0)).note, "No camera replies captured: decode the camera's TX line too.", 'panaptz timing: one direction only');
+  checks += 12;
+
+  // The example: every reply on time, one ER3; state after it; Identify ranks Panasonic PTZ first.
+  const ex = fromCapture(readFileSync(new URL('../examples/panasonic-ptz.json', import.meta.url), 'utf8'));
+  assert.ok('bytes' in ex);
+  const exP = parsePanaPtz(ex.bytes), exT = panaPtzTiming(exP, ex.bytes);
+  assert.deepEqual([exT.summary?.commands, exT.summary?.answered, exT.summary?.missing, exT.summary?.errors, exP.every((p) => p.check === 'none')],
+    [8, 8, 0, { 'ER3 Out of range': 1 }, true], `panaptz example: timing (${panaTimingLine(exT)})`);
+  const st = panaPtzState(exP);
+  assert.deepEqual(st.map((r) => [r.line, r.model, r.power, r.zoom, r.panTilt, r.panSpeed, r.tiltSpeed, r.lastPreset, r.lastError]), [[
+    'CH1', 'AW-HE130', { v: 'on', by: 'reported' }, { v: 0x800, by: 'commanded' }, { v: { pan: 0x8A5C, tilt: 0x7D20 }, by: 'reported' },
+    { v: 50, by: 'reported' }, { v: 50, by: 'reported' }, { op: 'recall', n: 5 }, 'ER3 Out of range (OGU)',
+  ]], 'panaptz example: state row');
+  const exId = identifyProtocol(ex.bytes, 9600);
+  assert.deepEqual([exId.verdict, exId.candidates[0].id], ['ok', 'panaptz'], 'panaptz example: Identify ranks it first');
+  checks += 4;
+
+  // State details: a zoom query reports, a target echo is commanded; tally both ways; a preset reached.
+  const st2 = panaPtzState(parsePanaPtz(seq(
+    [pt('#AXZ'), 'TX'], [pt('axz9A0'), 'RX'], [pt('#DA1'), 'TX'], [pt('#M07'), 'TX'], [pt('q03'), 'RX'], [cam('TLG:1'), 'TX'], [pt('#APC80008000'), 'TX'], [pt('#O0'), 'TX'],
+  )))[0];
+  assert.deepEqual([st2.line, st2.zoom, st2.tallyRed, st2.tallyGreen, st2.lastPreset, st2.panTilt, st2.power],
+    ['TX', { v: 0x9A0, by: 'reported' }, { v: true, by: 'commanded' }, { v: true, by: 'commanded' }, { op: 'reached', n: 4 }, { v: { pan: 0x8000, tilt: 0x8000 }, by: 'commanded' }, { v: 'standby', by: 'commanded' }],
+    'panaptz state: reported, commanded and notified values');
+  // A changed value is flagged, an unchanged repeat is not (window of one update).
+  const poll = panaPtzState(parsePanaPtz(seq([pt('#GZ'), 'TX'], [pt('gz600'), 'RX'], [pt('#GZ'), 'TX'], [pt('gz700'), 'RX'], [pt('#GZ'), 'TX'], [pt('gz700'), 'RX'])), 1)[0];
+  assert.deepEqual([poll.zoom, [...poll.changed], poll.changedAt], [{ v: 0x700, by: 'reported' }, ['zoom'], 3 * 0.15], 'panaptz state: repeat keeps the flag of the last change');
+  checks += 2;
+
+  // Identify: TSL, plain ASCII and VISCA must not read as Panasonic PTZ.
+  // TSL 3.1 display messages (address byte 80h + n, control, 16 ASCII characters) and TSL 5.0
+  // packets, a second apart, as in the identify fixtures above.
+  const apart = (tels: number[][]) => tels.flatMap((v, k) => on(v, 'A', k));
+  const tsl31 = apart(Array.from({ length: 4 }, (_, k) => [0x81 + (k % 2), 0x03 - 2 * (k % 2), ...asc(`CAM ${1 + (k % 2)}`.padEnd(16))]));
+  const tsl5 = apart(Array(3).fill([0xFE, 0x02, 0x0C, 0, 0, 0, 0, 0, 0x01, 0, 0xC9, 0, 0x02, 0, 0x41, 0x42]));
+  const hello = on(Array(6).fill(asc('hello world\r\n')).flat(), 'A', 0);
+  const ptzText = on(Array(4).fill(pt('PRESET 1 READY')).flat(), 'A', 0);
+  // VISCA Pan-tiltDrive (81 01 06 01 …): its 06h byte reads as a Panasonic ACK on its own, the rest
+  // of each telegram as rejected bytes, so the score stays 0.
+  const visca = apart(Array(4).fill([0x81, 0x01, 0x06, 0x01, 0x18, 0x14, 0x03, 0x01, 0xFF]));
+  for (const [name, bytes] of [['TSL 3.1/4.0', tsl31], ['TSL 5.0', tsl5], ['hello world', hello], ['upper-case text', ptzText], ['VISCA', visca]] as const) {
+    const r = identifyProtocol(bytes);
+    assert.ok(r.verdict === 'not-enough' || r.candidates[0].id !== 'panaptz', `panaptz identify: ${name} is not Panasonic PTZ (${r.candidates[0].id} ${r.candidates[0].score})`);
+    assert.equal(r.candidates.find((c) => c.id === 'panaptz')?.score, 0, `panaptz identify: ${name} scores 0 as Panasonic PTZ`);
+  }
+  checks += 10;
+
+  // interpret() through pasted hex, as the panel and the MCP interpret tool call it.
+  const hexIn = parseHex(`${hexOf(pt('#PTS7550'))} | ${hexOf(pt('pTS7550'))}`);
+  assert.ok('bytes' in hexIn);
+  assert.deepEqual(interpret('panaptz', hexIn.bytes).map((p) => [p.proto, p.name, p.check]), [['panaptz', 'Pan-Tilt Speed', 'none'], ['panaptz', 'Pan-Tilt Speed', 'none']], 'panaptz: interpret via parseHex');
+  assert.equal(presetForProtocol('panaptz')?.label, 'Panasonic PTZ (RS-422, 9600 8N1)', 'panaptz: decoder preset');
+  checks += 2;
+}
+
 // --- remote panel (src/panel.ts, #7): SYST:KEY commands, confirms, shortcuts, mirror pacing ----------
 {
   assert.equal(keyCommand('F1', false), 'SYST:KEY F1', 'keyCommand: short press uses the default 100 ms hold');
@@ -3760,6 +3926,7 @@ for (const [type, volts, junction, what] of [
     tsl31: ['DEC:UART:BAUD 38400', 'DEC:UART:PAR EVEN', 'DEC:PROT RS485'],
     dmx: ['DEC:PROT DMX512'],
     probel: ['DEC:UART:BAUD 38400', 'DEC:PROT RS485'],
+    panaptz: ['DEC:UART:BAUD 9600', 'DEC:PROT RS485'],
   };
   assert.deepEqual(PRESETS.map((p) => p.id), Object.keys(WANT), 'PRESETS: the listed ones');
   for (const p of PRESETS) assert.deepEqual(from(presetEdits(p)), WANT[p.id], `setupCommands: preset ${p.id} from the defaults`);

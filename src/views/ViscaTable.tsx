@@ -2,11 +2,9 @@ import { clsx } from 'clsx';
 import { memo, useMemo } from 'react';
 import { hx } from '../protocol/frame';
 import type { Packet } from '../protocol/types';
-import { StateTable } from './StateTable';
+import { StateTable, StateTail } from './StateTable';
 import { viscaState, type ViscaField } from '../protocol/viscastate';
 
-// Same time format as the packet table.
-const fmtT = (t: number) => `${(t * 1000).toFixed(3)} ms`;
 const pos = (n: number | null) => (n === null ? '–' : `0x${hx(n, 4)}`);
 // A set value says where it came from: a command may still have been rejected by the camera.
 const val = (x: { v: string; by: string } | null) => (x ? `${x.v}${x.by === 'commanded' ? ' (commanded)' : ''}` : '–');
@@ -33,8 +31,7 @@ export const ViscaTable = memo(function ViscaTable({ packets }: { packets: Packe
             <td className={cell('panTilt', 'font-mono text-fg tabular-nums')}>{r.panTilt ? `${r.panTilt.pan} (0x${r.panTilt.panHex})` : '–'}</td>
             <td className={cell('panTilt', 'font-mono text-fg tabular-nums')}>{r.panTilt ? `${r.panTilt.tilt} (0x${r.panTilt.tiltHex})` : '–'}</td>
             <td className={cell('lastPreset')}>{r.lastPreset ? `${r.lastPreset.op} ${r.lastPreset.n}` : '–'}</td>
-            <td className={cell('lastError', r.lastError ? 'text-danger' : undefined)}>{r.lastError ?? '–'}</td>
-            <td className="px-2 py-1 font-mono whitespace-nowrap text-muted tabular-nums">{r.changedAt === null ? '–' : fmtT(r.changedAt)}</td>
+            <StateTail error={r.lastError} recent={r.changed.has('lastError')} changedAt={r.changedAt} />
           </tr>
         );
       })}

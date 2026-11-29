@@ -90,3 +90,26 @@ function write(name: string, protocol: string, baud: number, frame: LineFrame, w
   ask(1.000, [0x01, 0x00, 0x00, 0x01], [0x03, 0x00, 0x00, 0x01, 0x06], 0.005);
   write('probel-connect.json', 'probel', 38400, '8N1', [panel, router], ['CH1', 'CH2']);
 }
+
+// Panasonic PTZ, 9600 8N1 (Convertible Protocol Ver3.05). CH1 the controller, CH2 the camera, a
+// command every 150 ms (over the 130 ms the IP spec asks for). P/T commands are '#' … CR and echoed
+// in lower case; camera commands are STX … ETX, answered with ACK (06h) and then the reply. Power on,
+// model inquiry (QID → OID:AW-HE130), a pan right and its stop, zoom to 800h, a pan/tilt position
+// inquiry, preset 5 recalled (wire 04), then the IP spec §6 example OGU:90, refused with ER3.
+{
+  const ctl = wire('CH1', 9600, '8N1'), cam = wire('CH2', 9600, '8N1');
+  const asc = (s: string) => [...s].map((c) => c.charCodeAt(0));
+  const pt = (s: string) => [...asc(s), 0x0D];
+  const camera = (s: string) => [0x02, ...asc(s), 0x03];
+  const ptz = (t0: number, cmd: string, reply: string) => cam.send(ctl.send(t0, pt(cmd)) + 0.004, pt(reply));
+  const camCmd = (t0: number, cmd: string, reply: string) => cam.send(cam.send(ctl.send(t0, camera(cmd)) + 0.003, [0x06]) + 0.010, camera(reply));
+  ptz(0, '#O1', 'p1');
+  camCmd(0.150, 'QID', 'OID:AW-HE130');
+  ptz(0.300, '#PTS7550', 'pTS7550');
+  ptz(0.450, '#PTS5050', 'pTS5050');
+  ptz(0.600, '#AXZ800', 'axz800');
+  ptz(0.750, '#APC', 'aPC8A5C7D20');
+  ptz(0.900, '#R04', 's04');
+  camCmd(1.050, 'OGU:90', 'ER3:OGU');
+  write('panasonic-ptz.json', 'panaptz', 9600, '8N1', [ctl, cam], ['CH1', 'CH2']);
+}
