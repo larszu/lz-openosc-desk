@@ -177,8 +177,28 @@ function dmxBytes(e: DecodeEvent, line: string, out: SerialByte[], starts: Map<n
     out.push({ t: e.startS, value: 0, line, err: 'break' });
     out.push({ t: t0, value: parseInt(e.idHex, 16) || 0, line });
   }
-  const first = e.dmxFirstSlot ?? 1;
-  e.data.forEach((value, i) => out.push({ t: t0 + (first + i) * DMX_SLOT_S, value, line }));
+  const first = e.dmxFirstSlot ?? 1, base = t0;
+  // The decoder ends a packet at a slot with a framing error and drops that slot (E1.11 clause 9.1),
+  // flagging the row FRAMING and ending it with the dropped slot. The protocol layer needs that error:
+  // on an RDM discovery it is what marks a collision. The CSV does not carry the slot's value.
+  const framed = e.flags.includes('FRAMING');
+  const tail = rdmTail(e);
+  e.data.forEach((value, i) => {
+    // An RDM discovery answer has no BREAK, so the decoder appends it to the request as more slots.
+    // The responder sends it in one burst after its turnaround, so it ends where the row ends.
+    // Never before the packed slot time: the answer cannot start inside the request.
+    const packed = base + (first + i) * DMX_SLOT_S, back = e.data.length - i + (framed ? 1 : 0);
+    out.push({ t: i >= e.data.length - tail ? Math.max(packed, e.endS - back * DMX_SLOT_S) : packed, value, line });
+  });
+  if (framed) out.push({ t: Math.max(out.at(-1)!.t, e.endS - DMX_SLOT_S), value: 0, line, err: 'framing' });
+}
+
+// The slots a head row carries past its RDM message (E1.20: CC 01, then the length from the START
+// code, plus the 16-bit checksum): a responder's answer. 0 for anything else.
+function rdmTail(e: DecodeEvent): number {
+  if (e.cont || e.idHex.toUpperCase() !== 'CC' || e.data[0] !== 0x01 || (e.dmxFirstSlot ?? 1) !== 1) return 0;
+  const len = e.data[1];
+  return len === undefined || len < 24 ? 0 : Math.max(0, e.data.length - (len + 1));
 }
 
 // The serial bytes of a result, in record order, for the protocol layer. Fragments (a character or a
