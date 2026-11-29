@@ -6,6 +6,7 @@ import { hexOf } from '../protocol/frame';
 import { parseHex } from '../protocol/hex';
 import { pelcoPHint } from '../protocol/pelcop';
 import { sonyTiming, timingLine, type SonyTiming } from '../protocol/sony9timing';
+import { tallyText, tslState } from '../protocol/tsl';
 import { interpret, PROTOCOLS } from '../protocol';
 import type { Packet, PacketKind } from '../protocol/types';
 import { Btn, Panel, Select } from '../ui';
@@ -16,6 +17,9 @@ type ProtoChoice = (typeof PROTOCOLS)[number]['id'] | 'unknown';
 const CHOICES: { id: ProtoChoice; label: string }[] = [...PROTOCOLS.map((p) => ({ id: p.id, label: p.label })), { id: 'unknown', label: 'Unknown (workbench)' }];
 // Pasted hex has no line rate; the workbench needs one for the idle gap between telegrams.
 const BAUDS = [2400, 4800, 9600, 19200, 38400, 57600, 115200, 250000].map((id) => ({ id, label: `${id} baud` }));
+
+// The TSL choices that get the state table (tsl31 also covers V4.0 packets).
+const TSL_CHOICES = new Set<ProtoChoice>(['tsl31', 'tsl5']);
 
 // A long capture holds thousands of telegrams; the list shows the newest, the counts cover all.
 const MAX_ROWS = 500;
@@ -95,6 +99,7 @@ export const ProtocolPanel = memo(function ProtocolPanel({ streams, baud }: { st
         {packets.length > shown.length && want === 'all' && <p className="text-[11px] text-muted">Showing the newest {MAX_ROWS} of {packets.length}.</p>}
 
         {proto === 'dmx' && <DmxGrid packets={packets} />}
+        {TSL_CHOICES.has(proto) && <TslTable packets={packets} />}
       </div>
     </Panel>
   );
@@ -185,3 +190,35 @@ function DmxGrid({ packets }: { packets: Packet[] }) {
     </div>
   );
 }
+
+// What each UMD shows after the packets so far; rows whose state changed lately are highlighted.
+// memo: the packet list re-renders on every filter change, the state only on new packets.
+const TslTable = memo(function TslTable({ packets }: { packets: Packet[] }) {
+  const rows = useMemo(() => tslState(packets), [packets]);
+  if (!rows) return <p className="text-xs text-muted">No valid TSL display packet yet.</p>;
+  const recent = rows.filter((r) => r.recent).length;
+  return (
+    <div className="space-y-2">
+      <p className="text-xs text-muted">{rows.length} display{rows.length === 1 ? '' : 's'} · {recent} changed recently</p>
+      <div className="max-h-[360px] overflow-auto rounded-md border border-border">
+        <table className="w-full text-left text-xs">
+          <thead className="sticky top-0 bg-surface text-muted">
+            <tr>{['Address', 'Tally', 'Text', 'Brightness', 'Last change', 'Changes'].map((h) => <th key={h} className="px-2 py-1 font-medium">{h}</th>)}</tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.key} className={clsx('border-t border-border align-top', r.recent && 'bg-amber/20')}>
+                <td className="px-2 py-1 whitespace-nowrap text-fg" title={r.version}>{r.label}</td>
+                <td className="px-2 py-1 text-fg">{tallyText(r)}</td>
+                <td className="px-2 py-1 font-mono whitespace-pre text-fg">{r.text}</td>
+                <td className="px-2 py-1 text-fg tabular-nums">{r.brightness}</td>
+                <td className="px-2 py-1 font-mono whitespace-nowrap text-muted tabular-nums" title={`last seen ${fmtT(r.lastSeenT)}`}>{fmtT(r.lastChangeT)}</td>
+                <td className="px-2 py-1 text-fg tabular-nums">{r.changes}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+});
