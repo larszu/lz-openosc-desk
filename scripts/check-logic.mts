@@ -30,6 +30,7 @@ import { parseSony9, sonyTimeOf } from '../src/protocol/sony9.ts';
 import { sonyTiming, timingLine } from '../src/protocol/sony9timing.ts';
 import { replyCheckLine, sonyReplyCheck } from '../src/protocol/sony9reply.ts';
 import { tcLine, timecodeTrack } from '../src/protocol/sony9tc.ts';
+import { inSerialTime, ltcMismatches, sonyLtcBad, sonyLtcLine, sonyVsLtc, type LtcRef } from '../src/protocol/sony9ltc.ts';
 import { parseTsl, parseTsl5, tallyText, TSL_RECENT, tslState } from '../src/protocol/tsl.ts';
 import { parseVisca, s16 } from '../src/protocol/visca.ts';
 import { viscaState } from '../src/protocol/viscastate.ts';
@@ -2285,6 +2286,120 @@ for (const [s, want, what] of [
   const pastedBad = timecodeTrack(parseSony9(tel([0x74, 0x04, 0x0A, 0, 0, 0x10], PASTE_LINE, 0)), 25, false);
   assert.equal(pastedBad.summary?.invalid, 1, 'tc: pasted hex still checks the value');
   checks += 2;
+}
+
+// --- Sony 9-pin against house LTC (src/protocol/sony9ltc.ts, #72): the deck's time next to LTC ---
+{
+  const bt = 11 / 38400;
+  const tel = (v: number[], t0: number): SerialByte[] =>
+    [...v, v.reduce((a, b) => a + b, 0) & 0xFF].map((value, i) => ({ value, line: 'CH2', t: t0 + i * bt }));
+  const bcd = (n: number) => ((n / 10) | 0) << 4 | n % 10;
+  const two = (n: number) => String(n).padStart(2, '0');
+  // A deck time reply (74 04 LTC time data by default) whose first byte goes out at t.
+  const reply = (h: number, m: number, s: number, f: number, t: number, flags = 0, cmd = 0x04) =>
+    tel([0x74, cmd, bcd(f) | flags, bcd(s), bcd(m), bcd(h)], t);
+  // 25 fps from 10:00:00:00: frame number fr as h/m/s/f, and as LTC text.
+  const at25 = (fr: number) => [10, 0, Math.floor(fr / 25) % 60, fr % 25] as const;
+  const tc25 = (fr: number) => at25(fr).map(two).join(':');
+  // House LTC: frame k starts at k * 40 ms; skip: frame numbers that are missing (a dropout).
+  const house = (n: number, skip: number[] = []): LtcRef[] => Array.from({ length: n }, (_, k) => k)
+    .filter((k) => !skip.includes(k)).map((k) => ({ t: k * 0.04, tc: tc25(k), drop: false, ok: true }));
+  // n replies, one per frame at 20 ms into frame k, carrying frame deck(k).
+  const deckRun = (n: number, deck: (k: number) => number, into = 0.02) =>
+    Array.from({ length: n }, (_, k) => reply(...at25(deck(k)), k * 0.04 + into)).flat();
+  const vs = (bytes: SerialByte[], ltc: LtcRef[], fps: 24 | 25 | 30 = 25, df = false) => sonyVsLtc(parseSony9(bytes), ltc, fps, df);
+  const L = house(20);
+
+  const sync = vs(deckRun(10, (k) => k), L);
+  assert.deepEqual(sync.summary, { kind: 'constant', replies: 10, matched: 10, unmatched: 0, offset: 0 }, 'vs LTC: in sync is constant 0');
+  assert.equal(sonyLtcLine(sync.summary), 'Deck TC in sync with house LTC, 10 replies', 'vs LTC: in-sync line');
+  assert.equal(sonyLtcBad(sync.summary), false, 'vs LTC: in sync is not bad');
+  assert.deepEqual(ltcMismatches(sync.rows), [], 'vs LTC: in sync has no mismatch rows');
+  assert.deepEqual([sync.rows[3].deck, sync.rows[3].ltc, sync.rows[3].offset], ['10:00:00:03', '10:00:00:03', 0], 'vs LTC: a row names both times');
+  checks += 5;
+
+  const lag = vs(deckRun(10, (k) => k - 1 + 25), house(40).map((f, k) => ({ ...f, tc: tc25(k + 25) })));
+  assert.deepEqual([lag.summary.kind, lag.summary.offset], ['constant', -1], 'vs LTC: deck one frame behind is constant -1');
+  assert.equal(sonyLtcLine(lag.summary), 'Deck TC lags house LTC by 1 frame (offset -1), 10 replies', 'vs LTC: one frame lag worded');
+  assert.equal(sonyLtcBad(lag.summary), true, 'vs LTC: a lag is bad');
+  assert.equal(ltcMismatches(lag.rows).length, 10, 'vs LTC: mismatch table keeps the newest 10');
+  assert.equal(ltcMismatches([...lag.rows, ...lag.rows]).at(-1), lag.rows.at(-1), 'vs LTC: mismatch table ends on the newest');
+  const lead = vs(deckRun(10, (k) => k + 1), L);
+  assert.equal(sonyLtcLine(lead.summary), 'Deck TC leads house LTC by 1 frame (offset +1), 10 replies', 'vs LTC: one frame lead worded');
+  const two2 = vs(deckRun(10, (k) => k + 23), house(40).map((f, k) => ({ ...f, tc: tc25(k + 25) })));
+  assert.deepEqual([two2.summary.kind, two2.summary.offset], ['constant', -2], 'vs LTC: constant -2');
+  assert.match(sonyLtcLine(two2.summary), /lags house LTC by 2 frames \(offset -2\)/, 'vs LTC: plural frames');
+  checks += 8;
+
+  // The latch rule: a reply 3 ms after an LTC edge may carry the frame before (LATCH_S = 10 ms).
+  const edge = (k: number) => (k % 2 ? 0.003 : 0.02);
+  const edgeBytes = Array.from({ length: 10 }, (_, k) => reply(...at25(k % 2 ? k - 1 : k), k * 0.04 + edge(k))).flat();
+  assert.deepEqual([vs(edgeBytes, L).summary.kind, vs(edgeBytes, L).summary.offset], ['constant', 0], 'vs LTC: a frame early just after an edge still reads in sync');
+  // A deck really one frame late stays -1, though its replies at an edge would also admit 0.
+  const lateEdge = Array.from({ length: 10 }, (_, k) => reply(...at25(k + 24), k * 0.04 + edge(k))).flat();
+  assert.deepEqual([vs(lateEdge, house(40).map((f, k) => ({ ...f, tc: tc25(k + 25) }))).summary.offset], [-1], 'vs LTC: one frame late at and off the edge is -1');
+  // 15 ms after the edge is past LATCH_S: the previous frame there is a real -1.
+  const lateReply = Array.from({ length: 10 }, (_, k) => reply(...at25(k === 5 ? k - 1 : k), k * 0.04 + (k === 5 ? 0.015 : 0.02))).flat();
+  assert.deepEqual([vs(lateReply, L).summary.kind, vs(lateReply, L).summary.from, vs(lateReply, L).summary.to], ['mixed', -1, 0], 'vs LTC: an old frame 15 ms past the edge counts');
+  checks += 3;
+
+  const frozen = vs(deckRun(8, (k) => (k < 3 ? k : 3)), L);
+  assert.deepEqual([frozen.summary.kind, frozen.summary.frozenAt, frozen.summary.frozenFor], ['frozen', '10:00:00:03', 5], 'vs LTC: deck TC held while LTC runs is frozen');
+  assert.match(sonyLtcLine(frozen.summary), /^Deck TC frozen at 10:00:00:03 over 5 replies while house LTC ran/, 'vs LTC: frozen line');
+  assert.equal(sonyLtcBad(frozen.summary), true, 'vs LTC: frozen is bad');
+  // Polled four times a frame, an in-sync deck repeats its time; LTC moved under two frames: not frozen.
+  const fast = Array.from({ length: 12 }, (_, k) => reply(...at25(Math.floor(k / 4)), k * 0.01 + 0.002)).flat();
+  assert.deepEqual([vs(fast, L).summary.kind, vs(fast, L).summary.offset], ['constant', 0], 'vs LTC: fast polling of a running deck is not frozen');
+  checks += 4;
+
+  const drift = vs(deckRun(9, (k) => k - Math.floor(k / 3) + 25), house(40).map((f, k) => ({ ...f, tc: tc25(k + 25) })));
+  assert.deepEqual([drift.summary.kind, drift.summary.from, drift.summary.to], ['drifting', 0, -2], 'vs LTC: an offset that grows is drifting');
+  assert.match(sonyLtcLine(drift.summary), /^Deck TC drifting against house LTC: 0 → -2 frames over 9 replies/, 'vs LTC: drifting line');
+  const mixed = vs(deckRun(4, (k) => k + [0, 2, 0, -1][k] + 25), house(40).map((f, k) => ({ ...f, tc: tc25(k + 25) })));
+  assert.deepEqual([mixed.summary.kind, mixed.summary.from, mixed.summary.to], ['mixed', -1, 2], 'vs LTC: a spread offset is mixed');
+  checks += 3;
+
+  // 29.97 DF across the minute: LTC 00:00:59;28, ;29, 00:01:00;02, ;03; the deck one frame ahead.
+  const P = 1001 / 30000, DF = 0x40;
+  const dfLtc = ['00:00:59;28', '00:00:59;29', '00:01:00;02', '00:01:00;03'].map((tc, k) => ({ t: k * P, tc, drop: true, ok: true }));
+  const dfDeck = [...reply(0, 0, 59, 29, 0.015, DF), ...reply(0, 1, 0, 2, P + 0.015, DF), ...reply(0, 1, 0, 3, 2 * P + 0.015, DF)];
+  assert.deepEqual([vs(dfDeck, dfLtc, 30, true).summary.kind, vs(dfDeck, dfLtc, 30, true).summary.offset], ['constant', 1], 'vs LTC: 00:00:59;29 → 00:01:00;02 is one frame in drop frame');
+  assert.equal(vs(dfDeck, dfLtc, 30, false).summary.kind, 'mixed', 'vs LTC: the same counted non-drop is not one frame');
+  // Across midnight the short way: deck 00:00:00:00 against LTC 23:59:59:24 is +1.
+  const midnight = vs(reply(0, 0, 0, 0, 0.02), [{ t: 0, tc: '23:59:59:24', drop: false, ok: true }]);
+  assert.equal(midnight.summary.offset, 1, 'vs LTC: midnight wrap');
+  checks += 3;
+
+  // Frames 4–6 missing: those replies get no offset, the rest stay in sync.
+  const gap = vs(deckRun(10, (k) => k), house(20, [4, 5, 6]));
+  assert.deepEqual(gap.rows.map((r) => r.offset), [0, 0, 0, null, null, null, null, 0, 0, 0], 'vs LTC: replies in an LTC dropout have no offset');
+  assert.deepEqual([gap.rows[4].note, gap.rows[4].ltc], ['no LTC at this time', '–'], 'vs LTC: dropout row note');
+  assert.deepEqual([gap.summary.kind, gap.summary.offset, gap.summary.unmatched, sonyLtcBad(gap.summary)], ['constant', 0, 4, true], 'vs LTC: a dropout is bad');
+  assert.match(sonyLtcLine(gap.summary), /; 4 without an offset/, 'vs LTC: dropout count in the line');
+  // An unreadable LTC frame is a dropout too; so is a reply past the last frame's period.
+  const broken = L.map((f, k) => (k === 2 ? { ...f, ok: false } : f));
+  assert.equal(vs(deckRun(4, (k) => k), broken).rows[2].offset, null, 'vs LTC: a broken LTC frame gives no offset');
+  assert.equal(vs(deckRun(4, (k) => k), house(2)).rows[3].note, 'no LTC at this time', 'vs LTC: after LTC ends no offset');
+  checks += 6;
+
+  const noLtc = vs(deckRun(3, (k) => k), []);
+  assert.deepEqual([noLtc.summary.kind, sonyLtcLine(noLtc.summary), sonyLtcBad(noLtc.summary)], ['no-ltc', 'No house LTC decoded', false], 'vs LTC: no LTC frames');
+  const elsewhere = vs(deckRun(3, (k) => k).map((b) => ({ ...b, t: b.t + 5 })), L);
+  assert.deepEqual([elsewhere.summary.kind, sonyLtcLine(elsewhere.summary)], ['no-ltc', 'No house LTC at any of the 3 replies'], 'vs LTC: LTC never at a reply');
+  assert.equal(vs(tel([0x20, 0x01], 0), L).summary.kind, 'no-replies', 'vs LTC: no time replies');
+  // Timer-1 is the deck's own counter, not tape time.
+  assert.equal(vs(reply(10, 0, 0, 0, 0.02, 0, 0x00), L).summary.kind, 'no-replies', 'vs LTC: Timer-1 is not compared');
+  assert.equal(vs(reply(10, 0, 0, 0, 0.02, 0, 0x06), L).summary.kind, 'constant', 'vs LTC: VITC time is compared');
+  assert.equal(vs(tel([0x74, 0x04, 0x0A, 0, 0, 0x10], 0.02), L).rows[0].note, 'deck TC invalid', 'vs LTC: an invalid deck time has no offset');
+  checks += 6;
+
+  // decodeLtc times carry xorig, the serial bytes do not: inSerialTime takes it off.
+  const raw = { frames: [{ t: -0.46, tc: '01:00:00;02', drop: true, color: false, userBits: '00000000', ok: true, cont: true }], note: null, samplesPerCell: 10, bitRate: 2397.6, fps: 30000 / 1001, fpsLabel: '29.97 DF', direction: 'forward' as const };
+  const moved = inSerialTime(raw, -0.5);
+  assert.deepEqual([+moved.frames[0].t.toFixed(9), moved.frames[0].tc, moved.fps, moved.df], [0.04, '01:00:00;02', 30, true], 'inSerialTime: shift by -xorig, 29.97 DF counts at 30 DF');
+  assert.deepEqual([inSerialTime({ ...raw, fps: 24000 / 1001, fpsLabel: '23.976' }, 0).fps, inSerialTime({ ...raw, fps: 24000 / 1001, fpsLabel: '23.976' }, 0).df], [24, false], 'inSerialTime: 23.976 counts at 24');
+  assert.deepEqual([inSerialTime({ ...raw, frames: [], fps: null, fpsLabel: null, note: 'no-sync' }, 0).fps, inSerialTime({ ...raw, frames: [], fps: null, fpsLabel: null, note: 'no-sync' }, 0).note], [25, 'no-sync'], 'inSerialTime: no rate falls back to 25 and keeps the note');
+  checks += 3;
 }
 
 // --- connect with no device: only the desktop shell (no picker) reports it ----------------------

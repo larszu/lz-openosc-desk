@@ -31,6 +31,14 @@ export type Ltc = {
   fps: number | null; fpsLabel: string | null; direction: 'forward' | 'reverse' | null;
 };
 
+// What each note means to the person at the scope, for the LTC readout and the 9-pin comparison.
+export const LTC_NOTE: Record<LtcNote, string> = {
+  'no-signal': 'No signal: too few transitions in the record, or a swing of only a few ADC steps (lower volts/div).',
+  slow: 'Too few samples per bit cell (need about 10): use a faster timebase.',
+  'no-biphase': 'No biphase-mark pattern: is this LTC? Check the channel and its level.',
+  'no-sync': 'No sync word found: the record must cover at least one whole frame (40 ms at 25 fps).',
+};
+
 const SYNC = [0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1];
 const SYNC_REV = [...SYNC].reverse();
 // Under this a half cell is 4 samples or fewer; one sample of jitter then reads as the other length.

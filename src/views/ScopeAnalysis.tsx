@@ -2,7 +2,7 @@ import { clsx } from 'clsx';
 import { ChevronRight, FlaskConical } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { harmonics, minPeriods, type HarmonicNote } from '../analysis/harmonics';
-import { decodeLtc, type LtcNote } from '../analysis/ltc';
+import { decodeLtc, LTC_NOTE } from '../analysis/ltc';
 import { ripple } from '../analysis/ripple';
 import { fmtHz, fmtTime, fmtVolt, vdiv } from '../device';
 import { FFT_WINDOWS, type FftWindow, type Frame } from '../dsp';
@@ -22,12 +22,6 @@ const HARM_NOTE: Record<HarmonicNote, string> = {
   clipped: 'Signal clipped: the clipping itself makes harmonics. Raise volts/div.',
   aliased: 'Harmonics above half the sample rate are left out. Use a faster timebase to see them.',
   'adc-floor': 'ENOB above 7 bits measures the scope, not the signal: an ideal 8-bit ADC reaches 49.9 dB SINAD.',
-};
-const LTC_NOTE: Record<LtcNote, string> = {
-  'no-signal': 'No signal: too few transitions in the record, or a swing of only a few ADC steps (lower volts/div).',
-  slow: 'Too few samples per bit cell (need about 10): use a faster timebase.',
-  'no-biphase': 'No biphase-mark pattern: is this LTC? Check the channel and its level.',
-  'no-sync': 'No sync word found: the record must cover at least one whole frame (40 ms at 25 fps).',
 };
 
 const db = (v: number) => `${v.toFixed(1)} dB`;
