@@ -64,6 +64,6 @@ jobs:
           title="Upstream sync: Fyfar/openosc-panel ${{ steps.fetch.outputs.sha }}"
           if [ "${{ steps.merge.outputs.clean }}" = false ]; then why="Merge conflicts in:"; files=$(sed 's/^/- `/; s/$/`/' conflicts.txt); else why="The merge is clean but a gate (build, check or fallow) failed: see ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"; files=""; fi
           body=$(printf '%s\n%s\n\nMerge `upstream/main` (https://github.com/Fyfar/openosc-panel) into `main`, keep every feature of both sides, run the gates, merge when CI is green. %s new upstream commits.' "$why" "$files" "${{ steps.fetch.outputs.new }}")
-          gh label create upstream-sync -c 5319E7 -d "Merge from Fyfar/openosc-panel" 2>/dev/null || true
-          existing=$(gh issue list -l upstream-sync --state open --json number -q '.[0].number')
-          if [ -n "$existing" ]; then gh issue edit "$existing" --title "$title" --body "$body"; else gh issue create -l upstream-sync -l backlog -l priority --title "$title" --body "$body"; fi
+          gh label create -R "$GITHUB_REPOSITORY" upstream-sync -c 5319E7 -d "Merge from Fyfar/openosc-panel" 2>/dev/null || true
+          existing=$(gh issue list -R "$GITHUB_REPOSITORY" -l upstream-sync --state open --json number -q '.[0].number')
+          if [ -n "$existing" ]; then gh issue edit -R "$GITHUB_REPOSITORY" "$existing" --title "$title" --body "$body"; else gh issue create -R "$GITHUB_REPOSITORY" -l upstream-sync -l backlog -l priority --title "$title" --body "$body"; fi
