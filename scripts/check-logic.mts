@@ -21,10 +21,10 @@ import { ALGOS, analyze, clusters, csvField, diffCaptures, diffEmpty, exportCsv,
 import { parseHex, PASTE_LINE } from '../src/protocol/hex.ts';
 import { CAPTURE_FORMAT, CAPTURE_VERSION, captureLines, fromCapture, openCapture, toCapture } from '../src/protocol/capture.ts';
 import { noPortText } from '../src/link.ts';
-import { CATALOG, generatorGate, isWrite, pressKeyGate, scpiAllowed, scpiParts, validate, validateCall, writesBlocked } from '../src/mcp/tools.ts';
+import { CATALOG, generatorGate, isWrite, logArgs, pressKeyGate, scpiAllowed, scpiParts, validate, validateCall, writesBlocked } from '../src/mcp/tools.ts';
 import {
   captureView, downsample, fftView, frameSummary, harmonicsView, identifyResult, lineLevel, lineView, logDone, logStats, ltcView, packetsView,
-  rangeIndex, rippleView, scopeEdit, scopeView, spectrumColumns, toBase64, topPeaks, uartCfgFromArgs,
+  rangeIndex, rippleView, scopeEdit, scopeView, spectrumColumns, toBase64, topPeaks, uartBaud, uartCfgFromArgs,
 } from '../src/mcp/shape.ts';
 import { agentActive, LOG_MAX, SEEN_MS, withEntry, type AgentLogEntry } from '../src/mcp/state.ts';
 import { xZoomed } from '../src/zoom.ts';
@@ -3180,7 +3180,10 @@ for (const [type, volts, junction, what] of [
   assert.equal(call({ text: '{}', name: 'a.json', protocol: 'visca' }), null, 'validateCall: open_capture as forwarded');
   assert.equal(call({ path: '/a.json' }), 'missing argument: text', 'validateCall: a path never reaches the renderer');
   assert.equal(validateCall('fft', { channel: 3 }).hasOwnProperty('error'), true, 'validateCall: other tools as validate');
-  checks += 21;
+  assert.deepEqual(logArgs('open_capture', { text: 'x'.repeat(5000), name: 'a.json' }), { text: '<5000 chars>', name: 'a.json' }, 'logArgs: the agent log keeps the length, not the file');
+  assert.deepEqual(logArgs('interpret', { hex: 'ff' }), { hex: 'ff' }, 'logArgs: other tools as sent');
+  assert.equal(logArgs('open_capture', null), null, 'logArgs: no arguments');
+  checks += 24;
 
   // identify (#111): store defaults are not a device.
   type Ident = Parameters<typeof identifyResult>[0];
@@ -3270,6 +3273,11 @@ for (const [type, volts, junction, what] of [
   const line = decodeLine({ line: 'CH1', volts: wire, dt }, uartCfgFromArgs({}, baud), lineLevel(wire, {}));
   const view = lineView(line, 8, 4);
   assert.deepEqual([view.bytes_total, view.bytes.map((b) => b.hex), view.errors], [6, ['81', '01', '04', '00'], { framing: 0, parity: 0, break: 0 }], 'lineView: bytes as hex, capped');
+  const idle = { line: 'CH1', volts: new Float32Array(wire.length).fill(3.3), dt };
+  assert.deepEqual(uartBaud({}, [idle, { ...line, line: 'CH2', volts: wire, dt }]), { baud: 9600, measured: 9602, measured_on: 'CH2' }, 'uartBaud: auto skips an idle first line');
+  assert.match((uartBaud({}, [idle]) as { error: string }).error, /too few edges on CH1/, 'uartBaud: an idle line alone');
+  assert.deepEqual(uartBaud({ baud: 38400 }, [idle]), { baud: 38400 }, 'uartBaud: a given rate');
+  checks += 3;
   const pk = packetsView(interpret('visca', line.bytes, baud), 10);
   assert.deepEqual([pk.total, pk.packets[0].bytes, pk.packets[0].check, typeof pk.packets[0].t], [1, '81 01 04 00 02 ff', 'ok', 'number'], 'packetsView: the telegram');
   checks += 8;

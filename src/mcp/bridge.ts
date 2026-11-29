@@ -9,7 +9,7 @@ import { ripple } from '../analysis/ripple';
 import { ampLimit, dmmBase, DMM_FUNCS, FW, fwHas, genMaxHz, MODELS, PROFILE_OF, TIMEBASES, vdiv, type FwFeature, type Profile } from '../device';
 import { parseDecodeCsv, parseDecodeResult } from '../decode/devcsv';
 import { setupFromArgs } from '../decode/setup';
-import { autoBaud, autoLevels, decodeLine, levels, lineSources, type LineSource, type SourceMode } from '../decode/uart';
+import { decodeLine, lineSources, type LineSource, type SourceMode } from '../decode/uart';
 import type { FftSpan, FftWindow, Frame } from '../dsp';
 import type { Folder } from '../files';
 import { applySetup, decodeData, ensureSetupProbe, fetchRecord, gunzip, listFolder, pressKey, readFile, setMode } from '../io';
@@ -25,10 +25,10 @@ import type { ProtoId } from '../protocol/types';
 import { useDev, type State } from '../store';
 import {
   captureView, fftView, frameSummary, harmonicsView, identifyResult, lineLevel, lineView, logDone, logStats, ltcView, measView, packetsView,
-  rangeIndex, rippleView, SCOPE_READBACK, scopeEdit, scopeView, toBase64, uartCfgFromArgs, type Sample,
+  rangeIndex, rippleView, SCOPE_READBACK, scopeEdit, scopeView, toBase64, uartBaud, uartCfgFromArgs, type Sample,
 } from './shape';
 import { logCall, useAgent, type McpInfo } from './state';
-import { CATALOG, DMM_LOG_MAX_N, FILE_MAX_BYTES, generatorGate, isWrite, pressKeyGate, scpiAllowed, validateCall, writesBlocked, type Args, type Tool } from './tools';
+import { CATALOG, DMM_LOG_MAX_N, FILE_MAX_BYTES, generatorGate, isWrite, logArgs, pressKeyGate, scpiAllowed, validateCall, writesBlocked, type Args, type Tool } from './tools';
 
 type Content = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string };
 export type ToolResult = { content: Content[]; isError?: boolean };
@@ -238,24 +238,17 @@ async function analysesTool(a: Args): Promise<Out> {
   return { data: { ...base, window: win, ...harmonicsView(h) } };
 }
 
-// The rate to decode at: the agent's, or measured on the first line as the panel's Auto button does.
-function uartBaud(a: Args, first: LineSource): { baud: number; measured?: number } {
-  if (a.baud !== undefined && a.baud !== 'auto') return { baud: a.baud as number };
-  const lv = lineLevel(first.volts, a) ?? autoLevels(first.volts);
-  const got = autoBaud(levels(first.volts, lv.threshold, lv.hysteresis, a.inverted === true), first.dt);
-  if (!got) throw new ToolError(`Auto baud: too few edges on ${first.line}. Give baud, or check the source and that the line carries traffic.`);
-  return { baud: got.baud, measured: Math.round(got.measured) };
-}
-
 async function decodeUartTool(a: Args): Promise<Out> {
   needProfile('DS1052');
   const frames = await fetchRecord();
   let sources: LineSource[];
   try { sources = lineSources(frames, (a.source as SourceMode | undefined) ?? 'duplex'); } catch (e) { throw new ToolError(errText(e)); }
-  const rate = uartBaud(a, sources[0]), cfg = uartCfgFromArgs(a, rate.baud);
+  const rate = uartBaud(a, sources);
+  if ('error' in rate) throw new ToolError(rate.error);
+  const cfg = uartCfgFromArgs(a, rate.baud);
   const lines = sources.map((src) => decodeLine(src, cfg, lineLevel(src.volts, a)));
   const max = (a.max_bytes as number | undefined) ?? 2000;
-  const out = { baud: rate.baud, ...(rate.measured !== undefined ? { measured_baud: rate.measured } : {}), frame: `${cfg.bits}${cfg.parity}${cfg.stop}`, inverted: cfg.inverted, lines: lines.map((l) => lineView(l, cfg.bits, max)) };
+  const out = { baud: rate.baud, ...('measured' in rate ? { measured_baud: rate.measured, measured_on: rate.measured_on } : {}), frame: `${cfg.bits}${cfg.parity}${cfg.stop}`, inverted: cfg.inverted, lines: lines.map((l) => lineView(l, cfg.bits, max)) };
   if (a.interpret === undefined) return { data: out };
   const bytes = lines.flatMap((l) => l.bytes);
   return { data: { ...out, interpret: { protocol: a.interpret, ...packetsView(interpretBytes(a.interpret as ProtoId, bytes, rate.baud), 2000) } } };
@@ -449,7 +442,7 @@ const brief = (v: unknown) => { const s = JSON.stringify(v) ?? ''; return s.leng
 export async function runTool(name: string, rawArgs: unknown): Promise<ToolResult> {
   const at = Date.now(), sent: string[] = [];
   const fail = (error: string): ToolResult => {
-    logCall({ at, tool: name, args: rawArgs, sent, error });
+    logCall({ at, tool: name, args: logArgs(name, rawArgs), sent, error });
     return { content: [text(error)], isError: true };
   };
   const v = validateCall(name, rawArgs);
@@ -459,7 +452,7 @@ export async function runTool(name: string, rawArgs: unknown): Promise<ToolResul
   try {
     const out = await HANDLERS[name](v.args, sent);
     const data = sent.length ? { sent, ...(out.data as object) } : out.data;
-    logCall({ at, tool: name, args: v.args, sent, result: brief(data) });
+    logCall({ at, tool: name, args: logArgs(name, v.args), sent, result: brief(data) });
     return { content: [text(JSON.stringify(data)), ...(out.image ? [{ type: 'image' as const, data: out.image, mimeType: 'image/png' }] : [])] };
   } catch (e) {
     return fail(e instanceof ToolError ? e.message : `${name} failed: ${errText(e)}`);

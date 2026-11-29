@@ -219,6 +219,13 @@ export function validate(name: string, args: unknown): Checked {
   return t ? against(name, t.inputSchema, args) : { error: `Unknown tool: ${name}` };
 }
 
+// The arguments as the agent log keeps them: a forwarded file's text (up to 8 MB) as its length, since
+// the panel stringifies every entry's args on each render.
+export function logArgs(name: string, args: unknown): unknown {
+  if (!FORWARDED[name] || typeof args !== 'object' || args === null || typeof (args as Args).text !== 'string') return args;
+  return { ...(args as Args), text: `<${((args as Args).text as string).length} chars>` };
+}
+
 // What the renderer receives: a forwarded tool's arguments as main rewrote them, the others as sent.
 export const validateCall = (name: string, args: unknown): Checked => (FORWARDED[name] ? against(name, FORWARDED[name], args) : validate(name, args));
 

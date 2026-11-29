@@ -5,7 +5,7 @@ import { clippedOf, HARMONIC_NOTE, type Harmonics } from '../analysis/harmonics'
 import { LTC_NOTE, type Ltc } from '../analysis/ltc';
 import { RIPPLE_AC_HINT, type Ripple } from '../analysis/ripple';
 import type { SerialByte } from '../decode/bytes';
-import { autoLevels, fmtByte, type Level, type LineResult, type UartCfg } from '../decode/uart';
+import { autoBaud, autoLevels, fmtByte, levels, type Level, type LineResult, type LineSource, type UartCfg } from '../decode/uart';
 import { FW, fwHas, PROBES, TIMEBASES, VDIV_MV, type FwFeature } from '../device';
 import {
   extent, fftNotes, fftNoteText, fftSpanHz, findPeak, MIN_FFT_SAMPLES, peakIn, spectrumOf,
@@ -274,6 +274,19 @@ export function uartCfgFromArgs(a: Args, baud: number): LineCfg {
     baud, bits: ((a.bits as number | undefined) ?? 8) as UartCfg['bits'], parity: PARITY[(a.parity as string | undefined) ?? 'none'],
     stop: ((a.stop as number | undefined) ?? 1) as UartCfg['stop'], inverted: a.inverted === true,
   };
+}
+
+// The rate to decode at: the agent's, or measured as the panel's Auto button does. The panel measures the
+// first line only; an agent cannot see that CH1 sits idle while CH2 talks, so the first line with
+// enough edges counts.
+export function uartBaud(a: Args, sources: LineSource[]): { baud: number } | { baud: number; measured: number; measured_on: string } | { error: string } {
+  if (a.baud !== undefined && a.baud !== 'auto') return { baud: a.baud as number };
+  for (const src of sources) {
+    const lv = lineLevel(src.volts, a) ?? autoLevels(src.volts);
+    const got = autoBaud(levels(src.volts, lv.threshold, lv.hysteresis, a.inverted === true), src.dt);
+    if (got) return { baud: got.baud, measured: Math.round(got.measured), measured_on: src.line };
+  }
+  return { error: `Auto baud: too few edges on ${sources.map((s) => s.line).join(' or ')}. Give baud, or check the source and that the line carries traffic.` };
 }
 
 // A line's level: Auto (null) unless the agent gave one; a missing half comes from the signal.
