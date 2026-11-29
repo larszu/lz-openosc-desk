@@ -4,6 +4,7 @@
 // Rows are keyed by camera address alone, as parseVisca's `asked` map is: commands (TX) and replies
 // (RX) usually sit on two lines, or both on one shared RS-485 line, so a line is not a camera.
 import { hexOf, hx } from './frame';
+import { applyPatch, recentFields } from './statefields';
 import { TSL_RECENT } from './tsl';
 import type { Packet } from './types';
 import { nib4, s16 } from './visca';
@@ -71,20 +72,6 @@ const empty = (cam: number): Slot => ({
   cam, power: null, zoom: null, focus: null, focusMode: null, panTilt: null, lastPreset: null, lastError: null, changedAt: null, at: {},
 });
 
-// A field changes when its value differs from the stored one, first value included: unlike a TSL
-// row (which appears with its state), a camera row exists before anything is known about it.
-function apply(s: Slot, patch: Patch, t: number, n: number): boolean {
-  let any = false;
-  for (const [f, v] of Object.entries(patch) as [ViscaField, unknown][]) {
-    if (JSON.stringify(s[f]) === JSON.stringify(v)) continue;
-    Object.assign(s, { [f]: v });
-    s.at[f] = n;
-    any = true;
-  }
-  if (any) s.changedAt = t;
-  return any;
-}
-
 // One good VISCA packet: the camera it concerns (1..7) and what it sets. A command to a camera
 // records an inquiry or yields its defined outcome; a reply is read by that camera's last inquiry.
 // null: broadcast, another address, or not a VISCA telegram.
@@ -114,9 +101,9 @@ export function viscaState(packets: Packet[], recent = TSL_RECENT): ViscaCamStat
     const u = patchOf(p, asked);
     if (!u) continue;
     const s = rows.get(u.cam) ?? rows.set(u.cam, empty(u.cam)).get(u.cam)!;
-    if (u.patch && apply(s, u.patch, p.t, n + 1)) n++;
+    if (u.patch && applyPatch(s, u.patch, p.t, n + 1)) n++;
   }
   return [...rows.values()].sort((a, b) => a.cam - b.cam).map(({ at, ...r }) => ({
-    ...r, changed: new Set((Object.keys(at) as ViscaField[]).filter((f) => n - (at[f] ?? -Infinity) < recent)),
+    ...r, changed: recentFields(at, n, recent),
   }));
 }

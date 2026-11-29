@@ -20,6 +20,7 @@ import { useDev } from '../store';
 import { Btn, Panel, Select } from '../ui';
 import { ExploreSection } from './ExploreSection';
 import { RdmTable } from './RdmTable';
+import { PelcoTable } from './PelcoTable';
 import { ViscaTable } from './ViscaTable';
 import { IdentifyBar } from './IdentifyBar';
 import { SonyTcLine } from './SonyTcLine';
@@ -132,6 +133,7 @@ export const ProtocolPanel = memo(function ProtocolPanel(live: { streams: Stream
         {proto === 'dmx' && <RdmTable packets={packets} />}
         {TSL_CHOICES.has(proto) && <TslTable packets={packets} />}
         {proto === 'visca' && <ViscaTable packets={packets} />}
+        {(proto === 'pelcod' || proto === 'pelcop') && <PelcoTable packets={packets} />}
       </div>
     </Panel>
   );
