@@ -8,9 +8,10 @@ import { PASTE_LINE } from './hex';
 import { SONY9_BYTE_GAP_S, SONY9_LINE } from './sony9';
 import type { Packet } from './types';
 
-// Longest time from the end of a command to the deck's first reply byte: "The slave should return a
-// response within 9 msec" (Sony 9-pin protocol text as published by Drastic / belle-nuit.com "9pin",
-// section Communication Protocol). Commonly published, not confirmed against 9-967-242-01.
+// Longest time from the end of a command to the deck's first reply byte: "A DEVICE, following
+// receipt of a COMMAND block from the CONTROLLER, shall transmit a response within 9 msec"; the
+// controller gives up after 10 msec. Sony 9-967-242-01 (1989), section 4 "Communication Protocol",
+// item (4), page 4.
 const SONY9_REPLY_S = 9e-3;
 
 const TIMING_NOTE = {

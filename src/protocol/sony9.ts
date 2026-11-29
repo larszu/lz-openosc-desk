@@ -8,10 +8,11 @@ import type { Packet, PacketKind } from './types';
 
 export const SONY9_LINE = { baud: 38400, frame: '8O1' } as const;
 
-// Longest pause between two bytes of one command block: "The master must also insure that no more
-// than 10 msec lapses between bytes in a command block" (Sony 9-pin protocol text as published by
-// Drastic / belle-nuit.com "9pin"). Commonly published, not confirmed against 9-967-242-01. A deck
-// waits this long for the rest of a telegram, so a shorter pause is not the end of one.
+// Longest pause between two bytes of one command block: "The CONTROLLER shall not interrupt
+// transmission of a byte in a COMMAND block for more than 10 msec"; a deck that sees a longer one
+// voids the block and answers NAK (TIME OUT). Sony 9-967-242-01 (1989), section 4 "Communication
+// Protocol", item (3), page 4. A deck waits this long for the rest of a telegram, so a shorter
+// pause is not the end of one.
 export const SONY9_BYTE_GAP_S = 10e-3;
 
 // Keyed by group (CMD1 >> 4) and CMD2: the data count is not part of a command's identity

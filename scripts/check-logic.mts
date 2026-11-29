@@ -1250,6 +1250,24 @@ for (const [s, want, what] of [
   const cs = parseDmx(sb(`BRK ${h2(dub)} ${h2(sumBad)}`))[1];
   assert.deepEqual([cs.check, cs.detail, /^checksum 0x[0-9A-F]{4}, expected 0x[0-9A-F]{4}$/.test(cs.err ?? '')], ['bad', 'collision', true], 'rdm response checksum bad');
   assert.deepEqual(parseDmx(sb(`BRK ${h2(dub)} 12 34`)).map((q) => [q.kind, q.err]), [['data', undefined], ['unknown', 'bytes after the RDM message, no BREAK']], 'rdm: stray bytes after a message');
+  // The instrument's DMX512 decoder has no slot timeout: the answer arrives as more slots of the
+  // request's row, and a framing error ends the row (status FE, flag FRAMING) and drops that slot.
+  const dmxCsv = (rows: { id: string; data: number[]; endS: number; flags?: string }[]) => parseDecodeCsv([
+    '# format=openosc-decode-events-csv-v3', '# protocol=dmx512', '# fs_numerator=10000000', '# fs_denominator=1', '# record_samples=100000',
+    'event_index,group,cont,group_last,start_s,end_s,kind,status,flags,id_hex,data_hex,dmx_first_slot,break_s,mab_s',
+    ...rows.map((r, k) => `${k},${k},0,1,${0.001 + k * 0.01},${r.endS + k * 0.01},dmx_packet,${r.flags ? 'FE' : 'ok'},${r.flags ?? ''},${r.id},${h2(r.data)},1,0.000092,0.000012`),
+  ].join('\r\n') + '\r\n');
+  const devDub = parseDmx(eventBytes(dmxCsv([{ id: 'CC', data: [...dub.slice(1), ...dubReply(fix, 7)], endS: 0.004 }]), 'DMX'));
+  assert.deepEqual(devDub.map((q) => [q.name, q.check, q.detail.split(' · ')[0]]), [['RDM', 'ok', 'Discovery'], ['Discovery response', 'ok', 'UID 4C5A:12345678']], 'device CSV: DUB and its answer split');
+  near(devDub[1].t, 0.004 - 24 * 44e-6, 1e-9, 'device CSV: the answer is timed back from the row end, after its turnaround');
+  near(devDub[0].t, 0.001, 1e-12, 'device CSV: the request is timed at its BREAK');
+  const devColl = parseDmx(eventBytes(dmxCsv([{ id: 'CC', data: [...dub.slice(1), ...both.slice(0, 10)], endS: 0.004, flags: 'FRAMING' }]), 'DMX'));
+  assert.deepEqual(devColl.map((q) => [q.name, q.check, q.detail.split(' · ')[0]]), [['RDM', 'ok', 'Discovery'], ['Discovery response', 'bad', 'collision']], 'device CSV: a framing error after the DUB is a collision');
+  const devFirst = parseDmx(eventBytes(dmxCsv([{ id: 'CC', data: dub.slice(1), endS: 0.004, flags: 'FRAMING' }]), 'DMX'));
+  assert.deepEqual(devFirst.map((q) => [q.name, q.detail]), [['RDM', devFirst[0].detail], ['Discovery response', 'collision']], 'device CSV: a collision on the first answer byte still shows');
+  const devNull = parseDmx(eventBytes(dmxCsv([{ id: '00', data: [0x10, 0x20], endS: 0.0015, flags: 'FRAMING' }, { id: '00', data: [0x10, 0x20, 0x30], endS: 0.0015 }]), 'DMX'));
+  assert.deepEqual([devNull[0].check, devNull[0].err, dmxSlots(devNull)!.count], ['bad', 'framing error at slot 3: packet ends there', 3], 'device CSV: an FE NULL packet is bad and left out of the universe');
+  checks += 7;
   const uni = dmxSlots(parseDmx(sb(`BRK 00 01 02 BRK ${h2(dub)} ${h2(dubReply(fix, 7))} BRK 00 10 20 30`)))!;
   assert.deepEqual([uni.count, uni.slots, [...uni.changed]], [3, [0x10, 0x20, 0x30], [1, 2, 3]], 'dmx universe after a discovery exchange');
   const info = parseDmx(sb(`BRK ${h2(rdmMsg(fix, ctl, 0x20, 0x0060, []))} BRK ${h2(rdmMsg(ctl, fix, 0x21, 0x0060, Array(19).fill(0), 0x00))}`));
