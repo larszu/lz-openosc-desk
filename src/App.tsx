@@ -1,7 +1,7 @@
 import { clsx } from 'clsx';
 import {
   Activity, AudioWaveform, Binary, Camera, ChartSpline, Check, Download, Gauge, Info, Loader2, Lock, LockOpen, LogOut,
-  MoreVertical, Palette, RefreshCw, RotateCcw, ShieldAlert, SquareTerminal, TriangleAlert, Usb, X,
+  FolderOpen, MoreVertical, Palette, RefreshCw, RotateCcw, ShieldAlert, SquareTerminal, TriangleAlert, Usb, X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
@@ -16,6 +16,7 @@ import { Scope } from './views/Scope';
 import { Generator } from './views/Generator';
 import { Bode } from './views/Bode';
 import { Decoder } from './views/Decoder';
+import { Files } from './views/Files';
 
 const TABS: { id: Mode; label: string; icon: React.ReactNode }[] = [
   { id: 'dmm', label: 'Multimeter', icon: <Gauge size={15} /> },
@@ -23,6 +24,7 @@ const TABS: { id: Mode; label: string; icon: React.ReactNode }[] = [
   { id: 'decode', label: 'Decoder', icon: <Binary size={15} /> },
   { id: 'gen', label: 'Generator', icon: <AudioWaveform size={15} /> },
   { id: 'bode', label: 'Bode', icon: <ChartSpline size={15} /> },
+  { id: 'files', label: 'Files', icon: <FolderOpen size={15} /> },
 ];
 
 export function App() {
@@ -43,6 +45,7 @@ export function App() {
           {mode === 'gen' && <Generator />}
           {mode === 'bode' && <Bode />}
           {mode === 'decode' && <Decoder />}
+          {mode === 'files' && <Files />}
           {link === 'switching' && <SwitchingOverlay />}
         </main>
         {consoleOpen && <Console />}

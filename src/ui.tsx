@@ -222,3 +222,13 @@ export function Slider({ label, value, min, max, step, show, onChange, color }: 
     </label>
   );
 }
+
+// A view's whole-page state: waiting, off, or not available.
+export function Empty({ icon, text, sub }: { icon: ReactNode; text: string; sub?: string }) {
+  return (
+    <div className="flex min-h-64 flex-col items-center justify-center gap-2 rounded-lg border border-border bg-panel p-8 text-center">
+      <div className="flex items-center gap-2 text-sm font-semibold text-fg">{icon} {text}</div>
+      {sub && <p className="text-xs text-muted">{sub}</p>}
+    </div>
+  );
+}
