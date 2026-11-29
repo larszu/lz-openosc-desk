@@ -47,7 +47,7 @@ export const telegrams = (bytes: SerialByte[], byteS: number) =>
 // One packet a decoder found in a telegram: bytes [from, to) and what they mean.
 export type Draft = {
   from: number; to: number; kind: PacketKind; name: string; detail: string;
-  check: Packet['check']; err?: string; proto?: ProtoId;
+  check: Packet['check']; err?: string; proto?: ProtoId; info?: string;
 };
 
 // Drafts to packets. A character the UART received with a framing or parity error makes its packet
@@ -61,6 +61,7 @@ export function toPackets(proto: ProtoId, tel: SerialByte[], drafts: Draft[]): P
     return {
       t: part[0].t, line: part[0].line, bytes: part.map((b) => b.value), proto: d.proto ?? proto,
       kind: d.kind, name: d.name, detail: d.detail, check: lineErr ? 'bad' : d.check, ...(err ? { err } : {}),
+      ...(d.info ? { info: d.info } : {}),
     };
   });
 }
