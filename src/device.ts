@@ -94,7 +94,8 @@ export function fwAtLeast(fw: string | undefined, min: string): boolean {
 // The oldest firmware the panel supports and the first firmware of each gated feature.
 // desktop: WAV:FRAM?, WAV:POIN:MODE PEAK, WAV:MEAS?, MMEM (firmware docs/SCPI_DESKTOP.md).
 // dacCap: a limit, not a feature (genMaxHz). qualTrig: TRIG:MODE PULS/RUNT/SLOP and their settings.
-export const FW = { min: '0.21.4', dacCap: '0.21.8', desktop: '0.21.9', qualTrig: '0.21.19' } as const;
+// panelKeys: SYSTem:KEY, a panel key pressed over SCPI (src/panel.ts).
+export const FW = { min: '0.21.4', dacCap: '0.21.8', desktop: '0.21.9', panelKeys: '0.21.15', qualTrig: '0.21.19' } as const;
 export type FwFeature = keyof typeof FW;
 // Below the minimum or unreadable: no gated feature at all.
 export const fwHas = (fw: string | undefined, f: FwFeature) => fwAtLeast(fw, FW.min) && fwAtLeast(fw, FW[f]);

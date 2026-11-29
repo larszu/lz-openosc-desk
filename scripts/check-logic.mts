@@ -21,6 +21,7 @@ import { parseHex, PASTE_LINE } from '../src/protocol/hex.ts';
 import { CAPTURE_FORMAT, CAPTURE_VERSION, captureLines, fromCapture, openCapture, toCapture } from '../src/protocol/capture.ts';
 import { noPortText } from '../src/link.ts';
 import { hexBaud, offlineTabs, shellFor } from '../src/offline.ts';
+import { holdMs, keyCommand, keyForEvent, mirrorDelay, needsConfirm, PANEL_KEYS } from '../src/panel.ts';
 import { interpret, PROTOCOLS } from '../src/protocol/index.ts';
 import { parsePelcoD } from '../src/protocol/pelcod.ts';
 import { parsePelcoP } from '../src/protocol/pelcop.ts';
@@ -2633,6 +2634,57 @@ for (const [s, want, what] of [
     checks += 3;
   }
   checks++;
+}
+
+// --- remote panel (src/panel.ts, #7): SYST:KEY commands, confirms, shortcuts, mirror pacing ----------
+{
+  assert.equal(keyCommand('F1', false), 'SYST:KEY F1', 'keyCommand: short press uses the default 100 ms hold');
+  assert.equal(keyCommand('F1', true), 'SYST:KEY F1,1500', 'keyCommand: long press past HoldMs (1 s)');
+  assert.equal(keyCommand('AUTO', true), 'SYST:KEY AUTO,2200', 'keyCommand: AUTO long past LongHoldMs (2 s)');
+  assert.equal(keyCommand('REL', true), 'SYST:KEY REL,2200', 'keyCommand: REL long past LongHoldMs (2 s)');
+  assert.equal(keyCommand('UP', false, 30), 'SYST:KEY UP,30', 'keyCommand: KeyMinMs accepted');
+  assert.equal(keyCommand('UP', false, 10000), 'SYST:KEY UP,10000', 'keyCommand: KeyMaxMs accepted');
+  for (const ms of [29, 10001, 0, 150.5, NaN]) assert.throws(() => keyCommand('F2', true, ms), RangeError, `keyCommand: ${ms} ms rejected`);
+  checks += 11;
+
+  assert.equal(needsConfirm('REL', holdMs('REL', false)), null, 'needsConfirm: REL short press');
+  assert.equal(needsConfirm('REL', 100), null, 'needsConfirm: REL 100 ms');
+  assert.match(needsConfirm('REL', 1000) ?? '', /power the device off/, 'needsConfirm: REL 1 s may power off');
+  assert.match(needsConfirm('REL', 1500) ?? '', /power the device off/, 'needsConfirm: REL 1.5 s may power off');
+  assert.match(needsConfirm('REL', holdMs('REL', true)) ?? '', /power the device off/, 'needsConfirm: REL long press');
+  assert.match(needsConfirm('MODE', 100) ?? '', /reconnect USB/, 'needsConfirm: MODE may reconnect');
+  assert.equal(needsConfirm('F1', 1500), null, 'needsConfirm: F1 long');
+  assert.equal(needsConfirm('AUTO', 2200), null, 'needsConfirm: AUTO long');
+  checks += 8;
+
+  const ev = (key: string, code: string, more: Partial<Parameters<typeof keyForEvent>[0]> = {}) => keyForEvent({ key, code, shiftKey: false, inInput: false, ...more });
+  assert.deepEqual(ev('F1', 'F1'), { key: 'F1', long: false }, 'keyForEvent: F1');
+  assert.deepEqual(ev('ArrowUp', 'ArrowUp'), { key: 'UP', long: false }, 'keyForEvent: ArrowUp');
+  assert.deepEqual(ev('ArrowUp', 'ArrowUp', { shiftKey: true }), { key: 'UP', long: true }, 'keyForEvent: Shift+ArrowUp is long');
+  assert.deepEqual(ev('M', 'KeyM', { shiftKey: true }), { key: 'MENU', long: true }, 'keyForEvent: Shift+M by code');
+  assert.deepEqual([ev('h', 'KeyH')?.key, ev('a', 'KeyA')?.key, ev('ArrowLeft', 'ArrowLeft')?.key], ['HOLD', 'AUTO', 'LEFT'], 'keyForEvent: H, A, ArrowLeft');
+  assert.equal(ev('F1', 'F1', { inInput: true }), null, 'keyForEvent: typed into a field');
+  assert.equal(ev('ArrowUp', 'ArrowUp', { inInput: true, shiftKey: true }), null, 'keyForEvent: Shift+arrow in a field');
+  assert.equal(ev('a', 'KeyA', { metaKey: true }), null, 'keyForEvent: Cmd+A stays the app\'s');
+  assert.equal(ev('F1', 'F1', { repeat: true }), null, 'keyForEvent: auto-repeat presses nothing');
+  assert.equal(ev('x', 'KeyX'), null, 'keyForEvent: unmapped key');
+  assert.equal(ev('Enter', 'Enter'), null, 'keyForEvent: Enter unmapped');
+  const mapped = ['F1', 'F2', 'F3', 'F4', 'F5', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'r', 'R', 'KeyR', 'o', 'KeyO', 'Escape', 'Delete']
+    .flatMap((k) => [ev(k, k)?.key, ev(k, k, { shiftKey: true })?.key]);
+  assert.ok(!mapped.includes('REL') && !mapped.includes('MODE'), 'keyForEvent: never REL or MODE');
+  assert.ok(PANEL_KEYS.every((k) => (k.id === 'REL' || k.id === 'MODE') === (k.shortcut === null)), 'PANEL_KEYS: only REL and MODE lack a shortcut');
+  assert.equal(PANEL_KEYS.length, 13, 'PANEL_KEYS: the 13 keys SYST:KEY knows');
+  checks += 14;
+
+  assert.equal(mirrorDelay(10, false), 1000, 'mirrorDelay: 1 s floor');
+  assert.equal(mirrorDelay(400, false), 1600, 'mirrorDelay: 4x a slow fetch');
+  assert.equal(mirrorDelay(100, true), 2000, 'mirrorDelay: 2 s floor while the scope is live');
+  assert.equal(mirrorDelay(800, true), 3200, 'mirrorDelay: 4x the fetch over the scope floor');
+  assert.equal(mirrorDelay(NaN, false), 1000, 'mirrorDelay: unknown fetch time');
+  assert.equal(fwHas('0.21.14', 'panelKeys'), false, 'fwHas: no SYST:KEY on 0.21.14');
+  assert.equal(fwHas('0.21.15', 'panelKeys'), true, 'fwHas: SYST:KEY from 0.21.15');
+  assert.equal(fwHas('0.21.19', 'panelKeys'), true, 'fwHas: SYST:KEY on 0.21.19');
+  checks += 8;
 }
 
 console.log(`check-logic: ${checks} checks passed`);

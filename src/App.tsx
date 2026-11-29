@@ -1,7 +1,7 @@
 import { clsx } from 'clsx';
 import {
   Activity, AudioWaveform, Binary, Camera, ChartSpline, Check, Download, Gauge, Info, Loader2, Lock, LockOpen, LogOut,
-  FolderOpen, MoreVertical, Palette, RefreshCw, RotateCcw, ShieldAlert, SquareTerminal, TriangleAlert, Usb, X,
+  FolderOpen, Gamepad2, MoreVertical, Palette, RefreshCw, RotateCcw, ShieldAlert, SquareTerminal, TriangleAlert, Usb, X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
@@ -19,6 +19,7 @@ import { Bode } from './views/Bode';
 import { Decoder } from './views/Decoder';
 import { Files } from './views/Files';
 import { ProtocolPanel } from './views/ProtocolPanel';
+import { RemotePanel } from './views/RemotePanel';
 
 const TABS: { id: Mode; label: string; icon: React.ReactNode }[] = [
   { id: 'dmm', label: 'Multimeter', icon: <Gauge size={15} /> },
@@ -35,6 +36,7 @@ export function App() {
   const shot = useDev((s) => s.shot);
   const consoleOpen = useDev((s) => s.console);
   const offline = useDev((s) => s.offline);
+  const panelOpen = useDev((s) => s.panel);
 
   const tabs = offlineTabs(link, offline);
   if (tabs === 'protocol') return <><OfflineShell /><FwDialog /><ErrorToast /><UpdateToast /></>;
@@ -53,6 +55,7 @@ export function App() {
           {mode === 'files' && <Files />}
           {link === 'switching' && <SwitchingOverlay />}
         </main>
+        {panelOpen && <RemotePanel />}
         {consoleOpen && <Console />}
       </div>
       <StatusBar />
@@ -64,8 +67,8 @@ export function App() {
 }
 
 function Header() {
-  const { mode, remote, set, link, profile, idn, model, console: con } = useDev(useShallow((s) => ({
-    mode: s.mode, remote: s.remote, set: s.set, link: s.link, profile: s.profile, idn: s.idn, model: s.model, console: s.console,
+  const { mode, remote, set, link, profile, idn, model, console: con, panel } = useDev(useShallow((s) => ({
+    mode: s.mode, remote: s.remote, set: s.set, link: s.link, profile: s.profile, idn: s.idn, model: s.model, console: s.console, panel: s.panel,
   })));
   const gen = useDev((s) => s.gen);
   const [menu, setMenu] = useState(false);
@@ -118,6 +121,7 @@ function Header() {
           {remote ? <Lock size={13} /> : <LockOpen size={13} />} {remote ? 'Remote' : 'Local'}
         </Btn>
         <Btn onClick={() => set({ shot: true })} title="Device screenshot (DISP:DATA?)"><Camera size={14} /></Btn>
+        <Btn active={panel} onClick={() => set({ panel: !panel })} title="Remote panel (SYST:KEY, DISP:DATA?)"><Gamepad2 size={14} /></Btn>
         <Btn active={con} onClick={() => set({ console: !con })} title="SCPI console"><SquareTerminal size={14} /></Btn>
         <ThemePicker />
         <div className="relative">

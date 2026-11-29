@@ -9,6 +9,7 @@ import { applying, ctl, current, errText, fail, get, type Key, lastSent, link, l
 import { decodeLoop } from './decode';
 import { dmmLoop, flushDmm, stopDmmLog } from './dmm';
 import { flushGen, readGen } from './gen';
+import { readScreen } from './panel';
 import { flushScope, forgetWav, scopeLoop } from './scope';
 
 export { download } from './core';
@@ -18,6 +19,7 @@ export { discardSaved, restoreSaved } from './saved';
 export { exportScopeCsv, fetchRecord, scopeAuto, scopeData, scopeForce, scopeRun, scopeSingle, scopeStop } from './scope';
 export { bodeStop, bodeSweep } from './bode';
 export { deleteFile, gunzip, listFolder, readFile } from './files';
+export { mirrorFrame, pressKey } from './panel';
 
 // ---------------------------------------------------------------- sync: store edits → SCPI
 const timers: Partial<Record<Key, ReturnType<typeof setTimeout>>> = {};
@@ -213,9 +215,7 @@ export async function setRemote(v: boolean) {
 
 export async function screenshot(): Promise<Blob | null> {
   try {
-    const [r] = await link.run(['DISP:DATA?'], 10000);
-    if (!r.bin) { fail(`Screenshot: ${r.text}`); return null; }
-    return new Blob([r.bin as BlobPart], { type: 'image/bmp' });
+    return await readScreen();
   } catch (e) {
     fail(`Screenshot failed: ${errText(e)}`);
     return null;

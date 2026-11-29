@@ -97,6 +97,9 @@ install, no backend. Your data never leaves your machine.
 
 ### Everywhere
 
+- **Remote front panel:** a live mirror of the device screen and its keys (F1–F4, MENU, arrows,
+  MODE, HOLD, AUTO, REL) with short and long presses and keyboard shortcuts (`SYST:KEY`,
+  OpenOSC 0.21.15 or newer; the mirror works on every supported firmware).
 - **Control the device from your computer.** The settings you'd otherwise dig for with the small
   screen and buttons (timebase, volts per division, trigger, meter function and range, generator
   shape and level) are a click away on a big screen, and changes made on the device's own

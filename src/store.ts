@@ -43,6 +43,7 @@ export type State = {
   mode: Mode;
   remote: boolean;
   console: boolean;
+  panel: boolean; // the remote front panel (views/RemotePanel.tsx)
   consoleLog: string[];
   shot: boolean;
   stats: string;
@@ -114,6 +115,7 @@ export const useDev = create<State>((set) => ({
   mode: 'scope',
   remote: false,
   console: false,
+  panel: false,
   consoleLog: [],
   shot: false,
   update: false,
