@@ -27,6 +27,7 @@ import {
   captureView, fftView, frameSummary, harmonicsView, identifyResult, lineLevel, lineView, logDone, logStats, ltcView, measView, packetsView,
   rangeIndex, rippleView, SCOPE_READBACK, scopeEdit, scopeView, toBase64, uartBaud, uartCfgFromArgs, type Sample,
 } from './shape';
+import { bmpToPngBytes } from './png';
 import { logCall, useAgent, type McpInfo } from './state';
 import { CATALOG, DMM_LOG_MAX_N, FILE_MAX_BYTES, generatorGate, isWrite, logArgs, pressKeyGate, scpiAllowed, validateCall, writesBlocked, type Args, type Tool } from './tools';
 
@@ -275,7 +276,9 @@ async function scopeMeasure(a: Args, sent: string[]): Promise<Out> {
   return { data: { channel: a.channel, record: measView(m), ...(live ? { live_screen: measView(live) } : {}) } };
 }
 
+// The stdio server runs in Node, which has no canvas: there the BMP is converted by hand (./png).
 async function bmpToPng(bmp: Blob): Promise<string> {
+  if (typeof createImageBitmap === 'undefined') return toBase64(await bmpToPngBytes(new Uint8Array(await bmp.arrayBuffer())));
   const img = await createImageBitmap(bmp);
   const c = new OffscreenCanvas(img.width, img.height);
   c.getContext('2d')!.drawImage(img, 0, 0);

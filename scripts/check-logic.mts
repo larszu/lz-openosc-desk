@@ -21,7 +21,12 @@ import { gapS, hexOf, hx, telegrams } from '../src/protocol/frame.ts';
 import { ALGOS, analyze, clusters, csvField, diffCaptures, diffEmpty, exportCsv, exportJson, fieldMap, firstByteStats, huntChecksum, latencyStats, lengthHistogram, lineCount, pairReplies, splitTelegrams } from '../src/protocol/explore.ts';
 import { parseHex, PASTE_LINE } from '../src/protocol/hex.ts';
 import { CAPTURE_FORMAT, CAPTURE_VERSION, captureLines, fromCapture, openCapture, toCapture } from '../src/protocol/capture.ts';
-import { noPortText } from '../src/link.ts';
+import { matches, noPortText } from '../src/link.ts';
+import { BUSY_TEXT, busyMessage, findZt703s, nodePort, nodeSerial, portArg, type NodePort, type NodeSerial } from '../src/mcp/nodeport.ts';
+import { bmpPixels, bmpToPngBytes, pngFile, pngScanlines } from '../src/mcp/png.ts';
+import { stdioTools } from '../src/mcp/stdio.ts';
+import { EventEmitter } from 'node:events';
+import { deflateSync, inflateSync } from 'node:zlib';
 import { CATALOG, generatorGate, isWrite, logArgs, pressKeyGate, scpiAllowed, scpiParts, validate, validateCall, writesBlocked } from '../src/mcp/tools.ts';
 import {
   captureView, downsample, fftView, frameSummary, harmonicsView, identifyResult, lineLevel, lineView, logDone, logStats, ltcView, packetsView,
@@ -4049,6 +4054,112 @@ for (const [type, volts, junction, what] of [
   assert.equal(isWrite('decoder_setup', { preset: 'dmx' }), true, 'isWrite: decoder_setup is a write (blocked by the lock)');
   assert.equal(tool.annotations.readOnlyHint, false, 'decoder_setup: not read-only');
   checks += 19 + SETUP_ARGS.length;
+}
+
+// --- standalone stdio MCP server (#101): finding the port, the busy message, the Web Serial adapter, PNG
+{
+  const zt = (vendorId: string, productId: string, path = '/dev/cu.usbmodem1101') => ({ path, vendorId, productId });
+  assert.equal(findZt703s([zt('0483', '572a')])?.path, '/dev/cu.usbmodem1101', 'findZt703s: lower case (macOS, Linux)');
+  assert.equal(findZt703s([{ path: 'COM1' }, zt('0483', '572A', 'COM3')])?.path, 'COM3', 'findZt703s: upper case (Windows), a port without IDs skipped');
+  assert.equal(findZt703s([zt('0483', '5740'), zt('1a86', '572a'), { path: '/dev/ttyS0' }]), null, 'findZt703s: no match');
+  assert.equal(findZt703s([zt('0483', '572a', '/dev/ttyACM0'), zt('0483', '572a', '/dev/ttyACM1')])?.path, '/dev/ttyACM0', 'findZt703s: two devices, the first');
+  assert.equal(findZt703s([]), null, 'findZt703s: nothing plugged in');
+  checks += 5;
+
+  assert.equal(busyMessage(new Error('Error: Resource busy, cannot open /dev/cu.usbmodem1101')), BUSY_TEXT, 'busyMessage: macOS');
+  assert.equal(busyMessage(new Error('Error Resource temporarily unavailable Cannot lock port')), BUSY_TEXT, 'busyMessage: Linux with lock:true');
+  assert.equal(busyMessage(new Error('Opening COM3: Access denied')), BUSY_TEXT, 'busyMessage: Windows');
+  assert.equal(busyMessage(Object.assign(new Error('open failed'), { code: 'EBUSY' })), BUSY_TEXT, 'busyMessage: an EBUSY code');
+  assert.equal(busyMessage('Error: Resource busy'), BUSY_TEXT, 'busyMessage: a bare string');
+  assert.equal(busyMessage(new Error('Error: No such file or directory, cannot open /dev/cu.usbmodem1101')), null, 'busyMessage: a missing port is not busy');
+  assert.equal(busyMessage(null), null, 'busyMessage: no error');
+  assert.match(BUSY_TEXT, /^The ZT703S is in use \(LZ OpenOSC Desk has it open\)\. Use the app's MCP server \(Agent access\) or close the app\.$/, 'busyMessage: the text');
+  checks += 8;
+
+  assert.equal(portArg(['--port', '/dev/cu.usbmodem1101']), '/dev/cu.usbmodem1101', 'portArg: --port path');
+  assert.equal(portArg(['--port=COM3']), 'COM3', 'portArg: --port=path');
+  assert.equal(portArg([]), undefined, 'portArg: none');
+  assert.ok(typeof portArg(['--port']) === 'object' && typeof portArg(['--port', '--x']) === 'object', 'portArg: no path is an error');
+  checks += 4;
+
+  assert.deepEqual(stdioTools().map((t) => t.name), CATALOG.map((t) => t.name), 'stdio: the tool list is the CATALOG');
+  checks++;
+
+  // The adapter over a fake `serialport` object: open, both streams, close; never more than that.
+  const fake = () => {
+    const e = new EventEmitter() as EventEmitter & NodeSerial & { wrote: string[]; calls: string[] };
+    e.isOpen = false; e.wrote = []; e.calls = [];
+    e.open = (cb) => { e.calls.push('open'); e.isOpen = true; queueMicrotask(() => cb(null)); };
+    e.close = (cb) => { e.calls.push('close'); e.isOpen = false; queueMicrotask(() => cb(null)); };
+    e.write = (d, cb) => { e.wrote.push(new TextDecoder().decode(d)); queueMicrotask(() => cb(null)); return true; };
+    return e;
+  };
+  const devs: ReturnType<typeof fake>[] = [];
+  const opener = (path: string, baud: number) => { assert.equal([path, baud].join(), '/dev/x,115200'); const d = fake(); devs.push(d); return d; };
+  const port = nodePort('/dev/x', { usbVendorId: 0x0483, usbProductId: 0x572a }, opener);
+  await port.open({ baudRate: 115200 });
+  const w = port.writable!.getWriter();
+  await w.write(new TextEncoder().encode('*IDN?\n'));
+  const r = port.readable!.getReader();
+  devs[0].emit('data', Buffer.from('OpenOSC\n'));
+  assert.equal(new TextDecoder().decode((await r.read()).value), 'OpenOSC\n', 'NodePort: data events become the readable');
+  assert.deepEqual(devs[0].wrote, ['*IDN?\n'], 'NodePort: the writable writes to the port');
+  devs[0].emit('close');
+  assert.equal((await r.read()).done, true, 'NodePort: a closed port ends the readable (src/link.ts sees the loss)');
+  await port.close();
+  await port.close();
+  assert.deepEqual(devs[0].calls, ['open', 'close'], 'NodePort: open and close once; DTR/RTS never set');
+  const busyPort = nodePort('/dev/x', { usbVendorId: 0x0483, usbProductId: 0x572a }, () => { throw new Error('Cannot lock port'); });
+  await assert.rejects(busyPort.open({ baudRate: 115200 }), /Cannot lock port/);
+  assert.equal(busyMessage(busyPort.lastError), BUSY_TEXT, 'NodePort: keeps the open error for the exit message');
+  checks += 5;
+
+  // navigator.serial over SerialPort.list(): new port objects each time (a profile switch looks for a new one).
+  const serial = nodeSerial(async () => [{ path: '/dev/ttyS0' }, zt('0483', '572A', '/dev/ttyACM0')], opener);
+  const [a] = await serial.getPorts(), [b] = await serial.getPorts();
+  assert.ok(a !== b && matches(a as unknown as SerialPort), 'nodeSerial: a fresh port that src/link.ts matches');
+  assert.equal(serial.ports.length, 2, 'nodeSerial: remembers each port made');
+  const none = nodeSerial(async () => [], opener);
+  assert.deepEqual(await none.getPorts(), [], 'nodeSerial: nothing plugged in');
+  await assert.rejects(none.requestPort(), (e: Error) => e.name === 'NotFoundError' && /No port selected/.test(e.message), 'nodeSerial: requestPort says what Chromium says');
+  const fixed = nodeSerial(async () => [], opener, '/dev/x');
+  const [f] = await fixed.getPorts();
+  assert.ok((f as NodePort).path === '/dev/x' && matches(f as unknown as SerialPort), 'nodeSerial: --port is used without a listing');
+  checks += 5;
+
+  // BMP → PNG: the firmware's RGB565 top-down screen, and a 24-bit bottom-up file.
+  const bmp565 = (w: number, h: number, px: number[]) => {
+    const b = new Uint8Array(66 + px.length * 2), v = new DataView(b.buffer);
+    b.set([0x42, 0x4d]); v.setUint32(10, 66, true); v.setUint32(14, 40, true); v.setInt32(18, w, true); v.setInt32(22, -h, true);
+    v.setUint16(26, 1, true); v.setUint16(28, 16, true); v.setUint32(30, 3, true);
+    v.setUint32(54, 0xf800, true); v.setUint32(58, 0x07e0, true); v.setUint32(62, 0x001f, true);
+    px.forEach((p, i) => v.setUint16(66 + i * 2, p, true));
+    return b;
+  };
+  const p565 = bmpPixels(bmp565(2, 2, [0xf800, 0x07e0, 0x001f, 0xffff]));
+  assert.ok(!('error' in p565));
+  assert.deepEqual([...(p565 as { rgb: Uint8Array }).rgb], [255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255], 'bmpPixels: RGB565, top-down, white stays 255');
+  const b24 = new Uint8Array(54 + 2 * 8), v24 = new DataView(b24.buffer); // 2x2, rows padded to 8 bytes, bottom row first
+  b24.set([0x42, 0x4d]); v24.setUint32(10, 54, true); v24.setUint32(14, 40, true); v24.setInt32(18, 2, true); v24.setInt32(22, 2, true);
+  v24.setUint16(26, 1, true); v24.setUint16(28, 24, true);
+  b24.set([0, 0, 255, 0, 255, 0], 54); // bottom: red, green (stored BGR)
+  b24.set([255, 0, 0, 1, 2, 3], 62); // top: blue, (3,2,1)
+  assert.deepEqual([...(bmpPixels(b24) as { rgb: Uint8Array }).rgb], [0, 0, 255, 3, 2, 1, 255, 0, 0, 0, 255, 0], 'bmpPixels: 24-bit, bottom-up');
+  assert.deepEqual(bmpPixels(new Uint8Array(10)), { error: 'not a BMP' }, 'bmpPixels: not a BMP');
+  const trunc = bmp565(2, 2, [0, 0]);
+  assert.deepEqual(bmpPixels(trunc), { error: 'BMP is truncated' }, 'bmpPixels: truncated');
+  const lines = pngScanlines(p565 as { width: number; height: number; rgb: Uint8Array });
+  assert.deepEqual([...lines.subarray(0, 7)], [0, 255, 0, 0, 0, 255, 0], 'pngScanlines: filter byte 0, then the row');
+  const png = pngFile(2, 2, new Uint8Array(deflateSync(lines)));
+  const dv = new DataView(png.buffer);
+  assert.deepEqual([...png.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 'pngFile: the signature');
+  assert.deepEqual([dv.getUint32(16), dv.getUint32(20), png[24], png[25]], [2, 2, 8, 2], 'pngFile: IHDR 2x2, 8-bit RGB');
+  const idatLen = dv.getUint32(33);
+  assert.deepEqual([...inflateSync(png.subarray(41, 41 + idatLen))], [...lines], 'pngFile: IDAT inflates to the scanlines');
+  const viaStream = await bmpToPngBytes(bmp565(2, 2, [0xf800, 0x07e0, 0x001f, 0xffff]));
+  const sv = new DataView(viaStream.buffer, viaStream.byteOffset);
+  assert.deepEqual([...inflateSync(viaStream.subarray(41, 41 + sv.getUint32(33)))], [...lines], 'bmpToPngBytes: CompressionStream gives zlib data');
+  checks += 10;
 }
 
 console.log(`check-logic: ${checks} checks passed`);

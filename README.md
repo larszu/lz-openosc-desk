@@ -184,6 +184,63 @@ Claude Desktop (`claude_desktop_config.json`, through the `mcp-remote` bridge):
   `allow_write` for anything else and never deletes files, enters Recovery, calibrates or resets.
   Every write returns the commands it sent and a readback.
 
+### Without the app: the stdio server
+
+The same tools also run as a standalone MCP server that opens the instrument itself over USB
+(`serialport`) and talks to the agent over stdio. Use it when you want the agent without the
+desktop app, for example on a headless machine. The USB port is exclusive: **either the app or the
+stdio server has the device, not both.** While the app is connected, the stdio server exits with
+*The ZT703S is in use*; use the app's HTTP server above then, or close the app.
+
+| | App's HTTP server | stdio server |
+| --- | --- | --- |
+| Needs | the app running and connected | Node 22.18+ and a clone of this repo |
+| You see | every call in the Agent access panel, live views | a log line per call on stderr |
+| Block writes | the switch in the Agent access panel | `LZ_OSC_MCP_READONLY=1` |
+
+Build it once from a clone:
+
+```sh
+git clone https://github.com/larszu/lz-openosc-desk.git
+cd lz-openosc-desk
+npm install        # also builds dist-mcp/stdio.mjs (prepare)
+npm run mcp:build  # after a pull
+```
+
+Claude Code:
+
+```sh
+claude mcp add openosc -- node /path/to/lz-openosc-desk/dist-mcp/stdio.mjs
+```
+
+Claude Desktop (`claude_desktop_config.json`):
+
+```json
+{
+  "mcpServers": {
+    "openosc": {
+      "command": "node",
+      "args": ["/path/to/lz-openosc-desk/dist-mcp/stdio.mjs"],
+      "env": { "LZ_OSC_MCP_READONLY": "0" }
+    }
+  }
+}
+```
+
+Without a clone, npm can fetch and build it from GitHub (the first start takes a while, as it installs
+the build tools too): `"command": "npx", "args": ["-y", "github:larszu/lz-openosc-desk"]`, or
+`claude mcp add openosc -- npx -y github:larszu/lz-openosc-desk`.
+
+- **Which port:** the first USB device with VID 0483 / PID 572A. Pass `--port /dev/cu.usbmodem1101`
+  (macOS), `--port /dev/ttyACM0` (Linux) or `--port COM3` (Windows) to pick one.
+- **Read-only:** with `LZ_OSC_MCP_READONLY=1` every changing call fails, as with *Block agent writes*
+  in the app; reads keep working. The other safety rules above apply unchanged.
+- **Firmware:** below OpenOSC 0.21.4 (or an unreadable version) it does not connect; there is no
+  dialog to ask. Features a firmware lacks stay off, as in the app.
+- **Errors** go to stderr, which Claude Code and Claude Desktop keep in their MCP logs. Without a
+  device, or while the port is busy, it exits at once with the reason. A lost cable or a profile
+  switch reconnects by itself.
+
 ## What you need
 
 - A **ZOYI ZT703S** with **OpenOSC 0.21.4 or newer** (tested on 0.21.4 to 0.21.19). Older or
