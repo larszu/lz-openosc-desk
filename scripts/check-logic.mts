@@ -12,6 +12,15 @@ import { initialTheme, THEMES, unsavedData, useDev } from '../src/store.ts';
 import { decimate, flushPlan, Recording, REC_MAX } from '../src/recording.ts';
 import { eventBytes, lineRoles, parseDecodeCsv, parseDecodeResult } from '../src/decode/devcsv.ts';
 import { autoBaud, autoLevels, decodeLine, decodeUart, differential, fmtByte, levels, lineSources, samplesPerBit, slowNote, type UartCfg } from '../src/decode/uart.ts';
+import type { SerialByte } from '../src/decode/bytes.ts';
+import { dmxSlots, parseDmx } from '../src/protocol/dmx.ts';
+import { gapS, telegrams } from '../src/protocol/frame.ts';
+import { parseHex } from '../src/protocol/hex.ts';
+import { interpret, PROTOCOLS } from '../src/protocol/index.ts';
+import { parsePelcoD } from '../src/protocol/pelcod.ts';
+import { parseSony9 } from '../src/protocol/sony9.ts';
+import { parseTsl, parseTsl5 } from '../src/protocol/tsl.ts';
+import { parseVisca } from '../src/protocol/visca.ts';
 
 let checks = 0;
 const near = (got: number, want: number, tol: number, what: string) => {
@@ -1010,6 +1019,130 @@ for (const [s, want, what] of [
   assert.equal(parseDecodeResult('NAN'), null, 'DEC:RES? NAN: no result yet');
   assert.equal(parseDecodeResult('done,DMX512,3'), null, 'DEC:RES?: a short reply is no result');
   assert.throws(() => parseDecodeCsv('time_s,CH1_V\n0,1.5\n'), /openosc-decode-events-csv-v/, 'a scope CSV is refused, naming the format');
+  checks += 4;
+}
+
+// --- protocol layer: byte sequences from the protocol documents (src/protocol/*) --------------
+{
+  // Bytes on one line, all at t = 0 (no gaps) unless times are given.
+  const sb = (hex: string, line = 'A', t0 = 0, step = 0): SerialByte[] => {
+    const r = parseHex(hex);
+    assert.ok('bytes' in r, `hex ${hex}`);
+    return r.bytes.map((b, i) => ({ ...b, line, t: t0 + i * step }));
+  };
+  const one = (ps: ReturnType<typeof parseSony9>, what: string) => { assert.equal(ps.length, 1, `${what}: one packet, got ${JSON.stringify(ps)}`); return ps[0]; };
+
+  // Sony 9-pin
+  let p = one(parseSony9(sb('20 01 21')), 'sony play');
+  assert.deepEqual([p.name, p.check, p.kind], ['Play', 'ok', 'command'], 'sony 20 01 21 = Play');
+  p = one(parseSony9(sb('20 01 22')), 'sony bad sum');
+  assert.deepEqual([p.check, p.err], ['bad', 'checksum error'], 'sony 20 01 22: checksum bad');
+  p = one(parseSony9(sb('10 01 11')), 'sony ack');
+  assert.deepEqual([p.name, p.kind, p.check], ['ACK', 'ack', 'ok'], 'sony 10 01 11 = ACK');
+  p = one(parseSony9(sb('11 12 04 27')), 'sony nak');
+  assert.deepEqual([p.name, p.kind, p.detail], ['NAK', 'nak', 'checksum error'], 'sony NAK bits');
+  // LTC 12:34:56:07, frames first: 07 56 34 12; sum 74+04+07+56+34+12 = 0x11B → 0x1B.
+  p = one(parseSony9(sb('74 04 07 56 34 12 1B')), 'sony ltc');
+  assert.deepEqual([p.name, p.detail, p.check, p.kind], ['LTC Time Data', '12:34:56:07', 'ok', 'reply'], 'sony LTC time');
+  const two = parseSony9(sb('61 0C 01 6E 20 00 20'));
+  assert.deepEqual(two.map((q) => [q.name, q.check, q.bytes.length]), [['Current Time Sense', 'ok', 4], ['Stop', 'ok', 3]], 'sony: back-to-back telegrams');
+  const resynced = parseSony9(sb('55 20 01 21'));
+  assert.deepEqual(resynced.map((q) => [q.name, q.check]), [['Group 5 cmd 0x20', 'bad'], ['Play', 'ok']], 'sony: resync after a stray byte');
+  checks += 7;
+
+  // Idle gaps: 38400 8O1 is 286 µs a byte; the gap is 1 ms. 20 01 21 then 2 ms of silence, 20 00 20.
+  const bt = 11 / 38400;
+  const gapped = [...sb('20 01', 'A', 0, bt), ...sb('21', 'A', 2 * bt + 0.0005, 0), ...sb('20 00 20', 'A', 0.004, bt)];
+  assert.deepEqual(parseSony9(gapped).map((q) => q.name), ['Play', 'Stop'], 'gap split: idle under 1 ms keeps a telegram, 2 ms splits');
+  const split = [...sb('20 01', 'A', 0, bt), ...sb('21', 'A', 0.003, 0)];
+  assert.deepEqual(parseSony9(split).map((q) => q.check), ['bad', 'bad'], 'gap split: a telegram torn by a pause is two bad ones');
+  assert.equal(telegrams(sb('01 02 03', 'A', 0, 0.01), 1 / 9600).length, 3, 'telegrams: 10 ms steps at 9600 split every byte');
+  assert.equal(gapS(1e-6), 1e-3, 'gap at least 1 ms');
+  // Bytes of two lines interleave in time but frame separately.
+  const lines = [...sb('20 01', 'TX', 0, bt), ...sb('10 01', 'RX', bt / 2, bt), ...sb('21', 'TX', 2 * bt, 0), ...sb('11', 'RX', 2.5 * bt, 0)];
+  assert.deepEqual(parseSony9(lines).map((q) => [q.line, q.name, q.check]), [['TX', 'Play', 'ok'], ['RX', 'ACK', 'ok']], 'lines frame separately');
+  // A character with a framing or parity error makes its telegram bad even when the sum holds.
+  const hurt = sb('20 01 21');
+  hurt[1].err = 'parity';
+  p = one(parseSony9(hurt), 'sony parity');
+  assert.deepEqual([p.name, p.check, p.err], ['Play', 'bad', 'parity error at byte 2'], 'parity error marks the telegram bad');
+  checks += 6;
+
+  // VISCA
+  p = one(parseVisca(sb('81 01 04 00 02 FF')), 'visca power');
+  assert.deepEqual([p.name, p.kind, p.check, p.detail], ['Power On', 'command', 'ok', 'camera 1'], 'visca Power On');
+  assert.deepEqual([one(parseVisca(sb('90 41 FF')), 'ack').kind, one(parseVisca(sb('90 41 FF')), 'ack').detail], ['ack', 'camera 1 · socket 1'], 'visca ACK socket 1');
+  p = one(parseVisca(sb('90 51 FF')), 'visca done');
+  assert.deepEqual([p.name, p.kind], ['Completion', 'reply'], 'visca completion');
+  p = one(parseVisca(sb('90 60 02 FF')), 'visca err');
+  assert.deepEqual([p.name, p.kind, p.check], ['Syntax error', 'error', 'ok'], 'visca syntax error');
+  p = one(parseVisca(sb('81 01 04 00')), 'visca unterminated');
+  assert.deepEqual([p.check, p.err], ['bad', 'unterminated'], 'visca unterminated');
+  const drive = parseVisca(sb('81 01 06 01 05 03 01 02 FF 81 01 04 47 01 02 03 04 FF'));
+  assert.deepEqual(drive.map((q) => [q.name, q.detail]), [
+    ['Pan-tilt Drive', 'camera 1 · left down · pan speed 0x05 · tilt speed 0x03'], ['Zoom Direct', 'camera 1 · position 0x1234'],
+  ], 'visca pan-tilt drive and zoom direct');
+  const inq = parseVisca([...sb('81 09 04 47 FF', 'TX'), ...sb('90 50 00 04 00 00 FF', 'RX', 0.01)]);
+  assert.deepEqual(inq.map((q) => q.detail), ['camera 1', 'camera 1 · socket 0 · zoom position 0x0400'], 'visca inquiry reply read by the inquiry');
+  assert.deepEqual([one(parseVisca(sb('81 01 04 3F 02 20 FF')), 'recall').name, one(parseVisca(sb('81 01 04 3F 02 20 FF')), 'recall').detail], ['Memory Recall', 'camera 1 · preset 32'], 'visca: preset above 15 (BRC/SRG)');
+  assert.equal(one(parseVisca(sb('88 30 01 FF')), 'addr').name, 'Address Set', 'visca address set');
+  assert.equal(one(parseVisca(sb('88 01 00 01 FF')), 'ifclear').detail, 'broadcast', 'visca IF_Clear broadcast');
+  assert.equal(parseVisca(sb('81 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 FF')).map((q) => q.check).join(), 'bad,bad', 'visca: over 16 bytes is bad');
+  checks += 11;
+
+  // Pelco-D
+  p = one(parsePelcoD(sb('FF 01 00 04 20 00 25')), 'pelco left');
+  assert.deepEqual([p.name, p.detail, p.check], ['Left', 'address 1 · pan speed 0x20', 'ok'], 'pelco left');
+  p = one(parsePelcoD(sb('FF 01 00 04 20 00 26')), 'pelco bad');
+  assert.deepEqual([p.name, p.check, p.err], ['Left', 'bad', 'checksum error'], 'pelco wrong sum');
+  p = one(parsePelcoD(sb('FF 01 00 07 00 05 0D')), 'pelco preset');
+  assert.deepEqual([p.name, p.detail], ['Go To Preset', 'address 1 · preset 5'], 'pelco go to preset 5');
+  assert.equal(one(parsePelcoD(sb('FF 01 00 00 00 00 01')), 'stop').name, 'Stop', 'pelco all zero = Stop');
+  assert.deepEqual(parsePelcoD(sb('00 12 FF 02 00 08 00 3F 49')).map((q) => [q.name, q.check]), [['Unknown', 'bad'], ['Up', 'ok']], 'pelco resync on 0xFF');
+  checks += 5;
+
+  // TSL UMD
+  const text = (s: string) => [...s.padEnd(16)].map((c) => c.charCodeAt(0).toString(16)).join(' ');
+  p = one(parseTsl(sb(`81 03 ${text('CAM 1')}`)), 'tsl31');
+  assert.deepEqual([p.proto, p.check, p.detail], ['tsl31', 'none', 'address 1 · tally 1+2 · brightness 0 · "CAM 1"'], 'tsl 3.1 packet');
+  p = one(parseTsl(sb(`81 43 ${text('CAM 1')}`)), 'tsl31 bit6');
+  assert.equal(p.check, 'bad', 'tsl 3.1: CTRL bit 6 set is bad');
+  // V4.0: same packet + checksum ((-sum) mod 128) + VBC 0x02 + L red/text green/RH off, R amber LH.
+  const v31 = sb(`81 33 ${text('CAM 1')}`).map((b) => b.value), chk = -v31.reduce((a, b) => a + b, 0) & 0x7F;
+  p = one(parseTsl(sb(`${v31.map((b) => b.toString(16)).join(' ')} ${chk.toString(16).padStart(2, '0')} 02 18 30`)), 'tsl4');
+  assert.deepEqual([p.proto, p.check, p.detail.split(' · ').slice(-2)], ['tsl4', 'ok', ['L: LH red, text green, RH off', 'R: LH amber, text off, RH off']], 'tsl 4.0 packet');
+  p = one(parseTsl(sb(`${v31.map((b) => b.toString(16)).join(' ')} ${((chk + 1) & 0x7F).toString(16).padStart(2, '0')} 02 18 30`)), 'tsl4 bad');
+  assert.equal(p.check, 'bad', 'tsl 4.0 wrong checksum');
+  assert.deepEqual(parseTsl(sb(`81 03 ${text('A')} 82 01 ${text('B')}`)).map((q) => q.detail.split(' · ')[0]), ['address 1', 'address 2'], 'tsl 3.1 back to back');
+  // V5.0 wrapped: PBC 12, VER 0, FLAGS 0, SCREEN 0, INDEX 1, CONTROL 0xC9 (RH red, text green, LH off, bright 3), LENGTH 2, "AB". DLE in the text is stuffed.
+  p = one(parseTsl5(sb('FE 02 0C 00 00 00 00 00 01 00 C9 00 02 00 41 42')), 'tsl5');
+  assert.deepEqual([p.check, p.detail], ['ok', 'screen 0 · v5.00 · display 1 "AB" LH off, text green, RH red, brightness 3'], 'tsl 5.0 packet');
+  p = one(parseTsl5(sb('FE 02 0B 00 00 00 00 00 01 00 00 00 01 00 FE FE')), 'tsl5 dle');
+  assert.deepEqual([p.check, p.bytes.length], ['ok', 16], 'tsl 5.0 DLE stuffing');
+  assert.equal(one(parseTsl5(sb('FE 02 0D 00 00 00 00 00 01 00 00 00 02 00 41 42')), 'tsl5 pbc').check, 'bad', 'tsl 5.0 byte count mismatch');
+  checks += 8;
+
+  // DMX512
+  const pk = parseDmx(sb('BRK 00 10 20 30 BRK 00 10 99 30'));
+  assert.deepEqual(pk.map((q) => [q.name, q.bytes.length, q.check]), [['Dimmer (NULL)', 4, 'none'], ['Dimmer (NULL)', 4, 'none']], 'dmx packets');
+  const u = dmxSlots(pk)!;
+  assert.deepEqual([u.count, u.slots, [...u.changed]], [3, [0x10, 0x99, 0x30], [2]], 'dmx slots: slot 2 changed');
+  const cut = parseDmx(sb('BRK 00 10 FE! 30 40'));
+  assert.deepEqual([cut[0].bytes, cut[0].check, cut[0].err], [[0, 0x10], 'bad', 'framing error at slot 2: packet ends there'], 'dmx framing error truncates');
+  // A truncated packet does not become the universe: slots 2 and 3 keep their values, nothing changed.
+  const kept = dmxSlots(parseDmx(sb('BRK 00 10 20 30 BRK 00 10 FE! 30 BRK 00 10 20 30')))!;
+  assert.deepEqual([kept.count, kept.slots, [...kept.changed]], [3, [0x10, 0x20, 0x30], []], 'dmx: a bad NULL packet is left out of the universe');
+  assert.deepEqual(parseDmx(sb('BRK CC BRK 17 BRK 91 BRK 7A')).map((q) => q.name), ['RDM', 'Text', 'Manufacturer', 'Alternate START code 0x7A'], 'dmx START codes');
+  const timed = parseDmx([...sb('BRK 00 01', 'A', 0, 1e-4), ...sb('BRK 00 02', 'A', 0.025, 1e-4), ...sb('BRK 00 03', 'A', 0.05, 1e-4)]);
+  near(dmxSlots(timed)!.rate!, 40, 1e-9, 'dmx refresh rate from BREAK times');
+  assert.equal(parseDmx(sb('10 20 BRK 00 05'))[0].err, 'no BREAK before these bytes', 'dmx: bytes before the first BREAK');
+  checks += 6;
+
+  // Dispatch, paste, table
+  assert.equal(interpret('tsl4', sb(`81 03 ${text('X')}`))[0].proto, 'tsl31', 'interpret tsl4 uses the 3.1/4.0 decoder');
+  assert.deepEqual(PROTOCOLS.map((q) => q.id), ['sony9', 'visca', 'pelcod', 'tsl31', 'tsl5', 'dmx'], 'protocol list');
+  assert.deepEqual(parseHex('0x20,01 2101'), { bytes: [0x20, 0x01, 0x21, 0x01].map((value) => ({ t: 0, value, line: 'paste' })) }, 'paste hex forms');
+  assert.deepEqual(parseHex('20 1'), { error: 'not hex bytes: 1' }, 'paste hex: odd digits');
   checks += 4;
 }
 
