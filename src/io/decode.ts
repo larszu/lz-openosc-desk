@@ -139,7 +139,11 @@ async function probeSetup(): Promise<boolean | null> {
 
 // Probes once per connection, also when the decoder view, a protocol panel and an agent ask together.
 export function ensureSetupProbe(): Promise<void> {
-  if (probedFor === get().idn && decodeData.setup !== null) return Promise.resolve();
+  const idn = get().idn;
+  if (probedFor === idn && decodeData.setup !== null) return Promise.resolve();
+  // Another connection: what the last firmware answered says nothing about this one, so the setup form
+  // and the "Set up decoder" buttons hide until it is probed.
+  if (probedFor !== idn && decodeData.setup !== null) { Object.assign(decodeData, { setup: null, settings: null }); bump(); }
   if (link.closed || get().profile !== 'DS1052') return Promise.resolve();
   probing ??= probeSetup().then(() => undefined).finally(() => { probing = null; });
   return probing;
@@ -170,6 +174,9 @@ export type SetupReport = {
 // never switches the decoder on. The settings are read back afterwards.
 export async function applySetup(edits: DecEdits): Promise<SetupReport> {
   const report: SetupReport = { sent: [], commands: [], refused: null, invalid: [], readback: null };
+  // Never on the last connection's answer: a button rendered before a reconnect must not write blind.
+  await ensureSetupProbe();
+  if (!decodeData.setup) throw new Error('this firmware does not take decoder settings over SCPI (set it up on Analyze -> Decoder)');
   const cur = await readSetup(edits.protocol ?? undefined);
   const next: DecSettings = { ...cur, ...edits };
   report.invalid = validateSetup(next);

@@ -168,7 +168,9 @@ export function argText(field: DecField, v: string | number): string {
   if (field.kind === 'pct') return trim((whole(n, 'pct') / 10).toFixed(1));
   if (field.kind === 'sec') return `${whole(n, 'sec')}NS`;
   if (field.kind === 'stop') return trim((whole(n, 'stop') / 2).toFixed(1));
-  return String(n);
+  // Rounded like every other kind: validateSetup lets a hair off a whole count through (38400.01), which
+  // the firmware's own tolerance (8 ulp) would refuse with -222.
+  return String(whole(n, 'int'));
 }
 
 const fieldLine = (field: DecField, s: DecSettings) => `${field.header} ${argText(field, s[field.key])}`;

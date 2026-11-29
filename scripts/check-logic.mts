@@ -3526,7 +3526,9 @@ for (const [type, volts, junction, what] of [
   assert.equal(parseFieldInput(thr, '200 mV'), 0.2, 'parseFieldInput: 200 mV');
   assert.equal(parseFieldInput(pause, '10 us'), 1e-5, 'parseFieldInput: 10 us');
   assert.equal(argText(pause, 1e-5), '10000NS', 'argText: 10 µs');
-  checks += 20;
+  // A hair off a whole count passes validateSetup; the firmware's 8-ulp tolerance would not, so it goes out whole.
+  assert.deepEqual([bad({ baud: 38400.01 }), argText(baud, 38400.01)], [[], '38400'], 'argText: a count is sent rounded');
+  checks += 21;
 
   // parseSetupReplies: the queries' replies (short keywords, V with 3 decimals, s with 9) round trip.
   const qs = setupQueries('RS485');

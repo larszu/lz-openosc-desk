@@ -11,7 +11,7 @@ import { REC_MAX } from '../src/recording.ts';
 import { emptyStats } from '../src/dsp.ts';
 import { scopeData, scopeLoop, scopeRun } from '../src/io/scope.ts';
 import { bodeStop, bodeSweep } from '../src/io/bode.ts';
-import { decodeData, decodeLoop } from '../src/io/decode.ts';
+import { applySetup, decodeData, decodeLoop } from '../src/io/decode.ts';
 import { deleteFile, gunzip, listFolder, readFile } from '../src/io/files.ts';
 import { gzipSync } from 'node:zlib';
 import { NO_TRIG, useDev } from '../src/store.ts';
@@ -1534,9 +1534,16 @@ async function runBode(setup: (st: ReturnType<typeof fakeBode>['st']) => void, s
   assert.ok(bad.isError && /DEC:UART:BAUD 9600 refused \(-222\)/.test(bad.content[0].text!), 'decoder_setup: the refused line and its error');
   assert.ok(!dev.written.includes('DEC:UART:PAR EVEN'), 'decoder_setup: nothing after a refusal');
   assert.equal(dev.written.filter((c) => c === 'DEC:PROT OFF').length, 1, 'decoder_setup: switching off went first');
+  // A reconnect to 0.21.19 after a setter firmware: the old answer is dropped and nothing is written blind.
+  setter = false; refuse = '';
+  useDev.setState({ idn: { model: 'DS1052', serial: 'T', fw: '0.21.19' } });
+  const before = dev.written.length;
+  await assert.rejects(applySetup({ protocol: 'UART', on: true, baud: 9600 }), /does not take decoder settings/, 'applySetup after a reconnect: probes again and refuses');
+  assert.ok(!dev.written.slice(before).some((c) => /^DEC:\S+ /.test(c)), 'applySetup after a reconnect: no DEC: write was sent');
+  assert.equal(decodeData.setup, false, 'applySetup after a reconnect: the new probe answered');
   await link.close();
   useDev.setState({ link: 'disconnected' });
-  checks += 12;
+  checks += 15;
 }
 
 // --- binary lines (#88): a block is written verbatim and is never a query, whatever its bytes ------

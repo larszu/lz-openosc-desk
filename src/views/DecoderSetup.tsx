@@ -9,6 +9,10 @@ import * as io from '../io';
 import { useDev } from '../store';
 import { Btn, Panel, Select, Toggle } from '../ui';
 
+// An Apply that threw before anything was sent (no setter after a reconnect, link closed), as a report.
+const notSent = (e: unknown): io.SetupReport =>
+  ({ sent: [], commands: [], refused: null, invalid: [`Not sent: ${e instanceof Error ? e.message : String(e)}`], readback: null });
+
 // The instrument's decoder set up from the app, on firmware that takes DEC: settings (io/decode.ts
 // probes it). The form holds only the user's edits over the last read; Apply reads the device again and
 // sends what differs, so a setting changed on the instrument meanwhile is never overwritten unasked.
@@ -36,7 +40,7 @@ export function DecoderSetup() {
       setReport(await io.applySetup(edits));
       reset();
     } catch (e) {
-      setReport({ sent: [], commands: [], refused: null, invalid: [`Not sent: ${e instanceof Error ? e.message : String(e)}`], readback: null });
+      setReport(notSent(e));
     } finally {
       setBusy(false);
     }
@@ -133,7 +137,13 @@ export function SetupDecoderButton({ id, label, baud }: { id: string; label: str
   if (!ready || !io.decodeData.setup || !preset) return null;
   const run = async () => {
     setBusy(true);
-    try { setReport(await io.applyPreset(preset)); } catch { setReport(null); } finally { setBusy(false); }
+    try {
+      setReport(await io.applyPreset(preset));
+    } catch (e) {
+      setReport(notSent(e));
+    } finally {
+      setBusy(false);
+    }
   };
   return (
     <>
