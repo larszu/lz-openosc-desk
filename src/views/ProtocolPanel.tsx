@@ -3,6 +3,8 @@ import { Download, FolderOpen, X } from 'lucide-react';
 import { memo, useMemo, useRef, useState } from 'react';
 import type { SerialByte } from '../decode/bytes';
 import * as io from '../io';
+import { EXAMPLES } from '../examples';
+import { hexBaud } from '../offline';
 import { captureLines, openCapture, toCapture } from '../protocol/capture';
 import { dmxSlots } from '../protocol/dmx';
 import { hexOf } from '../protocol/frame';
@@ -53,17 +55,28 @@ type Stream = { line: string; bytes: SerialByte[] };
 // A capture file opened offline: it stands in for the live streams until closed.
 type Offline = { name: string; streams: Stream[]; baud?: number; protocol?: string };
 
+// Pasted hex that parsed: it replaces the streams. A paste with an error leaves them in place.
+const hasBytes = (p: ReturnType<typeof parseHex> | null) => !!p && 'bytes' in p;
+
+// One rate for every reader in the panel. An open capture without a rate gets none, not the live
+// lines'; pasted hex gets no protocol default either, so Identify scores it without a rate and
+// interpret() falls back to the protocol's own.
+const panelBaud = (pasted: boolean, offline: Offline | null, liveBaud?: number) =>
+  hexBaud({ pasted, captureBaud: offline?.baud, liveBaud: offline ? undefined : liveBaud });
+
 // Reads decoded serial lines as a broadcast/AV protocol. Pasted hex replaces the streams, so a
 // protocol can be tried without a device. baud: the lines' rate, for the idle gap between telegrams.
 // memo: the Scope view re-renders on every status poll; the table and the DMX grid need not.
 export const ProtocolPanel = memo(function ProtocolPanel(live: { streams: Stream[]; baud?: number }) {
   const [proto, setProto] = useState<ProtoChoice>('sony9');
   const { offline, open, close } = useOffline(setProto);
-  const { streams, baud } = offline ?? live;
+  const streams = offline?.streams ?? live.streams;
   const [kind, setKind] = useState<PacketKind | 'all'>('all');
   const [paste, setPaste] = useState('');
   const [pickBaud, setPickBaud] = useState(9600);
   const pasted = useMemo(() => (paste.trim() ? parseHex(paste) : null), [paste]);
+  const isPasted = hasBytes(pasted);
+  const baud = panelBaud(isPasted, offline, live.baud);
   const bytes = useMemo(() => (pasted && 'bytes' in pasted ? pasted.bytes : merge(streams)), [pasted, streams]);
   const decoded = useMemo(() => (proto === 'unknown' ? [] : interpret(proto, bytes, baud)), [proto, bytes, baud]);
   const [tcRate, setTcRate] = useState<TcRate>('25');
@@ -101,12 +114,11 @@ export const ProtocolPanel = memo(function ProtocolPanel(live: { streams: Stream
           />
           <Status pasted={!!pasted} offline={!!offline} bytes={bytes.length} lines={streams.length} info={info} baud={baud} packets={packets} />
           <CaptureBar
-            bytes={bytes} pasted={!!pasted && 'bytes' in pasted} streams={streams} baud={baud} pickBaud={pickBaud} proto={proto} offline={offline} onOpen={open} onClose={close}
+            bytes={bytes} pasted={isPasted} streams={streams} baud={baud} pickBaud={pickBaud} proto={proto} offline={offline} onOpen={open} onClose={close}
           />
         </div>
         {pasted && 'error' in pasted && <p className="text-xs text-danger">{pasted.error}</p>}
-        {/* Pasted hex has no line rate, so no baud note for it. */}
-        <IdentifyBar bytes={bytes} baud={pasted ? undefined : baud} current={proto} onPick={setProto} />
+        <IdentifyBar bytes={bytes} baud={baud} current={proto} onPick={setProto} />
 
         {!info && <ExploreSection bytes={bytes} baud={baud ?? pickBaud} />}
         {info && <PacketTable shown={shown} />}
@@ -156,11 +168,17 @@ function CaptureBar({ bytes, pasted, streams, baud, pickBaud, proto, offline, on
     const meta = { created: new Date().toISOString(), firmware, protocol: proto, lines };
     io.download(`bytes-${proto}-${Date.now()}.json`, new Blob([toCapture(bytes, meta)], { type: 'application/json' }));
   };
-  const open = async (file: File | undefined) => {
-    if (!file) return;
-    const c = openCapture(await file.text(), file.name);
+  const load = (text: string, name: string) => {
+    const c = openCapture(text, name);
     setError('error' in c ? c.error : '');
     if (!('error' in c)) onOpen(c);
+  };
+  const open = async (file: File | undefined) => {
+    if (file) load(await file.text(), file.name);
+  };
+  const example = (name: string) => {
+    const ex = EXAMPLES.find((e) => e.name === name);
+    if (ex) load(ex.text, ex.name);
   };
   return (
     <>
@@ -170,6 +188,8 @@ function CaptureBar({ bytes, pasted, streams, baud, pickBaud, proto, offline, on
         ref={pick} type="file" accept=".json,.csv" className="hidden" aria-label="Capture file"
         onChange={(e) => { void open(e.target.files?.[0]); e.target.value = ''; }}
       />
+      {/* Stays on its placeholder: picking the same example again reopens it. */}
+      <Select label="Examples" value="" options={[{ id: '', label: 'Examples…' }, ...EXAMPLES.map((e) => ({ id: e.name, label: e.name }))]} onChange={example} />
       {offline && (
         <span className="inline-flex items-center gap-1 rounded border border-amber/40 bg-amber/10 px-1.5 py-0.5 text-amber">
           Offline capture: {offline.name}

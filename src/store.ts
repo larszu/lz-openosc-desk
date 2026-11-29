@@ -60,6 +60,7 @@ export type State = {
   armed: boolean; // waiting for `trig.start`; never while logging
   trig: Trig; // app-only: never in the `dmm` slice, which is diffed into SCPI
   update: boolean; // a newer deploy exists (src/pwa.ts); the user decides when to reload
+  offline: boolean; // working without a device: the offline shell (src/offline.ts)
 
   dmm: { func: DmmFunc; auto: boolean; range: number; hold: boolean; holdMode: HoldMode; rel: boolean; cj: number | null };
   ranges: number[]; // SI maxima from SYST:DMM:RANG:LIST?
@@ -116,6 +117,7 @@ export const useDev = create<State>((set) => ({
   consoleLog: [],
   shot: false,
   update: false,
+  offline: false,
   stats: '',
   theme: 'dark',
   cursors: 'OFF',
