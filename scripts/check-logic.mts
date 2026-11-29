@@ -1222,7 +1222,7 @@ for (const [s, want, what] of [
   const mixed = splitTelegrams(stream([...pelco.slice(0, 3), [0x20, 1, 2, 3, 4], [0x20, 9, 9, 9, 9]]), 9600);
   assert.deepEqual(lengthHistogram(mixed), [{ len: 7, count: 3 }, { len: 5, count: 2 }], 'length histogram');
   assert.deepEqual(firstByteStats(mixed), [{ value: 0xFF, count: 3, share: 0.6 }, { value: 0x20, count: 2, share: 0.4 }], 'first-byte stats');
-  assert.deepEqual([...clusters(mixed).keys()], [7, 5], 'clusters by length');
+  assert.deepEqual([...clusters(mixed).values()].map((c) => c[0].bytes.length), [7, 5], 'clusters by length');
   checks += 3;
 
   // Field map: constant sync, counter with wrap, an enum of 3 codes, a varying byte.
@@ -1246,7 +1246,8 @@ for (const [s, want, what] of [
   assert.equal(latencyStats([]), null, 'latency without pairs');
   const an = analyze(tt, 9600, '8N1', lineCount(two));
   assert.deepEqual([an.lines, an.latency?.n, an.clusters.map((c) => c.len)], [2, 5, [4, 5]], 'analysis: two lines, pairs, clusters');
-  assert.equal(JSON.parse(exportJson(an)).clusters[0].fields.length, 4, 'JSON export round-trips');
+  const js = JSON.parse(exportJson(an, tt));
+  assert.deepEqual([js.clusters[0].fields.length, js.telegramList.length, js.telegramList[0].hex, js.telegramList[0].cluster], [4, 10, '81 09 04 00 FF', 'A/len5'], 'JSON export round-trips, with the telegrams');
   checks += 4;
 
   // CSV: RFC 4180 quoting, checksum_ok from the cluster's best candidate.
@@ -1254,8 +1255,38 @@ for (const [s, want, what] of [
   const pt = splitTelegrams(stream([...pelco.slice(0, 4), [0xFF, 1, 2, 3, 4, 5, 0]], 'cam, "left"'), 2400);
   const csv = exportCsv(pt, analyze(pt.slice(0, 4), 2400, '8N1', 1).clusters).trimEnd().split('\r\n');
   assert.equal(csv[0], 'time_s,line,len,hex,cluster,checksum_ok', 'CSV header');
-  assert.deepEqual([csv[1].split(',').slice(-2), csv[5].endsWith(',len7,no'), csv[1].includes('"cam, ""left"""')], [['len7', 'yes'], true, true], 'CSV rows');
+  assert.deepEqual([csv[1].endsWith('/len7",yes'), csv[5].endsWith('/len7",no'), csv[1].includes('"cam, ""left""/len7"')], [true, true, true], 'CSV rows');
   checks += 3;
+
+  // Pasted hex: | ends a telegram, so the workbench works without a device. Before, every pasted
+  // byte had t = 0 and the whole paste was one telegram.
+  const ph = parseHex(pelco.slice(0, 5).map((v) => v.map((n) => n.toString(16).padStart(2, '0')).join(' ')).join(' | '));
+  assert.ok('bytes' in ph, 'paste with |');
+  const pTels = splitTelegrams(ph.bytes, 9600);
+  const pAn = analyze(pTels, 9600, '8N1', lineCount(ph.bytes));
+  assert.deepEqual([pTels.length, pAn.clusters[0].checksums[0]?.algo, pAn.clusters[0].checksums[0]?.start], [5, 'sum8', 1], 'paste: | splits telegrams, the hunt finds Pelco-D');
+  assert.deepEqual(parseHex('01 02|03'), { bytes: [{ t: 0, value: 1, line: 'paste' }, { t: 0, value: 2, line: 'paste' }, { t: 1, value: 3, line: 'paste' }] }, 'paste: | without spaces');
+  checks += 2;
+
+  // Full duplex: B sends a status telegram while A's request is still on the wire, then answers
+  // 5 ms after it. The status is no reply (it would give a negative latency); the answer is.
+  const dup = splitTelegrams([
+    ...req.map((value, i) => ({ t: i * BYTE, value, line: 'A' })),
+    ...[0x55, 0x01].map((value, i) => ({ t: 2 * BYTE + i * BYTE, value, line: 'B' })),
+    ...rep.map((value, i) => ({ t: 5 * BYTE + 0.005 + i * BYTE, value, line: 'B' })),
+  ], 9600);
+  const dp = pairReplies(dup);
+  assert.deepEqual(dp.map((p) => p.reply.bytes.length), [4], 'pairs: a telegram that began during the request is not its reply');
+  near(dp[0].latencyS, 0.005, 1e-9, 'pairs: latency of the real reply');
+  checks += 1;
+
+  // Clusters by line: A carries a sum8, B the same length without one. Mixed, the hunt found nothing.
+  const aTel = pelco.slice(0, 6).map((v) => v.slice(1));
+  const bTel = Array.from({ length: 6 }, () => Array.from({ length: 6 }, () => rb()));
+  const ab = splitTelegrams([...stream(aTel, 'A'), ...stream(bTel, 'B', 0.02)], 9600);
+  const abAn = analyze(ab, 9600, '8N1', 2);
+  assert.deepEqual(abAn.clusters.map((c) => [c.line, c.len, c.checksums[0]?.algo ?? null, c.checksums[0]?.start ?? null]), [['A', 6, 'sum8', 0], ['B', 6, null, null]], "clusters per line: one side's checksum still holds");
+  checks += 1;
 }
 
 // --- analyses: distortion, ripple and LTC on synthetic records with known answers -------------
