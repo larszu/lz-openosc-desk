@@ -4,7 +4,7 @@ import { memo, useMemo, useRef, useState } from 'react';
 import type { SerialByte } from '../decode/bytes';
 import * as io from '../io';
 import { EXAMPLES } from '../examples';
-import { hexBaud } from '../offline';
+import { captureFirmware, hexBaud } from '../offline';
 import { captureLines, openCapture, toCapture } from '../protocol/capture';
 import { dmxSlots } from '../protocol/dmx';
 import { hexOf } from '../protocol/frame';
@@ -160,7 +160,7 @@ function CaptureBar({ bytes, pasted, streams, baud, pickBaud, proto, offline, on
   bytes: SerialByte[]; pasted: boolean; streams: Stream[]; baud?: number; pickBaud: number; proto: ProtoChoice; offline: Offline | null;
   onOpen: (c: Offline) => void; onClose: () => void;
 }) {
-  const firmware = useDev((s) => s.idn?.fw);
+  const firmware = useDev((s) => captureFirmware(s.link, s.idn?.fw));
   const pick = useRef<HTMLInputElement>(null);
   const [error, setError] = useState('');
   const save = () => {

@@ -30,3 +30,9 @@ export function hexBaud(o: { pasted: boolean; captureBaud?: number; liveBaud?: n
   if (o.pasted) return o.captureBaud ?? o.protoDefault;
   return o.captureBaud ?? o.liveBaud;
 }
+
+// The firmware a saved capture notes. The meter's *IDN? stays in the store after a disconnect, so
+// without this an offline save (after a live session) would claim the last device's firmware.
+export function captureFirmware(link: LinkState, fw?: string): string | undefined {
+  return link === 'connected' ? fw : undefined;
+}
