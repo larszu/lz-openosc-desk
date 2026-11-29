@@ -28,17 +28,21 @@ async function poll() {
   const result = parseDecodeResult(res);
   const changed = on !== decodeData.on || prot !== decodeData.protocol || JSON.stringify(result) !== JSON.stringify(decodeData.result);
   Object.assign(decodeData, { on, protocol: prot, result });
+  // No result (decoder switched off, or no record yet): the last CSV belongs to a record that is gone.
+  if (!result && decodeData.csvKey) Object.assign(decodeData, { csv: null, raw: '', csvKey: '', error: '' });
   if (result && isTerminal(result.status) && resultKey(result) !== decodeData.csvKey) await fetchCsv(result);
   else if (changed) bump();
 }
 
 // Once per result, also when it fails: a refused export (-230) would otherwise be asked for every pass.
+// Only -200 is asked again: the one export is busy (the device's own save), which passes.
 async function fetchCsv(result: DecodeResult) {
   decodeData.csvKey = resultKey(result);
   decodeData.error = '';
   try {
-    const [r] = await link.run(['DEC:DATA?', '*CLS'], DATA_MS);
-    if (!r.bin) throw new Error(`device answered ${r.text}`);
+    const [r, err] = await link.run(['DEC:DATA?', 'SYST:ERR?', '*CLS'], DATA_MS);
+    if (!r.bin && err.text?.startsWith('-200,')) { decodeData.csvKey = ''; return; }
+    if (!r.bin) throw new Error(`device answered ${r.text} (${err.text ?? 'no error'})`);
     const raw = dec.decode(r.bin);
     decodeData.csv = parseDecodeCsv(raw);
     decodeData.raw = raw;

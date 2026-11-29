@@ -2,7 +2,7 @@ import { clsx } from 'clsx';
 import { Download, HardDrive, Info, Loader2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { fmtHz, fmtTime } from '../device';
-import { lineRoles, statusHint, type DecodeCsv, type DecodeEvent, type DecodeResult } from '../decode/devcsv';
+import { lineRoles, resultKey, statusHint, type DecodeCsv, type DecodeEvent, type DecodeResult } from '../decode/devcsv';
 import * as io from '../io';
 import { useDev } from '../store';
 import { Btn, Panel, Stat } from '../ui';
@@ -27,7 +27,8 @@ export function Decoder() {
       </p>
       {error && <p className="rounded-md border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger">{error}</p>}
       {csv && <Strip csv={csv} />}
-      {csv && <Events csv={csv} />}
+      {/* DEC:SAVE writes the device's current result: only offered while that is the one shown. */}
+      {csv && <Events csv={csv} current={!!result && io.decodeData.csvKey === resultKey(result)} />}
       {/* protocol panel (#3) */}
     </div>
   );
@@ -99,7 +100,7 @@ function Strip({ csv }: { csv: DecodeCsv }) {
 
 const hex = (v: number) => v.toString(16).toUpperCase().padStart(2, '0');
 
-function Events({ csv }: { csv: DecodeCsv }) {
+function Events({ csv, current }: { csv: DecodeCsv; current: boolean }) {
   const kinds = useMemo(() => [...new Set(csv.events.map((e) => e.kind))], [csv]);
   const [hidden, setHidden] = useState<Set<string>>(new Set());
   const [saved, setSaved] = useState('');
@@ -112,7 +113,7 @@ function Events({ csv }: { csv: DecodeCsv }) {
       title={<>Events <span className="font-normal text-muted">{shown.length} of {csv.events.length}</span></>}
       right={
         <div className="flex gap-2">
-          <Btn onClick={() => void save()} title="DEC:SAVE: write this result to /openosc/DECODE on the device"><HardDrive size={13} /> Save on device</Btn>
+          <Btn onClick={() => void save()} disabled={!current} title={current ? 'DEC:SAVE: write this result to /openosc/DECODE on the device' : 'The device has a newer result than the one shown'}><HardDrive size={13} /> Save on device</Btn>
           <Btn onClick={io.exportDecodeCsv} title="The CSV exactly as the device sent it"><Download size={13} /> Export CSV</Btn>
         </div>
       }
