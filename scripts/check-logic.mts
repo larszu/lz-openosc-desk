@@ -32,6 +32,7 @@ import { tcLine, timecodeTrack } from '../src/protocol/sony9tc.ts';
 import { parseTsl, parseTsl5, tallyText, TSL_RECENT, tslState } from '../src/protocol/tsl.ts';
 import { parseVisca, s16 } from '../src/protocol/visca.ts';
 import { viscaState } from '../src/protocol/viscastate.ts';
+import { pelcoState, type PelcoAddrState } from '../src/protocol/pelcostate.ts';
 import { rdmParam, rdmResponders } from '../src/protocol/rdmparam.ts';
 import { viscaTiming, viscaTimingBad, viscaTimingLine } from '../src/protocol/viscatiming.ts';
 import { harmonics, minPeriods } from '../src/analysis/harmonics.ts';
@@ -2358,6 +2359,73 @@ for (const [s, want, what] of [
   // Broadcast sets nothing and makes no row.
   assert.equal(viscaState(parseVisca(seq(['88 01 04 00 03 FF', 'TX']))).length, 0, 'visca state: broadcast ignored');
   checks += 3;
+}
+
+// --- pelcoState: per-address Pelco-D / Pelco-P state (src/protocol/pelcostate.ts, #73) ----------
+{
+  // Telegrams with computed checksums, 100 ms apart (well over the inter-telegram gap at 2400/4800).
+  const dTel = (addr: number, c1: number, c2: number, d1: number, d2: number, bad = false) => {
+    const v = [0xFF, addr, c1, c2, d1, d2];
+    return [...v, ((v.slice(1).reduce((a, b) => a + b, 0) & 0xFF) ^ (bad ? 1 : 0))];
+  };
+  const pTel = (addr: number, d1: number, d2: number, d3: number, d4: number, bad = false) => {
+    const v = [0xA0, addr, d1, d2, d3, d4, 0xAF];
+    return [...v, v.reduce((a, b) => a ^ b, 0) ^ (bad ? 1 : 0)];
+  };
+  const timed = (tels: number[][], baud: number): SerialByte[] =>
+    tels.flatMap((v, k) => v.map((value, i) => ({ value, line: 'A', t: k * 0.1 + (i * 10) / baud })));
+  const dState = (...tels: number[][]) => pelcoState(parsePelcoD(timed(tels, 2400)));
+  const pState = (...tels: number[][]) => pelcoState(parsePelcoP(timed(tels, 4800)));
+  const motion = (r: PelcoAddrState) => [r.pan, r.tilt, r.zoom, r.focus, r.iris];
+
+  // Two addresses interleaved: each keeps its own motion.
+  let st = dState(dTel(1, 0, 0x02, 0x20, 0), dTel(2, 0, 0x10, 0, 0x08), dTel(1, 0, 0x20, 0, 0));
+  assert.deepEqual(st.map((r) => [r.addr, r.pan.dir, r.tilt.dir, r.zoom]), [[1, null, null, 'tele'], [2, null, 'down', null]], 'pelco state: two addresses stay apart');
+  checks += 1;
+
+  // Right 0x20 + Up 0x10, then Stop: all axes idle, the stop seen.
+  st = dState(dTel(1, 0, 0x0A, 0x20, 0x10));
+  assert.deepEqual([st[0].pan, st[0].tilt, st[0].moving, st[0].stopSent], [{ dir: 'right', speed: 0x20 }, { dir: 'up', speed: 0x10 }, true, false], 'pelco state: move without a stop is flagged');
+  st = dState(dTel(1, 0, 0x0A, 0x20, 0x10), dTel(1, 0, 0, 0, 0));
+  assert.deepEqual([st[0].pan.dir, st[0].tilt.dir, st[0].moving, st[0].stopSent, st[0].last?.name], [null, null, false, true, 'Stop'], 'pelco state: stop after a move');
+  checks += 2;
+
+  // Turbo: Pelco-D 0xFF, Pelco-P 0x40 (pan only on P).
+  assert.equal(dState(dTel(1, 0, 0x04, 0xFF, 0))[0].pan.speed, 'turbo', 'pelco state: D turbo pan');
+  assert.equal(pState(pTel(0, 0, 0x04, 0x40, 0))[0].pan.speed, 'turbo', 'pelco state: P turbo pan');
+  checks += 2;
+
+  // Presets, aux (D only), and an extended command leaves the motion alone.
+  st = dState(dTel(1, 0, 0x04, 0x10, 0), dTel(1, 0, 0x07, 0, 5));
+  assert.deepEqual([st[0].preset, st[0].pan.dir], [{ op: 'goto', n: 5 }, 'left'], 'pelco state: D go to preset 5, motion kept');
+  assert.deepEqual(pState(pTel(2, 0, 0x07, 0, 5))[0].preset, { op: 'goto', n: 5 }, 'pelco state: P go to preset 5');
+  assert.equal(pState(pTel(0, 0, 0x07, 0, 0x21))[0].preset, null, 'pelco state: P Flip is not a preset');
+  st = dState(dTel(1, 0, 0x09, 0, 2), dTel(1, 0, 0x09, 0, 3), dTel(1, 0, 0x0B, 0, 2));
+  assert.deepEqual(st[0].aux, { 2: false, 3: true }, 'pelco state: D aux set and clear');
+  assert.deepEqual(pState(pTel(0, 0, 0x09, 0, 2))[0].aux, {}, 'pelco state: P 0x09 is auto scan, not aux');
+  checks += 5;
+
+  // A bad checksum changes nothing and counts against its address.
+  st = dState(dTel(1, 0, 0x04, 0x10, 0), dTel(1, 0, 0, 0, 0, true), dTel(3, 0, 0x02, 0x10, 0, true));
+  assert.deepEqual(st.map((r) => [r.addr, r.pan.dir, r.stopSent, r.badChecksum, r.last?.name ?? null]), [[1, 'left', false, 1, 'Left'], [3, null, null, 1, null]], 'pelco state: bad checksum counted, not applied');
+  assert.equal(pState(pTel(4, 0, 0x04, 0x10, 0, true))[0].badChecksum, 1, 'pelco state: P bad XOR counted');
+  // Pelco-D address 0 is no receiver.
+  assert.equal(dState(dTel(0, 0, 0x04, 0x10, 0)).length, 0, 'pelco state: D address 0 ignored');
+  checks += 3;
+
+  // Pan left 0x10 + zoom tele means the same on both protocols.
+  const d = dState(dTel(1, 0, 0x24, 0x10, 0))[0], pp = pState(pTel(0, 0, 0x24, 0x10, 0))[0];
+  assert.deepEqual(motion(d), motion(pp), 'pelco state: D and P equivalent telegrams agree');
+  assert.deepEqual(motion(d), [{ dir: 'left', speed: 0x10 }, { dir: null, speed: null }, 'tele', null, null], 'pelco state: pan left 0x10 + zoom tele');
+  // Focus and iris bits sit in different bytes on D and P.
+  assert.deepEqual([...motion(dState(dTel(1, 0x05, 0, 0, 0))[0]).slice(3)], ['near', 'close'], 'pelco state: D focus near + iris close');
+  assert.deepEqual([...motion(pState(pTel(0, 0x06, 0, 0, 0))[0]).slice(3)], ['near', 'open'], 'pelco state: P focus near + iris open');
+  checks += 4;
+
+  // Changed: within one update only the last changed field is flagged.
+  const r = pelcoState(parsePelcoD(timed([dTel(1, 0, 0x04, 0x10, 0), dTel(1, 0, 0x07, 0, 5)], 2400)), 1)[0];
+  assert.deepEqual([[...r.changed], r.changedAt], [['preset'], 0.1], 'pelco state: last change flagged');
+  checks += 1;
 }
 
 // --- Sony 9-pin reply check (src/protocol/sony9reply.ts): reply type and length per command --------

@@ -12,12 +12,12 @@ const STX = 0xA0;
 const ETX = 0xAF;
 const SIZE = 8;
 
-const DATA2_BITS: [number, string][] = [
+export const DATA2_BITS: [number, string][] = [
   [0x02, 'Pan Right'], [0x04, 'Pan Left'], [0x08, 'Tilt Up'], [0x10, 'Tilt Down'], [0x20, 'Zoom Tele'], [0x40, 'Zoom Wide'],
 ];
 // The manual names bit 4 "Camera on/off" and bit 6 "Camera On" without saying how they combine,
 // so both are shown by their own name rather than guessed into one state.
-const DATA1_BITS: [number, string][] = [
+export const DATA1_BITS: [number, string][] = [
   [0x01, 'Focus Far'], [0x02, 'Focus Near'], [0x04, 'Iris Open'], [0x08, 'Iris Close'],
   [0x10, 'Camera On/Off'], [0x20, 'Auto Scan On'], [0x40, 'Camera On'],
 ];
@@ -25,7 +25,7 @@ const DATA1_BITS: [number, string][] = [
 // Data 2 with bit 0 set: an extended command, its argument in data 4 (write char: column in data 3).
 // Only the codes in the manual's table; others show as their number. Unlike Pelco-D, 0x09 and 0x0B
 // are auto scan here, not aux.
-const EXTENDED: Record<number, string> = {
+export const PELCOP_EXTENDED: Record<number, string> = {
   0x03: 'Set Preset', 0x05: 'Clear Preset', 0x07: 'Go To Preset', 0x09: 'Auto Scan', 0x0B: 'Stop Auto Scan',
   0x0F: 'Remote Reset', 0x11: 'Zone Start', 0x13: 'Zone End', 0x15: 'Write Char', 0x17: 'Clear Screen',
   0x19: 'Alarm Ack', 0x1B: 'Zone Scan On', 0x1D: 'Zone Scan Off', 0x1F: 'Pattern Start', 0x21: 'Pattern Stop',
@@ -35,18 +35,19 @@ const ARG: Record<number, string> = {
   0x03: 'preset', 0x05: 'preset', 0x07: 'preset', 0x11: 'zone', 0x13: 'zone', 0x19: 'alarm', 0x25: 'speed', 0x27: 'speed',
 };
 // Go To Preset with these numbers is a fixed function, per the manual's extended table.
-const GOTO_SPECIAL: Record<number, string> = { 0x21: 'Flip', 0x22: 'Zero Pan Position' };
+export const GOTO_SPECIAL: Record<number, string> = { 0x21: 'Flip', 0x22: 'Zero Pan Position' };
 
-const speed = (s: number) => (s === 0x40 ? 'turbo' : `0x${hx(s)}`);
+export const PELCOP_TURBO = 0x40;
+const speed = (s: number) => (s === PELCOP_TURBO ? 'turbo' : `0x${hx(s)}`);
 
 const xor8 = (v: number[]) => v.reduce((a, b) => a ^ b, 0);
 
 function extended(d2: number, d3: number, d4: number): { name: string; arg: string } {
   if (d2 === 0x07 && GOTO_SPECIAL[d4]) return { name: GOTO_SPECIAL[d4], arg: '' };
-  if (d2 === 0x15) return { name: EXTENDED[d2], arg: `column ${d3} · char 0x${hx(d4)}` };
-  const name = EXTENDED[d2] ?? `Extended 0x${hx(d2)}`;
+  if (d2 === 0x15) return { name: PELCOP_EXTENDED[d2], arg: `column ${d3} · char 0x${hx(d4)}` };
+  const name = PELCOP_EXTENDED[d2] ?? `Extended 0x${hx(d2)}`;
   if (ARG[d2]) return { name, arg: `${ARG[d2]} ${d4}` };
-  return { name, arg: EXTENDED[d2] && !d3 && !d4 ? '' : `data 0x${hx(d3)} 0x${hx(d4)}` };
+  return { name, arg: PELCOP_EXTENDED[d2] && !d3 && !d4 ? '' : `data 0x${hx(d3)} 0x${hx(d4)}` };
 }
 
 function describe([, addr, d1, d2, d3, d4]: number[]): { name: string; detail: string } {

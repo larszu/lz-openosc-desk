@@ -2,6 +2,7 @@ import { clsx } from 'clsx';
 import { memo, useMemo } from 'react';
 import { hx } from '../protocol/frame';
 import type { Packet } from '../protocol/types';
+import { StateTable } from './StateTable';
 import { viscaState, type ViscaField } from '../protocol/viscastate';
 
 // Same time format as the packet table.
@@ -19,31 +20,24 @@ export const ViscaTable = memo(function ViscaTable({ packets }: { packets: Packe
     return <p className="text-xs text-muted">No camera state yet: capture inquiries (Power/Zoom/Focus/Pan-tilt Position) and their replies.</p>;
   }
   return (
-    <div className="max-h-[360px] overflow-auto rounded-md border border-border">
-      <table className="w-full text-left text-xs">
-        <thead className="sticky top-0 bg-surface text-muted">
-          <tr>{['Camera', 'Power', 'Zoom', 'Focus', 'Mode', 'Pan', 'Tilt', 'Preset', 'Last error', 'Changed'].map((h) => <th key={h} className="px-2 py-1 font-medium">{h}</th>)}</tr>
-        </thead>
-        <tbody>
-          {rows.map((r) => {
-            const cell = (f: ViscaField, extra?: string) => clsx('px-2 py-1', extra ?? 'text-fg', r.changed.has(f) && 'bg-amber/20');
-            return (
-              <tr key={r.cam} className="border-t border-border align-top">
-                <td className="px-2 py-1 whitespace-nowrap text-fg">Camera {r.cam}</td>
-                <td className={cell('power')}>{val(r.power)}</td>
-                <td className={cell('zoom', 'font-mono text-fg tabular-nums')}>{pos(r.zoom)}</td>
-                <td className={cell('focus', 'font-mono text-fg tabular-nums')}>{pos(r.focus)}</td>
-                <td className={cell('focusMode')}>{val(r.focusMode)}</td>
-                <td className={cell('panTilt', 'font-mono text-fg tabular-nums')}>{r.panTilt ? `${r.panTilt.pan} (0x${r.panTilt.panHex})` : '–'}</td>
-                <td className={cell('panTilt', 'font-mono text-fg tabular-nums')}>{r.panTilt ? `${r.panTilt.tilt} (0x${r.panTilt.tiltHex})` : '–'}</td>
-                <td className={cell('lastPreset')}>{r.lastPreset ? `${r.lastPreset.op} ${r.lastPreset.n}` : '–'}</td>
-                <td className={cell('lastError', r.lastError ? 'text-danger' : undefined)}>{r.lastError ?? '–'}</td>
-                <td className="px-2 py-1 font-mono whitespace-nowrap text-muted tabular-nums">{r.changedAt === null ? '–' : fmtT(r.changedAt)}</td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
+    <StateTable heads={['Camera', 'Power', 'Zoom', 'Focus', 'Mode', 'Pan', 'Tilt', 'Preset', 'Last error', 'Changed']}>
+      {rows.map((r) => {
+        const cell = (f: ViscaField, extra?: string) => clsx('px-2 py-1', extra ?? 'text-fg', r.changed.has(f) && 'bg-amber/20');
+        return (
+          <tr key={r.cam} className="border-t border-border align-top">
+            <td className="px-2 py-1 whitespace-nowrap text-fg">Camera {r.cam}</td>
+            <td className={cell('power')}>{val(r.power)}</td>
+            <td className={cell('zoom', 'font-mono text-fg tabular-nums')}>{pos(r.zoom)}</td>
+            <td className={cell('focus', 'font-mono text-fg tabular-nums')}>{pos(r.focus)}</td>
+            <td className={cell('focusMode')}>{val(r.focusMode)}</td>
+            <td className={cell('panTilt', 'font-mono text-fg tabular-nums')}>{r.panTilt ? `${r.panTilt.pan} (0x${r.panTilt.panHex})` : '–'}</td>
+            <td className={cell('panTilt', 'font-mono text-fg tabular-nums')}>{r.panTilt ? `${r.panTilt.tilt} (0x${r.panTilt.tiltHex})` : '–'}</td>
+            <td className={cell('lastPreset')}>{r.lastPreset ? `${r.lastPreset.op} ${r.lastPreset.n}` : '–'}</td>
+            <td className={cell('lastError', r.lastError ? 'text-danger' : undefined)}>{r.lastError ?? '–'}</td>
+            <td className="px-2 py-1 font-mono whitespace-nowrap text-muted tabular-nums">{r.changedAt === null ? '–' : fmtT(r.changedAt)}</td>
+          </tr>
+        );
+      })}
+    </StateTable>
   );
 });

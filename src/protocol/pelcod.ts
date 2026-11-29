@@ -7,14 +7,14 @@ import type { Packet } from './types';
 
 export const PELCOD_LINE = { baud: 2400, frame: '8N1' } as const;
 
-const CMD2_BITS: [number, string][] = [
+export const CMD2_BITS: [number, string][] = [
   [0x02, 'Right'], [0x04, 'Left'], [0x08, 'Up'], [0x10, 'Down'], [0x20, 'Zoom Tele'], [0x40, 'Zoom Wide'], [0x80, 'Focus Far'],
 ];
-const CMD1_BITS: [number, string][] = [[0x01, 'Focus Near'], [0x02, 'Iris Open'], [0x04, 'Iris Close']];
+export const CMD1_BITS: [number, string][] = [[0x01, 'Focus Near'], [0x02, 'Iris Open'], [0x04, 'Iris Close']];
 
 // Command 2 with bit 0 set: an extended command, its argument in data 2 (data 1 for some). From
 // the Pelco D manual's extended command table; codes not listed show as their number.
-const EXTENDED: Record<number, string> = {
+export const PELCOD_EXTENDED: Record<number, string> = {
   0x03: 'Set Preset', 0x05: 'Clear Preset', 0x07: 'Go To Preset', 0x09: 'Set Aux', 0x0B: 'Clear Aux',
   0x0F: 'Remote Reset', 0x11: 'Set Zone Start', 0x13: 'Set Zone End', 0x15: 'Write Character', 0x17: 'Clear Screen',
   0x19: 'Alarm Acknowledge', 0x1B: 'Zone Scan On', 0x1D: 'Zone Scan Off', 0x1F: 'Set Pattern Start',
@@ -24,12 +24,13 @@ const EXTENDED: Record<number, string> = {
 };
 const ARG: Record<number, string> = { 0x03: 'preset', 0x05: 'preset', 0x07: 'preset', 0x09: 'aux', 0x0B: 'aux', 0x23: 'pattern' };
 
-const speed = (s: number) => (s === 0xFF ? 'turbo' : `0x${hx(s)}`);
+export const PELCOD_TURBO = 0xFF;
+const speed = (s: number) => (s === PELCOD_TURBO ? 'turbo' : `0x${hx(s)}`);
 
 function describe([, addr, c1, c2, d1, d2]: number[]): { name: string; detail: string } {
   const at = `address ${addr}`;
   if (c2 & 0x01) {
-    const name = EXTENDED[c2] ?? `Extended 0x${hx(c2)}`;
+    const name = PELCOD_EXTENDED[c2] ?? `Extended 0x${hx(c2)}`;
     return { name, detail: [at, ARG[c2] ? `${ARG[c2]} ${d2}` : `data 0x${hx(d1)} 0x${hx(d2)}`].join(' · ') };
   }
   if (!c1 && !c2 && !d1 && !d2) return { name: 'Stop', detail: at };
