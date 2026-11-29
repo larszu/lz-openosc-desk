@@ -12,6 +12,7 @@ import { interpret, PROTOCOLS } from '../protocol';
 import type { Packet, PacketKind } from '../protocol/types';
 import { Btn, Panel, Select } from '../ui';
 import { ExploreSection } from './ExploreSection';
+import { RdmTable } from './RdmTable';
 
 // 'unknown' is the reverse-engineering workbench, not a decoder: it stays out of PROTOCOLS/interpret.
 type ProtoChoice = (typeof PROTOCOLS)[number]['id'] | 'unknown';
@@ -101,6 +102,7 @@ export const ProtocolPanel = memo(function ProtocolPanel({ streams, baud }: { st
         {packets.length > shown.length && want === 'all' && <p className="text-[11px] text-muted">Showing the newest {MAX_ROWS} of {packets.length}.</p>}
 
         {proto === 'dmx' && <DmxGrid packets={packets} />}
+        {proto === 'dmx' && <RdmTable packets={packets} />}
         {TSL_CHOICES.has(proto) && <TslTable packets={packets} />}
       </div>
     </Panel>

@@ -2,6 +2,7 @@
 // BREAK arrives as a SerialByte with err 'break'. RDM (E1.20) shares the line with START code 0xCC.
 import type { SerialByte } from '../decode/bytes';
 import { byLine, hexOf, hx, toPackets, type Draft } from './frame';
+import { pidName, rdmParam, uidOf } from './rdmparam';
 import type { Packet } from './types';
 
 export const DMX_LINE = { baud: 250000, frame: '8N2' } as const;
@@ -21,22 +22,21 @@ const RDM_CC: Record<number, string> = {
 };
 // E1.20 Table A-1: byte 16 of a response says how the responder answered.
 const RDM_RESPONSE: Record<number, string> = { 0x00: 'ACK', 0x01: 'ACK_TIMER', 0x02: 'NACK_REASON', 0x03: 'ACK_OVERFLOW' };
-// E1.20 Table A-3, the parameters a controller asks for first; others show as a bare number.
-const RDM_PID: Record<number, string> = {
-  0x0001: 'DISC_UNIQUE_BRANCH', 0x0002: 'DISC_MUTE', 0x0003: 'DISC_UN_MUTE', 0x0050: 'SUPPORTED_PARAMETERS',
-  0x0051: 'PARAMETER_DESCRIPTION', 0x0060: 'DEVICE_INFO', 0x0080: 'DEVICE_MODEL_DESCRIPTION', 0x0081: 'MANUFACTURER_LABEL',
-  0x0082: 'DEVICE_LABEL', 0x00C0: 'SOFTWARE_VERSION_LABEL', 0x00E0: 'DMX_PERSONALITY', 0x00F0: 'DMX_START_ADDRESS',
-  0x0201: 'SENSOR_VALUE', 0x1000: 'IDENTIFY_DEVICE', 0x1001: 'RESET_DEVICE',
-};
-// A UID as E1.20 writes it: 16-bit manufacturer ID ':' 32-bit device ID.
-const uidOf = (u: number[]) => `${hx((u[0] << 8) | u[1], 4)}:${u.slice(2, 6).map((b) => hx(b)).join('')}`;
-const pidName = (pid: number) => (RDM_PID[pid] ? `${RDM_PID[pid]} (0x${hx(pid, 4)})` : `0x${hx(pid, 4)}`);
-
 // The bytes an RDM message takes: its length byte plus the checksum. null while unknown or not
 // RDM, so a NULL or other packet still runs up to the next BREAK.
 const rdmSize = ([a, b, n]: SerialByte[]) => (a?.value === 0xCC && b?.value === 0x01 && n && n.value >= 24 ? n.value + 2 : null);
 
-function rdm(v: number[]): { detail: string; check: Packet['check']; err?: string } {
+// A response's parameter data (rdmparam.ts) behind the header. A PDL that does not fit the PID
+// leaves the frame itself valid (its checksum decides), so the complaint goes to the tooltip, not
+// to err.
+function withParam(head: string, v: number[]): { detail: string; info: { info?: string } } {
+  const param = rdmParam(v);
+  if (!param) return { detail: head, info: {} };
+  const detail = `${head} · ${param.text}`;
+  return { detail, info: param.err ? { info: `${detail}; ${param.err}` } : {} };
+}
+
+function rdm(v: number[]): { detail: string; check: Packet['check']; err?: string; info?: string } {
   const len = v[2];
   if (v[1] !== 0x01 || len === undefined || len < 24) return { detail: hexOf(v.slice(1, 8)), check: 'bad', err: 'not an RDM message (sub-START or length)' };
   if (v.length < len + 2) return { detail: '', check: 'bad', err: `incomplete: ${v.length} of ${len + 2} bytes` };
@@ -44,9 +44,9 @@ function rdm(v: number[]): { detail: string; check: Packet['check']; err?: strin
   const resp = (cc & 0x0F) === 0x01 ? ` · ${RDM_RESPONSE[v[16]] ?? `response type 0x${hx(v[16])}`}` : '';
   // DISC_UNIQUE_BRANCH carries the searched range: lower and upper bound UID (clause 7.5).
   const range = cc === 0x10 && pid === 0x0001 && v[23] === 12 && len >= 36 ? ` · range ${uid(24)} – ${uid(30)}` : '';
-  const detail = `${RDM_CC[cc] ?? `class 0x${hx(cc)}`}${resp} · PID ${pidName(pid)}${range} · ${uid(9)} → ${uid(3)}`;
+  const { detail, info } = withParam(`${RDM_CC[cc] ?? `class 0x${hx(cc)}`}${resp} · PID ${pidName(pid)}${range} · ${uid(9)} → ${uid(3)}`, v);
   const sum = v.slice(0, len).reduce((a, b) => a + b, 0) & 0xFFFF, got = (v[len] << 8) | v[len + 1];
-  return sum === got ? { detail, check: 'ok' } : { detail, check: 'bad', err: `checksum 0x${hx(got, 4)}, expected 0x${hx(sum, 4)}` };
+  return sum === got ? { detail, check: 'ok', ...info } : { detail, check: 'bad', err: `checksum 0x${hx(got, 4)}, expected 0x${hx(sum, 4)}`, ...info };
 }
 
 // E1.20 clause 7.5 / Table 7-1: the answer to DISC_UNIQUE_BRANCH. The line is half-duplex and the
@@ -94,7 +94,7 @@ function strayTail(n: number, framed: boolean): Omit<Draft, 'from' | 'to'> {
   return { kind: 'unknown', name: 'Unexpected bytes after RDM', detail: `${n} bytes${framed ? ' · framing error' : ''}`, check: 'bad', err: 'bytes after a non-discovery RDM message, no BREAK (only DISC_UNIQUE_BRANCH is answered without one)' };
 }
 
-function describe(v: number[]): Pick<Draft, 'name' | 'detail' | 'check' | 'err'> {
+function describe(v: number[]): Pick<Draft, 'name' | 'detail' | 'check' | 'err' | 'info'> {
   const sc = v[0], slots = v.length - 1, name = START[sc] ?? `Alternate START code 0x${hx(sc)}`;
   if (sc === 0xCC) return { name, ...rdm(v) };
   if (sc === 0x55) {
