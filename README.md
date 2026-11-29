@@ -77,11 +77,13 @@ install, no backend. Your data never leaves your machine.
   show their parameter data (DEVICE_INFO, start address, personality, labels, NACK reasons), and a
   responder table lists each fixture's address range with overlaps marked red. TSL UMD
   traffic builds a bus table, one row per display address with tally lamps, text and recent
-  changes highlighted. A Pelco-P
+  changes highlighted. Pelco-D and Pelco-P traffic fills a per-address table (last command,
+  pan/tilt speed, zoom/focus/iris, presets, aux, bad checksums). A Pelco-P
   stream opened as Pelco-D gets a hint and a one-click switch. **Identify** scores every decoder
   on the captured bytes and ranks the likely protocols, with a note when the line rate looks wrong.
   Paste hex to try it without a device, or **save a capture** with its byte times and open it
-  again later: every timing check runs offline. [`examples/`](examples/) holds three to start with.
+  again later: every timing check runs offline. **Work offline** on the connect screen opens the
+  Protocol panel, saved captures and the [`examples/`](examples/) without a device.
 - **A workbench for undocumented links:** telegram lengths, a field map per shape, a checksum
   hunter (sums, XOR, CRCs) and request/reply latency, exported as JSON or CSV. An A/B diff of two
   captures shows which telegram a button press adds or changes.
