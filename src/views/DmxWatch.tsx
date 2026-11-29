@@ -74,7 +74,7 @@ export function DmxWatch({ packets, slots, pairs, onPair, onRemove }: {
         ))}
         <span className="text-muted">{w.t.length} NULL-START packet{w.t.length === 1 ? '' : 's'}{w.untimed ? ' · pasted hex has no times, x is the packet number' : ''}{w.others > 0 ? ` · line ${w.line} only, ${w.others} other line${w.others === 1 ? '' : 's'} left out` : ''}</span>
       </div>
-      {w.t.length > 0 && <Plot opts={opts} data={data} keepZoom className="h-56" />}
+      {w.t.length > 0 && <Plot opts={opts} data={data} className="h-56" />}
       <FlagList flags={flags} untimed={w.untimed} />
     </div>
   );

@@ -21,7 +21,6 @@ import { ALGOS, analyze, clusters, csvField, diffCaptures, diffEmpty, exportCsv,
 import { parseHex, PASTE_LINE } from '../src/protocol/hex.ts';
 import { CAPTURE_FORMAT, CAPTURE_VERSION, captureLines, fromCapture, openCapture, toCapture } from '../src/protocol/capture.ts';
 import { noPortText } from '../src/link.ts';
-import { xZoomed } from '../src/zoom.ts';
 import { captureFirmware, hexBaud, offlineTabs, shellFor } from '../src/offline.ts';
 import { holdMs, keyCommand, keyForEvent, keyTimeout, mirrorDelay, needsConfirm, PANEL_KEYS } from '../src/panel.ts';
 import { interpret, PROTOCOLS } from '../src/protocol/index.ts';
@@ -1333,12 +1332,6 @@ for (const [s, want, what] of [
   assert.deepEqual([dw.series[0].pair, dw.series[0].v], [true, [0x01FF, 0x0100, 0x0200]], 'dmx watch: pair is coarse*256+fine');
   assert.deepEqual(dmxGlitches(dw.series).map((g) => [g.kind, g.i]), [['pairWrap', 1]], 'dmx watch: fine wrapped before coarse is flagged');
   assert.deepEqual(dmxGlitches(dmxWatch(dmxT('BRK 00 01 FE', 'BRK 00 01 FF', 'BRK 00 02 00'), [1], new Set([1])).series), [], 'dmx watch: a clean 16-bit carry is no glitch');
-  // Live charts keep a drag zoom while packets stream in; only a window inside the data counts.
-  assert.equal(xZoomed(0, 40, 0, 40), false, 'xZoomed: the full extent is no zoom');
-  assert.equal(xZoomed(6.4, 15.5, 0, 40), true, 'xZoomed: a dragged window inside the data');
-  assert.equal(xZoomed(-0.5, 0.5, 0, 0), false, 'xZoomed: uPlot pads a single point, no zoom');
-  assert.equal(xZoomed(null, null, 0, 40), false, 'xZoomed: no scale yet');
-  checks += 4;
   const vals = (...v: number[]) => dmxT(...v.map((x) => `BRK 00 ${hx(x)}`));
   assert.deepEqual(dmxGlitches(dmxWatch(vals(10, 10, 99, 10, 10), [1], new Set()).series).map((g) => [g.kind, g.i]), [['spike', 2]], 'dmx watch: one-packet spike');
   assert.deepEqual(dmxGlitches(dmxWatch(vals(10, 10, 50, 50), [1], new Set()).series), [], 'dmx watch: a real step is no spike');
