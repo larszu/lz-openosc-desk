@@ -18,7 +18,7 @@ import { dmxSlots, parseDmx } from '../src/protocol/dmx.ts';
 import { gapS, hexOf, hx, telegrams } from '../src/protocol/frame.ts';
 import { ALGOS, analyze, clusters, csvField, diffCaptures, diffEmpty, exportCsv, exportJson, fieldMap, firstByteStats, huntChecksum, latencyStats, lengthHistogram, lineCount, pairReplies, splitTelegrams } from '../src/protocol/explore.ts';
 import { parseHex, PASTE_LINE } from '../src/protocol/hex.ts';
-import { CAPTURE_FORMAT, CAPTURE_VERSION, fromCapture, openCapture, toCapture } from '../src/protocol/capture.ts';
+import { CAPTURE_FORMAT, CAPTURE_VERSION, captureLines, fromCapture, openCapture, toCapture } from '../src/protocol/capture.ts';
 import { noPortText } from '../src/link.ts';
 import { interpret, PROTOCOLS } from '../src/protocol/index.ts';
 import { parsePelcoD } from '../src/protocol/pelcod.ts';
@@ -2502,6 +2502,19 @@ for (const [s, want, what] of [
   assert.deepEqual([opened.streams.map((s) => s.line), opened.baud, opened.protocol], [['CH1', 'CH2'], 38400, 'sony9'], 'openCapture: real line names, baud, protocol');
   assert.ok('error' in openCapture('# format=openosc-decode-events-csv-v9\n', 'x.csv'), 'openCapture: a bad CSV is an error, not a throw');
   checks += 5;
+
+  // What a save names. Pasted hex while live lines run at 38400: the file must not hand the pasted
+  // bytes that rate on reopening (the panel gives pasted bytes none).
+  const pastedBytes = [{ t: 0, value: 0x20, line: 'paste' }, { t: 0.001, value: 0x01, line: 'paste' }];
+  const pastedSave = toCapture(pastedBytes, { created: '', lines: captureLines({ pasted: true, lines: ['CH1', 'CH2'], baud: 38400, frame: '8O1' }) });
+  const pastedOpen = openCapture(pastedSave, 'p.json');
+  assert.ok('streams' in pastedOpen);
+  assert.deepEqual([pastedOpen.streams.map((s) => s.line), pastedOpen.baud], [['paste'], undefined], 'captureLines: pasted bytes reopen without the live rate');
+  // No rate known (a device decoder CSV of a UART): none is written, so none is claimed.
+  assert.deepEqual(captureLines({ pasted: false, lines: ['CH1'], frame: '8N1' }), [{ name: 'CH1' }], 'captureLines: no assumed baud or frame');
+  assert.deepEqual(captureLines({ pasted: false, lines: ['CH1', 'CH2'], baud: 38400, frame: '8O1' }),
+    [{ name: 'CH1', baud: 38400, frame: '8O1' }, { name: 'CH2', baud: 38400, frame: '8O1' }], 'captureLines: a known rate on every line');
+  checks += 4;
 }
 
 console.log(`check-logic: ${checks} checks passed`);
