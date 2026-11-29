@@ -18,6 +18,7 @@ import { dmxSlots, parseDmx } from '../src/protocol/dmx.ts';
 import { gapS, hexOf, hx, telegrams } from '../src/protocol/frame.ts';
 import { ALGOS, analyze, clusters, csvField, diffCaptures, diffEmpty, exportCsv, exportJson, fieldMap, firstByteStats, huntChecksum, latencyStats, lengthHistogram, lineCount, pairReplies, splitTelegrams } from '../src/protocol/explore.ts';
 import { parseHex } from '../src/protocol/hex.ts';
+import { noPortText } from '../src/link.ts';
 import { interpret, PROTOCOLS } from '../src/protocol/index.ts';
 import { parsePelcoD } from '../src/protocol/pelcod.ts';
 import { parseSony9 } from '../src/protocol/sony9.ts';
@@ -1720,6 +1721,13 @@ for (const [s, want, what] of [
   assert.deepEqual([byId(serX.rows, 'polarity').grade, byId(serX.rows, 'baud').grade], ['fail', 'pass'], 'phyCheck: swapped serial pair fails polarity');
   assert.equal(phyCheck([fr(0, volts(ser, 2, -2)), fr(1, volts(ser, -2, 2))], 'rs422', 38400).rows.some((r) => r.id === 'polarity'), false, 'phyCheck: straight serial pair');
   checks += 4;
+}
+
+// --- connect with no device: only the desktop shell (no picker) reports it ----------------------
+{
+  assert.match(noPortText('Mozilla/5.0 LZOpenOSCDesk/0.3.0 Chrome/156.0 Electron/45.5.0 Safari/537.36') ?? '', /No ZT703S/, 'noPortText: Electron');
+  assert.equal(noPortText('Mozilla/5.0 Chrome/150.0 Safari/537.36'), null, 'noPortText: browser cancel stays quiet');
+  checks += 2;
 }
 
 console.log(`check-logic: ${checks} checks passed`);

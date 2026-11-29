@@ -3,7 +3,7 @@
 // shared plumbing (link, ctl, remote, loop control) in ./core. Timings measured on a real ZT703S
 // are cited inline.
 import { fwHas, PROFILE_OF, type Mode, type Profile } from '../device';
-import { matches, sleep, VID } from '../link';
+import { matches, noPortText, sleep, VID } from '../link';
 import { useDev, type State } from '../store';
 import { applying, ctl, current, errText, fail, get, type Key, lastSent, link, localAt, now, on, runLoop, set, stopLoop } from './core';
 import { decodeLoop } from './decode';
@@ -131,7 +131,10 @@ export async function connect() {
   } catch (e) {
     set({ link: 'disconnected' });
     const m = errText(e);
-    if (/No port selected/i.test(m)) return;
+    if (/No port selected/i.test(m)) {
+      const none = noPortText(navigator.userAgent);
+      return none ? fail(none) : undefined;
+    }
     fail(skipGranted ? `Connect failed: ${m}.` : `Connect failed: ${m}. On Linux add yourself to the dialout group; check Settings → Files & USB on the device.`);
   }
 }
