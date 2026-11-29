@@ -17,6 +17,7 @@ import { sonyTiming, timingLine, type SonyTiming } from '../protocol/sony9timing
 import { tallyText, tslState } from '../protocol/tsl';
 import { viscaTiming, viscaTimingBad, viscaTimingLine, type ViscaTiming } from '../protocol/viscatiming';
 import { panaPtzTiming, panaTimingBad, panaTimingLine, type PanaTiming } from '../protocol/panaptztiming';
+import { rdmTiming, type RdmBreak } from '../protocol/rdmtiming';
 import { interpret, PROTOCOLS } from '../protocol';
 import type { Packet, PacketKind } from '../protocol/types';
 import { useDev } from '../store';
@@ -78,7 +79,8 @@ const panelBaud = (pasted: boolean, offline: Offline | null, liveBaud?: number) 
 // protocol can be tried without a device. baud: the lines' rate, for the idle gap between telegrams.
 // memo: the Scope view re-renders on every status poll; the table and the DMX grid need not.
 // ltc: house LTC from the same record, for the 9-pin comparison; pasted hex and captures have none.
-export const ProtocolPanel = memo(function ProtocolPanel(live: { streams: Stream[]; baud?: number; ltc?: HouseLtc }) {
+// breaks: the record's DMX BREAK/MAB lengths, for the RDM timing check; likewise live only.
+export const ProtocolPanel = memo(function ProtocolPanel(live: { streams: Stream[]; baud?: number; ltc?: HouseLtc; breaks?: RdmBreak[] }) {
   const [proto, setProto] = useState<ProtoChoice>('sony9');
   const { offline, open, close } = useOffline(setProto);
   const streams = offline?.streams ?? live.streams;
@@ -91,7 +93,7 @@ export const ProtocolPanel = memo(function ProtocolPanel(live: { streams: Stream
   const bytes = useMemo(() => (pasted && 'bytes' in pasted ? pasted.bytes : merge(streams)), [pasted, streams]);
   const decoded = useMemo(() => (proto === 'unknown' ? [] : interpret(proto, bytes, baud)), [proto, bytes, baud]);
   const [tcRate, setTcRate] = useState<TcRate>('25');
-  const { packets, timing, replies, visca, pana, tc } = useTiming(proto, decoded, bytes, baud, tcRate);
+  const { packets, timing, replies, visca, pana, rdm, tc } = useTiming(proto, decoded, bytes, baud, tcRate, isPasted || !!offline ? undefined : live.breaks);
   const vsLtc = useMemo(() => vsHouseLtc(proto, decoded, isPasted || !!offline ? undefined : live.ltc), [proto, decoded, isPasted, offline, live.ltc]);
   const kinds = useMemo(() => [...new Set(packets.map((p) => p.kind))], [packets]);
   // A kind picked for one protocol may not occur in the next one: fall back to all, not to an empty list.
@@ -145,7 +147,7 @@ export const ProtocolPanel = memo(function ProtocolPanel(live: { streams: Stream
         {packets.length > shown.length && want === 'all' && <p className="text-[11px] text-muted">Showing the newest {MAX_ROWS} of {packets.length}.</p>}
 
         {proto === 'dmx' && <DmxGrid packets={packets} />}
-        {proto === 'dmx' && <RdmTable packets={packets} />}
+        {proto === 'dmx' && <RdmTable packets={packets} timing={rdm} />}
         {TSL_CHOICES.has(proto) && <TslTable packets={packets} />}
         {proto === 'visca' && <ViscaTable packets={packets} />}
         {proto === 'panaptz' && <PanaPtzTable packets={packets} />}
@@ -265,9 +267,9 @@ function PacketTable({ shown }: { shown: Packet[] }) {
 
 // Sony 9-pin: reply time and byte gaps against the protocol's limits, timecode continuity at the
 // chosen rate, then each reply's type and length against its command (last, so timecodeTrack still
-// reads a wrong-type time reply as the time it carries); VISCA: ACK and Completion per camera. All marked in the Detail column. Other
+// reads a wrong-type time reply as the time it carries); VISCA: ACK and Completion per camera; RDM: responder turnaround. All marked in the Detail column. Other
 // protocols pass through with no timing. A hook, so the panel stays one flat list of steps.
-function useTiming(proto: ProtoChoice, decoded: Packet[], bytes: SerialByte[], baud: number | undefined, tcRate: TcRate) {
+function useTiming(proto: ProtoChoice, decoded: Packet[], bytes: SerialByte[], baud: number | undefined, tcRate: TcRate, breaks?: RdmBreak[]) {
   return useMemo(() => {
     const timing = proto === 'sony9' ? sonyTiming(decoded, bytes, baud) : null;
     const rate = TC_RATES.find((r) => r.id === tcRate) ?? TC_RATES[1];
@@ -275,8 +277,9 @@ function useTiming(proto: ProtoChoice, decoded: Packet[], bytes: SerialByte[], b
     const replies = timing ? sonyReplyCheck(timing, tc?.packets) : null;
     const visca = proto === 'visca' ? viscaTiming(decoded, bytes, baud) : null;
     const pana = proto === 'panaptz' ? panaPtzTiming(decoded, bytes, baud) : null;
-    return { packets: replies?.packets ?? visca?.packets ?? pana?.packets ?? decoded, timing, replies, visca, pana, tc };
-  }, [proto, decoded, bytes, baud, tcRate]);
+    const rdm = proto === 'dmx' ? rdmTiming(decoded, bytes, breaks) : null;
+    return { packets: replies?.packets ?? visca?.packets ?? pana?.packets ?? rdm?.packets ?? decoded, timing, replies, visca, pana, rdm, tc };
+  }, [proto, decoded, bytes, baud, tcRate, breaks]);
 }
 
 // The deck's time replies against house LTC, live records only: pasted hex and captures carry no LTC.

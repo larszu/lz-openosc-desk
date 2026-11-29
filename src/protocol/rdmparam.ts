@@ -17,6 +17,18 @@ const RDM_PID: Record<number, string> = {
 export const uidOf = (u: number[]) => `${hx((u[0] << 8) | u[1], 4)}:${u.slice(2, 6).map((b) => hx(b)).join('')}`;
 export const pidName = (pid: number) => (RDM_PID[pid] ? `${RDM_PID[pid]} (0x${hx(pid, 4)})` : `0x${hx(pid, 4)}`);
 
+// The header fields the timing check pairs a request with its response by (rdmtiming.ts): who it
+// is for and from, the transaction number (TN, byte 15) a response repeats, the command class and
+// the PID. broadcast: the destination's device ID is FFFFFFFF, either to every device
+// (FFFF:FFFFFFFF) or to one manufacturer's (mmmm:FFFFFFFF); E1.20 has no responder answer either
+// (DISC_UNIQUE_BRANCH, also sent to all devices, is answered without a BREAK and handled apart).
+// null when v is no RDM message.
+export type RdmHead = { dest: string; src: string; tn: number; cc: number; pid: number; broadcast: boolean };
+export function rdmHead(v: number[]): RdmHead | null {
+  if (v[0] !== 0xCC || v[1] !== 0x01 || v.length < 24) return null;
+  return { dest: uidOf(v.slice(3, 9)), src: uidOf(v.slice(9, 15)), tn: v[15], cc: v[20], pid: u16(v, 21), broadcast: u32(v, 5) === 0xFFFFFFFF };
+}
+
 // E1.20 Table A-17: why a responder said NACK.
 const NACK: Record<number, string> = {
   0x0000: 'UNKNOWN_PID', 0x0001: 'FORMAT_ERROR', 0x0002: 'HARDWARE_FAULT', 0x0003: 'PROXY_REJECT', 0x0004: 'WRITE_PROTECT',

@@ -6,6 +6,7 @@ import type { SerialByte } from '../../src/decode/bytes';
 import { toCapture, type CaptureMeta } from '../../src/protocol/capture';
 import { byteTime, type LineFrame } from '../../src/protocol/frame';
 import { probelFrame } from '../../src/protocol/probel';
+import { dubAnswer, rdmMessage, uidBytes } from '../rdm-frames.mts';
 
 // A fixed date: a rerun gives the same files.
 const CREATED = '2026-11-29T00:00:00.000Z';
@@ -112,4 +113,31 @@ function write(name: string, protocol: string, baud: number, frame: LineFrame, w
   ptz(0.900, '#R04', 's04');
   camCmd(1.050, 'OGU:90', 'ER3:OGU');
   write('panasonic-ptz.json', 'panaptz', 9600, '8N1', [ctl, cam], ['CH1', 'CH2']);
+}
+
+// RDM (ANSI E1.20) on the DMX512 line, 250000 8N2, one half-duplex pair on CH1. The UIDs use 0x7FF0,
+// one of the manufacturer IDs ESTA keeps for prototypes, so they are nobody's real device: a
+// controller 7FF0:00000001 and one fixture 7FF0:12345678. Each request and response opens with a
+// 176 µs BREAK and a 12 µs MAB (Table 3-1), except the discovery answer, which has none (clause 7.5).
+// The fixture answers 400 µs after a request's end, inside the 176 µs-2.0 ms of Table 3-4. The
+// frames (clause 6.2, and Table 7-1 for the discovery answer) come from scripts/rdm-frames.mts.
+{
+  const line = wire('CH1', 250000, '8N2');
+  const uid = uidBytes, rdm = rdmMessage;
+  const ctl = uid(0x7FF0, 0x00000001), fix = uid(0x7FF0, 0x12345678), all = uid(0xFFFF, 0xFFFFFFFF);
+  const packet = (t0: number, v: number[]) => { line.send(t0, [0], 'break'); return line.send(t0 + 176e-6 + 12e-6, v); };
+  // DISC_UNIQUE_BRANCH (CC 0x10, PID 0x0001) over the whole range 0000:00000000-FFFF:FFFFFFFF, to
+  // all devices; the fixture answers 250 µs after it. The next packet comes 10 ms on, past the
+  // 5.8 ms a controller waits after a DUB (Table 3-2).
+  line.send(packet(0, rdm(all, ctl, 0, 0x10, 0x0001, [...uid(0, 0), ...all])) + 250e-6, dubAnswer(fix));
+  // DISC_MUTE (PID 0x0002) to the fixture, answered with its control field 0x0000 (clause 7.6).
+  packet(packet(0.010, rdm(fix, ctl, 1, 0x10, 0x0002)) + 400e-6, rdm(ctl, fix, 1, 0x11, 0x0002, [0x00, 0x00], 0x00));
+  // GET DEVICE_INFO (CC 0x20, PID 0x0060) and its 19-byte answer (clause 10.5.1): RDM 1.0, model
+  // 0x0001, category 0x0101 (fixture, fixed), software 1, footprint 16, personality 1 of 1, start
+  // address 1, no sub-devices, no sensors.
+  const info = [0x01, 0x00, 0x00, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x10, 0x01, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00];
+  packet(packet(0.020, rdm(fix, ctl, 2, 0x20, 0x0060)) + 400e-6, rdm(ctl, fix, 2, 0x21, 0x0060, info, 0x00));
+  // Dimmer data for the fixture's 16 channels.
+  packet(0.030, [0x00, ...Array.from({ length: 16 }, (_, i) => i * 16)]);
+  write('rdm-device-info.json', 'dmx', 250000, '8N2', [line], ['CH1']);
 }

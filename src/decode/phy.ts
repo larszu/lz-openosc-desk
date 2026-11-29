@@ -344,6 +344,20 @@ function reversed(lv: Uint8Array, dt: number, mode: PhyMode, baud: number): bool
   return space > (SERIAL_SPACE_BITS / baud) / dt && space > mark;
 }
 
+// The BREAK and MAB of each packet on a full record, for the RDM timing check (rdmtiming.ts): the
+// protocol layer sees a BREAK as one byte with no length. t: the BREAK's start, on the record's
+// time axis the serial decoder also uses. Read like phyCheck (pair or one wire, polarity fixed).
+// null when the line is idle or the record too slow to time a BREAK.
+export type DmxBreak = { t: number; breakS: number; mabS: number };
+export function dmxBreaks(frames: Frame[]): DmxBreak[] | null {
+  const { v, dt, inverted } = source(frames), th = autoLevels(v);
+  if (th.hysteresis < 0.1 * MIN_SWING || slowNote(samplesPerBit(dt, DMX.baud))) return null;
+  let lv = levels(v, th.threshold, th.hysteresis, inverted);
+  if (reversed(lv, dt, 'dmx', DMX.baud)) lv = lv.map((x) => 1 - x);
+  return findPackets(lv, dt).flatMap((p) =>
+    (p.bEnd !== null && p.mabEnd !== null ? [{ t: p.bStart * dt, breakS: (p.bEnd - p.bStart) * dt, mabS: (p.mabEnd - p.bEnd) * dt }] : []));
+}
+
 export function phyCheck(frames: Frame[], mode: PhyMode, baud = 38400): PhyResult {
   const { line, v, dt, inverted, a, b } = source(frames), th = autoLevels(v);
   // Under RS-485's 200 mV receiver threshold a real line fails anyway; the decoder can't read it either.

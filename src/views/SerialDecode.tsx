@@ -2,6 +2,7 @@ import { clsx } from 'clsx';
 import { ChevronRight, Binary } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { decodeLtc } from '../analysis/ltc';
+import { dmxBreaks, type DmxBreak } from '../decode/phy';
 import { autoBaud, autoLevels, BAUDS, decodeLine, fmtByte, levels, lineSources, type Level, type LineResult, type SourceMode, type UartCfg } from '../decode/uart';
 import { fmtTime, fmtVolt, parseSI } from '../device';
 import type { Frame } from '../dsp';
@@ -53,6 +54,14 @@ function saveSettings(s: Settings) {
   try { localStorage.setItem(KEY, JSON.stringify(s)); } catch { /* not remembered */ }
 }
 
+// The BREAK/MAB lengths of a DMX512 record for the RDM timing check; only at the DMX rate, where the
+// record is RDM traffic at all. A record the check cannot time (idle, too slow) gives none.
+const DMX_BAUD = 250000;
+function recordBreaks(rec: Frame[] | null, baud: number): DmxBreak[] | undefined {
+  if (!rec || baud !== DMX_BAUD) return undefined;
+  try { return dmxBreaks(rec) ?? undefined; } catch { return undefined; }
+}
+
 function decodeAll(rec: Frame[], s: Settings): { lines: LineResult[]; error: string | null } {
   try {
     return { lines: lineSources(rec, s.mode).map((src) => decodeLine(src, s, s.levels[src.line] ?? null)), error: null };
@@ -74,6 +83,7 @@ export function SerialDecode() {
   // One protocol stream per decoded line; stable between renders so the panel parses only on a new decode.
   const streams = useMemo(() => result?.lines.map((l) => ({ line: l.line, bytes: l.bytes })) ?? [], [result]);
   const ltc = useHouseLtc(rec, s.houseLtc);
+  const breaks = useMemo(() => recordBreaks(rec, s.baud), [rec, s.baud]);
 
   const fetch = async (): Promise<Frame[] | null> => {
     setBusy(true); setMsg('Fetching full record…');
@@ -133,7 +143,7 @@ export function SerialDecode() {
             </div>
           )}
           {/* The lines' baud sets the idle gap that splits telegrams. Pasted hex works without a record. */}
-          <ProtocolPanel streams={streams} baud={s.baud} ltc={ltc} />
+          <ProtocolPanel streams={streams} baud={s.baud} ltc={ltc} breaks={breaks} />
         </div>
       )}
     </section>
