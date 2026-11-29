@@ -1272,7 +1272,23 @@ for (const [s, want, what] of [
   assert.deepEqual([uni.count, uni.slots, [...uni.changed]], [3, [0x10, 0x20, 0x30], [1, 2, 3]], 'dmx universe after a discovery exchange');
   const info = parseDmx(sb(`BRK ${h2(rdmMsg(fix, ctl, 0x20, 0x0060, []))} BRK ${h2(rdmMsg(ctl, fix, 0x21, 0x0060, Array(19).fill(0), 0x00))}`));
   assert.deepEqual(info.map((q) => [q.detail.split(' · ').slice(0, 3).join(' · '), q.check]), [['GET · PID DEVICE_INFO (0x0060) · 4C5A:00000001 → 4C5A:12345678', 'ok'], ['GET response · ACK · PID DEVICE_INFO (0x0060)', 'ok']], 'rdm GET DEVICE_INFO named, response type ACK');
-  checks += 11;
+  // Only DISC_UNIQUE_BRANCH is answered without a BREAK (clause 7.5): the same bytes behind any
+  // other request are not a discovery answer, however well formed.
+  const get = rdmMsg(fix, ctl, 0x20, 0x0060, []);
+  const stray = (q: { kind: string; name: string; check: string; detail: string }[], n: number, framedNote: boolean, what: string) =>
+    assert.deepEqual([q.length, q[1].kind, q[1].name, q[1].check, q[1].detail.startsWith(`${n} bytes`), q[1].detail.endsWith(' · framing error'), q[1].name === 'Discovery response'],
+      [2, 'unknown', 'Unexpected bytes after RDM', 'bad', true, framedNote, false], what);
+  stray(parseDmx(sb(`BRK ${h2(get)} ${h2(dubReply(fix, 7))}`)), 24, false, 'rdm GET + a valid DUB answer is not a discovery response');
+  const mute = rdmMsg(fix, ctl, 0x10, 0x0002, []);
+  const muteTail = parseDmx(sb(`BRK ${h2(mute)} ${h2(both.slice(0, 10))} FE! ${h2(both.slice(11))}`));
+  stray(muteTail, 24, true, 'rdm DISC_MUTE + framing error is not a collision');
+  assert.notEqual(muteTail[1].detail, 'collision', 'rdm DISC_MUTE tail: no collision verdict');
+  const devGet = parseDmx(eventBytes(dmxCsv([{ id: 'CC', data: [...get.slice(1), ...dubReply(fix, 7)], endS: 0.004 }]), 'DMX'));
+  stray(devGet, 24, false, 'device CSV: bytes after GET are not a discovery response');
+  near(devGet[1].t, 0.004 - 24 * 44e-6, 1e-9, 'device CSV: the stray tail is timed back from the row end');
+  const uniGet = dmxSlots(parseDmx(sb(`BRK 00 01 02 BRK ${h2(get)} ${h2(dubReply(fix, 7))} BRK 00 10 20 30`)))!;
+  assert.deepEqual([uniGet.count, uniGet.slots], [3, [0x10, 0x20, 0x30]], 'dmx universe after GET + stray bytes: last NULL packet only');
+  checks += 17;
 
   // Dispatch, paste, table
   assert.equal(interpret('tsl4', sb(`81 03 ${text('X')}`))[0].proto, 'tsl31', 'interpret tsl4 uses the 3.1/4.0 decoder');
