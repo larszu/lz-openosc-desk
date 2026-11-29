@@ -15,7 +15,7 @@ contextBridge.exposeInMainWorld('openoscMcp', {
 
 // Firmware update (issue #88; electron/firmware.cjs, src/io/firmware.ts); the browser / PWA build has none.
 contextBridge.exposeInMainWorld('openoscFirmware', {
-  releases: () => ipcRenderer.invoke('fw:releases'),
+  releases: (channel) => ipcRenderer.invoke('fw:releases', channel),
   download: (url) => ipcRenderer.invoke('fw:download', url),
   openLocal: () => ipcRenderer.invoke('fw:openLocal'),
   volumes: () => ipcRenderer.invoke('fw:volumes'),

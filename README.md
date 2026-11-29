@@ -221,6 +221,18 @@ confirm that you trust it. Downgrades get a warning. Keep USB power connected.
 The app never writes the Recovery (`.ZTK`) or the factory block: Recovery updates stay on the
 documented path in the OpenOSC README. The browser version links to the release page instead.
 
+### Firmware channels
+
+The dialog has two channels, and it remembers your choice. **Official** lists the
+[bve/OpenOSC](https://github.com/bve/OpenOSC/releases) releases as described above. **LZ** lists
+the builds of the [larszu/OpenOSC](https://github.com/larszu/OpenOSC/releases) fork, tagged
+`lz-v<version>-<commit>`, newest first: bve's main branch plus the fork's patches (keyless update).
+Every LZ build is a pre-release and **not tested on hardware**. The checks are the same as for an
+official release. An LZ build reports the same version as the official one, so the app remembers what
+it installed on which device and shows it as *Device runs: 0.22.7 (LZ f471b83)*. Keyless updates need
+the LZ Recovery. On a device without keyless update, the LZ channel shows the steps to install
+its `.ZTK` by hand and links the release page for the download.
+
 ## Good to know
 
 - Scope and multimeter can't run at the same time: they are separate USB profiles on the

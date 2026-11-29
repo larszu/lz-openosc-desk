@@ -47,6 +47,8 @@ import { harmonics, minPeriods } from '../src/analysis/harmonics.ts';
 import { decodeLtc } from '../src/analysis/ltc.ts';
 import { ripple } from '../src/analysis/ripple.ts';
 import { assess, BOARD_IDS, crc32, defaultRelease, deviceName, errCode, expectedSha, parseImage, parseShaBlock, parseUplEnd, pickAsset, sha256Hex, updatePath, uploadLine, uploadPlan, uplError, type Release } from '../src/firmware/image.ts';
+import { CHANNEL_KEY, CHANNELS, channelReleases, defaultFor, installedBuild, installRecord, loadChannel, loadInstall, parseLzTag, recoveryAsset, saveChannel, saveInstall } from '../src/firmware/channels.ts';
+import { REPOS, repoOf } from '../electron/firmware-repos.cjs';
 import { catQuery, dataQuery, delCmd, fileKind, fmtBytes, nextStart, parseCatalog, parseDeviceScopeCsv, parseSessionCsv, skippedName, type Catalog } from '../src/files.ts';
 import { tcCelsius, tcEmf } from '../src/thermocouple.ts';
 
@@ -3249,6 +3251,106 @@ for (const [type, volts, junction, what] of [
   assert.deepEqual(assess({ ...base, sha: null, trusted: true }), { blockers: [], warnings: [] }, 'assess: local file trusted');
   assert.equal(assess({ ...base, newerOrSame: false }).warnings.length, 1, 'assess: downgrade warns');
   checks += 6;
+}
+
+// --- firmware channels (#106): Official = bve/OpenOSC, LZ = larszu/OpenOSC lz-v<version>-<sha7> -----
+{
+  assert.deepEqual(parseLzTag('lz-v0.22.7-f471b83'), { version: '0.22.7', sha7: 'f471b83' }, 'parseLzTag: an lz tag');
+  assert.equal(parseLzTag('v0.22.7'), null, 'parseLzTag: a mirrored bve tag');
+  assert.equal(parseLzTag('lz-v0.22-abc'), null, 'parseLzTag: short version and sha');
+  assert.equal(parseLzTag('lz-v0.22.7-F471B83'), null, 'parseLzTag: upper-case sha (git prints lower case)');
+  checks += 4;
+
+  // The lz-v0.22.7-f471b83 release (larszu/OpenOSC), body and asset names verbatim.
+  const LZ_BODY = 'bve/OpenOSC main plus the patches carried on branch lz (SCPI firmware upload, bve/OpenOSC#148). Commit f471b83. **Not tested on hardware.**\n\n## SHA-256\n\n```\n' +
+    '9d5357030b38f6d2b4ec4147817a9bd195d861945a88cd6d6b3e98d4807b58f7  OpenOSC-Recovery-ZT703S-v0.22.7.ZTK\n' +
+    '254d58b1f75113143564b450da8d51348b573cbb333de9e63b3625ec2ead5bba  OpenOSC-Firmware-ZT703S-v0.22.7.OSC\n' +
+    'fe164ee9186ded69400ecc3b519f7905fb083f0aab7f2821e16d447503055c33  OpenOSC-Recovery-ZT706S-v0.22.7.ZTK\n' +
+    '4f4056d96f3c2a73c5bb7f587b5b3661ab09bc4b486649f00a3e5ef5cd86fb78  OpenOSC-Firmware-ZT706S-v0.22.7.OSC\n' +
+    'd8eb21d4f8f508758510e60c707c53b902a85f04e38875a83d511eb04ec275c7  esp32c3-addon-v0.22.7.bin\n' +
+    '27d05460544b86aeb4c422d3738becaf66b21c4e6143e453f6722f15aaba324f  esp32c3-addon-app-v0.22.7.bin\n' +
+    '76aee01156ac594ec5ea858a8c898e082ecfc1bb4e4c5acc0f2ea7be4b103283  esp32c3-addon-recovery-v0.22.7.bin\n```\n';
+  const LZ_ASSETS: [string, string][] = [
+    ['esp32c3-addon-app-v0.22.7.bin', '27d05460544b86aeb4c422d3738becaf66b21c4e6143e453f6722f15aaba324f'],
+    ['esp32c3-addon-recovery-v0.22.7.bin', '76aee01156ac594ec5ea858a8c898e082ecfc1bb4e4c5acc0f2ea7be4b103283'],
+    ['esp32c3-addon-v0.22.7.bin', 'd8eb21d4f8f508758510e60c707c53b902a85f04e38875a83d511eb04ec275c7'],
+    ['OpenOSC-Firmware-ZT703S-v0.22.7.OSC', '254d58b1f75113143564b450da8d51348b573cbb333de9e63b3625ec2ead5bba'],
+    ['OpenOSC-Firmware-ZT706S-v0.22.7.OSC', '4f4056d96f3c2a73c5bb7f587b5b3661ab09bc4b486649f00a3e5ef5cd86fb78'],
+    ['OpenOSC-Recovery-ZT703S-v0.22.7.ZTK', '9d5357030b38f6d2b4ec4147817a9bd195d861945a88cd6d6b3e98d4807b58f7'],
+    ['OpenOSC-Recovery-ZT706S-v0.22.7.ZTK', 'fe164ee9186ded69400ecc3b519f7905fb083f0aab7f2821e16d447503055c33'],
+    ['SHA256SUMS', '7ff00064f6ac7dce4615bcbfcb8ca43d43af4b14cce5edda66d3120e1e716f4d'],
+  ];
+  const mk = (tag: string, at: string, pre = true, body = LZ_BODY): Release => ({
+    tag, name: `OpenOSC ${tag}`, prerelease: pre, published_at: at, body,
+    assets: LZ_ASSETS.map(([name, sha]) => ({ name, size: 1, digest: `sha256:${sha}`, browser_download_url: `https://github.com/larszu/OpenOSC/releases/download/${tag}/${name}` })),
+  });
+  const lz7 = { ...mk('lz-v0.22.7-f471b83', '2026-11-29T13:15:06Z'), name: 'OpenOSC 0.22.7 lz f471b83 (larszu fork, not tested on hardware)' };
+  assert.equal(parseShaBlock(lz7.body).size, 7, 'lz body: parseShaBlock reads all seven lines');
+  const lzOsc = pickAsset(lz7, 'ZT703S');
+  assert.equal(lzOsc?.name, 'OpenOSC-Firmware-ZT703S-v0.22.7.OSC', 'lz body: pickAsset ZT703S');
+  assert.equal(pickAsset(lz7, 'ZT706S')?.name, 'OpenOSC-Firmware-ZT706S-v0.22.7.OSC', 'lz body: pickAsset ZT706S');
+  assert.deepEqual(expectedSha(lz7, lzOsc!), { sha: '254d58b1f75113143564b450da8d51348b573cbb333de9e63b3625ec2ead5bba' }, 'lz body: notes and digest agree');
+  assert.equal(recoveryAsset(lz7, 'ZT703S')?.name, 'OpenOSC-Recovery-ZT703S-v0.22.7.ZTK', 'recoveryAsset: ZT703S .ZTK, named only');
+  assert.equal(recoveryAsset({ assets: lz7.assets.filter((a) => !a.name.endsWith('.ZTK')) }, 'ZT703S'), null, 'recoveryAsset: none');
+  checks += 6;
+
+  // larszu/OpenOSC as the API lists it: lz builds plus the mirrored bve tags, in no useful order.
+  const mixed = [mk('v0.22.7', '2026-11-28T10:00:00Z', false), lz7, mk('lz-v0.22.6-0a1b2c3', '2026-11-20T09:00:00Z', false), mk('v0.22.8-rc1', '2026-11-30T09:00:00Z'), mk('lz-v0.22.8-9f8e7d6', '2026-11-30T12:00:00Z')];
+  const lzList = channelReleases('lz', mixed);
+  assert.deepEqual(lzList.map((r) => r.tag), ['lz-v0.22.8-9f8e7d6', 'lz-v0.22.7-f471b83', 'lz-v0.22.6-0a1b2c3'], 'channelReleases lz: only lz tags, newest first');
+  assert.ok(lzList.every((r) => r.prerelease && /LZ [0-9a-f]{7} \(fork build, not tested on hardware\)$/.test(r.name)), 'channelReleases lz: all pre-releases with the untested label');
+  assert.deepEqual(channelReleases('official', mixed).map((r) => r.tag)[0], 'lz-v0.22.8-9f8e7d6', 'channelReleases official: newest first, unfiltered');
+  assert.equal(defaultFor('lz', mixed)?.tag, 'lz-v0.22.8-9f8e7d6', 'defaultFor lz: the newest lz build');
+  assert.equal(defaultFor('official', [mk('v0.22.8-rc1', '2026-11-30T09:00:00Z'), mk('v0.21.19', '2026-11-26T08:29:39Z', false), mk('v0.21.18', '2026-11-20T08:00:00Z', false)])?.tag, 'v0.21.19', 'defaultFor official: the newest stable, never a pre-release');
+  assert.equal(defaultFor('lz', [mk('v0.22.7', '2026-11-28T10:00:00Z', false)]), null, 'defaultFor lz: no lz build');
+  checks += 6;
+
+  const idn = { serial: 'ZT703S-001', fw: '0.22.7' };
+  const lzRec = installRecord('lz', 'lz-v0.22.7-f471b83', 'ZT703S-001', '0.22.7');
+  const bve = [mk('v0.22.7', '2026-11-28T10:00:00Z', false), mk('v0.21.19', '2026-11-26T08:29:39Z', false)];
+  assert.deepEqual(lzRec, { serial: 'ZT703S-001', version: '0.22.7', channel: 'lz', tag: 'lz-v0.22.7-f471b83', sha7: 'f471b83' }, 'installRecord: lz');
+  assert.equal(installedBuild(lzRec, idn, bve), 'LZ f471b83', 'installedBuild: remembered lz install wins over the same official version');
+  assert.equal(installedBuild(lzRec, { ...idn, serial: 'OTHER' }, bve), 'Official', 'installedBuild: another device, a bve version');
+  assert.equal(installedBuild(lzRec, { ...idn, fw: '0.21.19' }, bve), 'Official', 'installedBuild: updated elsewhere since, a bve version');
+  assert.equal(installedBuild(installRecord('official', 'v0.22.7', 'ZT703S-001', '0.22.7'), idn, []), 'Official', 'installedBuild: remembered official install');
+  assert.equal(installedBuild(null, { ...idn, fw: '0.22.99' }, bve), null, 'installedBuild: unknown build');
+  assert.equal(installedBuild(lzRec, null, bve), null, 'installedBuild: no device');
+  // No record (the first LZ .OSC goes on by hand in Recovery): a version both channels published is ambiguous.
+  const lzs = channelReleases('lz', mixed);
+  assert.equal(installedBuild(null, idn, bve, lzs), 'Official or LZ', 'installedBuild: no record, version in both channels');
+  assert.equal(installedBuild(lzRec, { ...idn, serial: 'OTHER' }, bve, lzs), 'Official or LZ', 'installedBuild: another device, version in both channels');
+  assert.equal(installedBuild(null, { ...idn, fw: '0.22.8' }, bve, lzs), 'LZ', 'installedBuild: no record, only an LZ build has the version');
+  assert.equal(installedBuild(null, { ...idn, fw: '0.21.19' }, bve, lzs), 'Official', 'installedBuild: no record, only bve has the version');
+  checks += 11;
+
+  // One allowlist: the channels the renderer knows are exactly the keys main accepts.
+  assert.deepEqual(Object.keys(REPOS), [...CHANNELS], 'REPOS: same keys as CHANNELS');
+  assert.deepEqual([repoOf('official'), repoOf('lz')], ['bve/OpenOSC', 'larszu/OpenOSC'], 'repoOf: the two repos');
+  for (const bad of ['evil/OpenOSC', 'constructor', '__proto__', 'toString', '', undefined, 1]) assert.throws(() => repoOf(bad as string), /unknown firmware channel/, `repoOf refuses ${String(bad)}`);
+  checks += 9;
+
+  // Storage: a working one remembers, a blocked one (throws) falls back to Official.
+  const mem = new Map<string, string>();
+  const store = { getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => void mem.set(k, v) };
+  const blocked = { getItem: () => { throw new Error('blocked'); }, setItem: () => { throw new Error('blocked'); } };
+  const prior = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const useStorage = (s: object) => Object.defineProperty(globalThis, 'localStorage', { value: s, configurable: true, writable: true });
+  useStorage(store);
+  assert.equal(loadChannel(), 'official', 'loadChannel: nothing saved');
+  saveChannel('lz');
+  assert.deepEqual([loadChannel(), mem.get(CHANNEL_KEY)], ['lz', 'lz'], 'saveChannel: remembered');
+  mem.set(CHANNEL_KEY, 'evil');
+  assert.equal(loadChannel(), 'official', 'loadChannel: an unknown value');
+  saveInstall('ZT703S-001', lzRec);
+  assert.deepEqual(loadInstall('ZT703S-001'), lzRec, 'saveInstall/loadInstall: per serial');
+  saveInstall('ZT703S-001', null);
+  assert.equal(loadInstall('ZT703S-001'), null, 'saveInstall null: forgotten');
+  useStorage(blocked);
+  assert.equal(loadChannel(), 'official', 'loadChannel: blocked storage');
+  saveChannel('lz'); saveInstall('x', lzRec);
+  assert.equal(loadInstall('x'), null, 'blocked storage: nothing remembered, nothing thrown');
+  if (prior) Object.defineProperty(globalThis, 'localStorage', prior); else delete (globalThis as { localStorage?: unknown }).localStorage;
+  checks += 7;
 }
 
 console.log(`check-logic: ${checks} checks passed`);
