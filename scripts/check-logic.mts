@@ -1304,7 +1304,12 @@ for (const [s, want, what] of [
   const pasted = parseDmx(parseHex('BRK 00 05 BRK 00 06 | BRK 00 07').bytes);
   dw = dmxWatch(pasted, [1], new Set());
   assert.deepEqual([dw.untimed, dw.t, dw.series[0].v], [true, [0, 1, 2], [5, 6, 7]], 'dmx watch: pasted hex is numbered by packet');
-  checks += 15;
+  // Two decoded lines are two universes: parseDmx lists them line after line, so only one is watched.
+  const twoLines = parseDmx([...sb('BRK 00 10', 'A', 0, 1e-4), ...sb('BRK 00 11', 'A', 0.025, 1e-4), ...sb('BRK 00 90', 'B', 0.01, 1e-4), ...sb('BRK 00 91', 'B', 0.03, 1e-4)]);
+  dw = dmxWatch(twoLines, [1], new Set());
+  assert.deepEqual([dw.line, dw.others, dw.t, dw.series[0].v], ['B', 1, [0.01, 0.03], [0x90, 0x91]], 'dmx watch: one line only, the newest packet\'s');
+  assert.ok(dw.t.every((x, i) => i === 0 || x >= dw.t[i - 1]), 'dmx watch: time axis ascending');
+  checks += 17;
 
   // RDM discovery (E1.20 clause 7.5): the responder answers without a BREAK. Checksums are summed
   // here from the bytes, never typed in.
