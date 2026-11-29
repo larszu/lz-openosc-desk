@@ -41,12 +41,17 @@ export function firstByteStats(tels: Tel[], top = 8): { value: number; count: nu
     .sort((a, b) => byCount(a, b) || a.value - b.value).slice(0, top);
 }
 
-// Telegrams by length: a field map and a checksum only make sense across telegrams of one shape.
-export function clusters(tels: Tel[]): Map<number, Tel[]> {
-  const m = new Map<number, Tel[]>();
+// A cluster's key: line and length. On a full-duplex pair the requests and the replies are two
+// formats even at one length (a counter on one side, a status on the other); mixed, the field map
+// blurs and a checksum only one side carries never holds for 100 %.
+const clusterKey = (line: string, len: number) => `${line}\u0000${len}`;
+
+// Telegrams by line and length: a field map and a checksum only make sense across telegrams of one shape.
+export function clusters(tels: Tel[]): Map<string, Tel[]> {
+  const m = new Map<string, Tel[]>();
   for (const t of tels) {
-    const c = m.get(t.bytes.length);
-    if (c) c.push(t); else m.set(t.bytes.length, [t]);
+    const k = clusterKey(t.line, t.bytes.length), c = m.get(k);
+    if (c) c.push(t); else m.set(k, [t]);
   }
   return m;
 }
@@ -182,18 +187,26 @@ export function huntChecksum(cluster: number[][], minTelegrams = 3): ChecksumHit
 
 export type Pair = { req: Tel; reply: Tel; latencyS: number };
 
+// A reply may start this share of one character before the request's computed end and still count:
+// the decoder's timestamps jitter by a fraction of a bit, and a zero-turnaround slave answers at once.
+const EARLY_CHARS = 0.5;
+
 // Each telegram with the first later one on another line within maxS of its end: a master's
 // command and the slave's answer. A telegram taken as a reply is not a request again, or every
-// answer would pair with the next command. Latency: end of the request to the reply's first byte.
+// answer would pair with the next command. One that began while the request was still on the wire
+// is not its answer: on full duplex the other side talks on its own (status, position stream), and
+// pairing that would give a negative latency. Latency: end of the request to the reply's first byte.
 export function pairReplies(tels: Tel[], maxS = 0.5): Pair[] {
   const sorted = [...tels].sort((a, b) => a.t - b.t);
   const used = new Set<Tel>();
   const out: Pair[] = [];
   sorted.forEach((req, i) => {
     if (used.has(req)) return;
+    const early = EARLY_CHARS * (req.end - req.t) / Math.max(1, req.bytes.length);
     for (let j = i + 1; j < sorted.length && sorted[j].t - req.end <= maxS; j++) {
       const r = sorted[j];
-      if (r.line !== req.line && !used.has(r)) { used.add(r); out.push({ req, reply: r, latencyS: r.t - req.end }); return; }
+      if (r.line === req.line || used.has(r) || r.t < req.end - early) continue;
+      used.add(r); out.push({ req, reply: r, latencyS: Math.max(0, r.t - req.end) }); return;
     }
   });
   return out;
@@ -211,7 +224,8 @@ export function latencyStats(pairs: Pair[]): Latency | null {
 
 // --- Whole analysis and export --------------------------------------------------------------
 
-export type ClusterInfo = { len: number; count: number; fields: Field[]; checksums: ChecksumHit[] };
+// hunted: the telegrams the checksum hunt used (count minus those with line errors).
+export type ClusterInfo = { line: string; len: number; count: number; hunted: number; fields: Field[]; checksums: ChecksumHit[] };
 export type Analysis = {
   baud: number; frame: LineFrame; telegrams: number; lines: number;
   lengths: { len: number; count: number }[]; firstBytes: { value: number; count: number; share: number }[];
@@ -221,28 +235,38 @@ export type Analysis = {
 // Everything the workbench shows, for one stream. Telegrams with line errors stay in the counts but
 // not in the checksum hunt: one corrupt byte would veto the real algorithm.
 export function analyze(tels: Tel[], baud: number, frame: LineFrame, lines: number): Analysis {
-  const cl = [...clusters(tels)].map(([len, ts]): ClusterInfo => ({
-    len, count: ts.length, fields: fieldMap(ts), checksums: huntChecksum(ts.filter((t) => !t.errs).map((t) => t.bytes)),
-  })).sort((a, b) => byCount(a, b) || a.len - b.len);
+  const cl = [...clusters(tels).values()].map((ts): ClusterInfo => {
+    const clean = ts.filter((t) => !t.errs).map((t) => t.bytes);
+    return { line: ts[0].line, len: ts[0].bytes.length, count: ts.length, hunted: clean.length, fields: fieldMap(ts), checksums: huntChecksum(clean) };
+  }).sort((a, b) => byCount(a, b) || a.len - b.len || (a.line < b.line ? -1 : a.line > b.line ? 1 : 0));
   return {
     baud, frame, telegrams: tels.length, lines, lengths: lengthHistogram(tels), firstBytes: firstByteStats(tels),
     clusters: cl, latency: lines > 1 ? latencyStats(pairReplies(tels)) : null,
   };
 }
 
-export const exportJson = (a: Analysis) => JSON.stringify(a, null, 2);
+// One annotated row per telegram. cluster: its line/length group; checksum_ok: whether the
+// cluster's best checksum candidate holds for it (null when the hunt found none).
+type TelRow = { t: number; line: string; len: number; hex: string; cluster: string; checksum_ok: boolean | null };
+
+function telRows(tels: Tel[], cls: ClusterInfo[]): TelRow[] {
+  const best = new Map(cls.map((c) => [clusterKey(c.line, c.len), c.checksums[0]]));
+  return tels.map((t) => {
+    const h = best.get(clusterKey(t.line, t.bytes.length));
+    return { t: t.t, line: t.line, len: t.bytes.length, hex: hexOf(t.bytes), cluster: `${t.line}/len${t.bytes.length}`, checksum_ok: h ? verifies(h, t.bytes) : null };
+  });
+}
+
+// The analysis and the telegrams it came from, so a research note holds the evidence, not only
+// the conclusions.
+export const exportJson = (a: Analysis, tels: Tel[]) => JSON.stringify({ ...a, telegramList: telRows(tels, a.clusters) }, null, 2);
 
 // RFC 4180: a field with a comma, quote or line break goes in quotes, quotes doubled.
 export const csvField = (s: string) => (/[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
 
-// One row per telegram. cluster: its length group; checksum_ok: whether the cluster's best
-// checksum candidate holds for it (empty when the hunt found none).
+// One row per telegram, as telRows; checksum_ok empty when the hunt found none.
 export function exportCsv(tels: Tel[], cls: ClusterInfo[]): string {
-  const best = new Map(cls.map((c) => [c.len, c.checksums[0]]));
-  const rows = tels.map((t) => {
-    const h = best.get(t.bytes.length);
-    return [t.t.toFixed(6), t.line, String(t.bytes.length), hexOf(t.bytes), `len${t.bytes.length}`, h ? (verifies(h, t.bytes) ? 'yes' : 'no') : '']
-      .map(csvField).join(',');
-  });
+  const rows = telRows(tels, cls).map((r) =>
+    [r.t.toFixed(6), r.line, String(r.len), r.hex, r.cluster, r.checksum_ok === null ? '' : r.checksum_ok ? 'yes' : 'no'].map(csvField).join(','));
   return ['time_s,line,len,hex,cluster,checksum_ok', ...rows].join('\r\n') + '\r\n';
 }

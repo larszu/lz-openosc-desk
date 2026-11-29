@@ -55,7 +55,7 @@ export const ExploreSection = memo(function ExploreSection({ bytes, baud }: { by
         <Select label="Character frame" value={frame} options={FRAMES} onChange={setFrame} />
         <span className="text-muted">{a.telegrams} telegrams · {a.lines} line{a.lines === 1 ? '' : 's'} · {a.lengths.length} lengths</span>
         <span className="flex-1" />
-        <Btn disabled={!tels.length} onClick={() => io.download(`unknown-${stamp()}.json`, new Blob([exportJson(a)], { type: 'application/json' }))}>Export JSON</Btn>
+        <Btn disabled={!tels.length} onClick={() => io.download(`unknown-${stamp()}.json`, new Blob([exportJson(a, tels)], { type: 'application/json' }))}>Export JSON</Btn>
         <Btn disabled={!tels.length} onClick={() => io.download(`unknown-${stamp()}.csv`, new Blob([exportCsv(tels, a.clusters)], { type: 'text/csv' }))}>Export CSV</Btn>
       </div>
 
@@ -90,11 +90,11 @@ export const ExploreSection = memo(function ExploreSection({ bytes, baud }: { by
       )}
 
       {shown.map((c) => (
-        <div key={c.len} className="space-y-1 rounded-md border border-border p-2">
-          <h4 className="font-medium text-fg">{c.len} bytes · {c.count} telegram{c.count === 1 ? '' : 's'}</h4>
+        <div key={`${c.line}/${c.len}`} className="space-y-1 rounded-md border border-border p-2">
+          <h4 className="font-medium text-fg">{a.lines > 1 && <>{c.line} · </>}{c.len} bytes · {c.count} telegram{c.count === 1 ? '' : 's'}</h4>
           <p className="text-muted">
             {c.len > MAX_HUNT_LEN ? `Checksum not searched: longer than ${MAX_HUNT_LEN} bytes.`
-              : c.count < 3 ? 'Checksum needs at least 3 telegrams of this length.'
+              : c.hunted < 3 ? `Checksum needs at least 3 error-free telegrams of this length (${c.hunted}).`
               : c.checksums.length ? 'Checksum candidates (hold for every telegram):' : 'No checksum holds for every telegram.'}
           </p>
           {c.checksums.slice(0, MAX_HITS).map((h, i) => (
@@ -111,7 +111,7 @@ export const ExploreSection = memo(function ExploreSection({ bytes, baud }: { by
           </Table>
         </div>
       ))}
-      {a.clusters.length > shown.length && <p className="text-[11px] text-muted">Showing the {MAX_CLUSTERS} most frequent of {a.clusters.length} lengths; the export holds all.</p>}
+      {a.clusters.length > shown.length && <p className="text-[11px] text-muted">Showing the {MAX_CLUSTERS} most frequent of {a.clusters.length} groups; the export holds all.</p>}
       <p className="text-[11px] text-muted">
         constant: one value · counter: +1 per telegram · enum: up to {ENUM_MAX} values · varying: more.
       </p>

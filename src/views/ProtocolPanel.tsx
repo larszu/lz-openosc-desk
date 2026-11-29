@@ -72,7 +72,7 @@ export const ProtocolPanel = memo(function ProtocolPanel({ streams, baud }: { st
             aria-label="Paste hex"
             value={paste}
             onChange={(e) => setPaste(e.target.value)}
-            placeholder="Paste hex to test offline, e.g. 20 01 21 (BRK = DMX break, FE! = framing error)"
+            placeholder="Paste hex to test offline, e.g. 20 01 21 | 20 02 22 (| = next telegram, BRK = DMX break, FE! = framing error)"
             className="min-w-0 flex-1 rounded-md border border-border bg-canvas px-2 py-1 font-mono text-xs text-fg"
           />
           <Status pasted={!!pasted} bytes={bytes.length} lines={streams.length} info={info} baud={baud} packets={packets} />
