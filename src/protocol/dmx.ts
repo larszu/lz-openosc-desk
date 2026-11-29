@@ -76,10 +76,19 @@ function dubWhy(v: number[]): { why: string } | { uid: number[]; pre: number } {
   return sum === got ? { uid, pre } : { why: `checksum 0x${hx(got, 4)}, expected 0x${hx(sum, 4)}` };
 }
 
+// The UID a good discovery answer carries, or null (rdmtiming.ts files the answer under it).
+export function dubUid(v: number[]): string | null {
+  const d = dubWhy(v);
+  return 'why' in d ? null : uidOf(d.uid);
+}
+
+// The packet name of a DISC_UNIQUE_BRANCH answer, good or a collision.
+export const DUB_ANSWER = 'Discovery response';
+
 // Bytes on the line after an RDM message and before the next BREAK. framed: one of them came with a
 // framing error (toPackets names which); that alone marks a collision.
 function tailDraft(v: number[], framed: boolean): Omit<Draft, 'from' | 'to'> {
-  const name = 'Discovery response';
+  const name = DUB_ANSWER;
   if (v[0] !== 0xFE && v[0] !== 0xAA && !framed) return { kind: 'unknown', name: 'Unknown', detail: `${v.length} bytes`, check: 'bad', err: 'bytes after the RDM message, no BREAK' };
   const d = dubWhy(v);
   if ('why' in d) return { kind: 'reply', name, detail: 'collision', check: 'bad', err: d.why };
@@ -90,7 +99,7 @@ function tailDraft(v: number[], framed: boolean): Omit<Draft, 'from' | 'to'> {
 // E1.20 clause 7.5: only DISC_UNIQUE_BRANCH is answered without a BREAK. Any other request's
 // response starts with its own BREAK, so bytes right behind it are not a discovery answer.
 // v is the RDM message from the START code: command class at 20, PID at 21..22 (Table A-3).
-const isDub = (v: number[]) => v[20] === 0x10 && ((v[21] << 8) | v[22]) === 0x0001;
+export const isDub = (v: number[]) => v[20] === 0x10 && ((v[21] << 8) | v[22]) === 0x0001;
 
 // Bytes behind a message other than DISC_UNIQUE_BRANCH: never decoded as a discovery answer.
 // kind 'unknown' keeps them out of the universe (dmxSlots reads only NULL 'data' packets).

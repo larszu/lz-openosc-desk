@@ -11,7 +11,7 @@ import { genDiff } from '../src/io/gen.ts';
 import { initialTheme, THEMES, unsavedData, useDev } from '../src/store.ts';
 import { decimate, flushPlan, Recording, REC_MAX } from '../src/recording.ts';
 import { csvBaud, decodeStreams, eventBytes, lineRoles, parseDecodeCsv, parseDecodeResult, saveState } from '../src/decode/devcsv.ts';
-import { dmxTiming, pairLevels, phyCheck, phyValue, serialLine, type PhyRow } from '../src/decode/phy.ts';
+import { dmxBreaks, dmxTiming, pairLevels, phyCheck, phyValue, serialLine, type PhyRow } from '../src/decode/phy.ts';
 import { autoBaud, autoLevels, decodeLine, decodeUart, differential, fmtByte, levels, lineSources, samplesPerBit, slowNote, type UartCfg } from '../src/decode/uart.ts';
 import type { SerialByte } from '../src/decode/bytes.ts';
 import type { Packet } from '../src/protocol/types.ts';
@@ -54,6 +54,8 @@ import { viscaState } from '../src/protocol/viscastate.ts';
 import { pelcoState, type PelcoAddrState } from '../src/protocol/pelcostate.ts';
 import { rdmParam, rdmResponders } from '../src/protocol/rdmparam.ts';
 import { viscaTiming, viscaTimingBad, viscaTimingLine } from '../src/protocol/viscatiming.ts';
+import { dubAnswer, rdmMessage, uidBytes } from './rdm-frames.mts';
+import { rdmTiming, rdmTimingBad, rdmTimingLine, RDM_TIMEOUT_S, type RdmTiming } from '../src/protocol/rdmtiming.ts';
 import { PANAPTZ_LINE, parsePanaPtz } from '../src/protocol/panaptz.ts';
 import { panaPtzState } from '../src/protocol/panaptzstate.ts';
 import { PANAPTZ_REPLY_S, panaPtzTiming, panaTimingBad, panaTimingLine } from '../src/protocol/panaptztiming.ts';
@@ -2248,6 +2250,14 @@ for (const [s, want, what] of [
   assert.equal(phyCheck([fr(0, volts(dmxLv, 1, 0))], 'dmx', undefined).rows.length > 1, true, 'phyCheck: single wire gives timing and levels');
   checks += 5;
 
+  // dmxBreaks: each packet's BREAK (100 µs) and MAB (12 µs) for the RDM timing check, starting
+  // 20 µs into the record as dmxSegs lays them out; an idle line gives none.
+  const bk = dmxBreaks([fr(0, volts(dmxLv, 4.5, 0.5)), fr(1, volts(dmxLv, 0.5, 4.5))])!;
+  assert.equal(bk.length, 2, 'dmxBreaks: one per packet');
+  near(bk[0].t, 20e-6, 2 * dtP, 'dmxBreaks: BREAK start'); near(bk[0].breakS, 100e-6, 2 * dtP, 'dmxBreaks: BREAK length'); near(bk[0].mabS, 12e-6, 2 * dtP, 'dmxBreaks: MAB length');
+  assert.equal(dmxBreaks([fr(0, volts(new Uint8Array(4000).fill(1), 3.3, 0, 0.01))]), null, 'dmxBreaks: idle line');
+  checks += 2;
+
   // A and B swapped: a long MBB reads as a SPACE past the BREAK length, so without the polarity
   // check the swapped line would grade false BREAKs. It fails Polarity and grades the fixed line.
   const longMbb = bitsOf(dmxSegs({ mbb: 200e-6, packets: 3 }), dtP);
@@ -2335,6 +2345,115 @@ for (const [s, want, what] of [
   const same = rdmResponders([...at(resp(0x0060, devInfo(12, 1), { src: A }), 0.1), ...pers([2, 5], 0.2)]);
   assert.equal(same[0].footprint, 12, 'rdm responders: same personality keeps the footprint');
   checks += 4;
+}
+
+// --- rdmTiming (src/protocol/rdmtiming.ts): turnaround, missing, pending, discovery, BREAK/MAB ---
+{
+  // 250 kBd 8N2: 44 µs a slot. A packet is a BREAK byte, 176 µs BREAK + 12 µs MAB, then its slots.
+  const byteS = 44e-6, line = 'CH1';
+  const uidB = uidBytes;
+  const ctl = uidB(0x4C5A, 0x00000001), fix = uidB(0x4C5A, 0x12345678), all = uidB(0xFFFF, 0xFFFFFFFF), found = uidB(0x0101, 0x0000BEEF);
+  // The frames of scripts/rdm-frames.mts (clause 6.2, Table 7-1), port/response type 0.
+  const msg = (cc: number, pid: number, pd: number[], dst: number[], src: number[], tn: number) => rdmMessage(dst, src, tn, cc, pid, pd, 0x00);
+  const get = (tn: number) => msg(0x20, 0x0060, [], fix, ctl, tn);
+  const info = (tn: number) => msg(0x21, 0x0060, Array(19).fill(0), ctl, fix, tn);
+  const dub = msg(0x10, 0x0001, [...uidB(0, 0), ...uidB(0xFFFF, 0xFFFFFFFE)], all, ctl, 0);
+  const capture = () => {
+    const bytes: SerialByte[] = [];
+    // Slots from t0, one byte time apart; err on every slot with it. Gives the end of the last one.
+    const send = (t0: number, v: number[], err?: SerialByte['err']) => { v.forEach((value, i) => bytes.push({ t: t0 + i * byteS, value, line, ...(err && { err }) })); return t0 + v.length * byteS; };
+    const packet = (t0: number, v: number[]) => { bytes.push({ t: t0, value: 0, line, err: 'break' }); return send(t0 + 188e-6, v); };
+    return { bytes, send, packet };
+  };
+  const verdicts = (r: RdmTiming) => r.requests.map((q) => q.verdict);
+
+  // GET DEVICE_INFO answered after 150 µs, 1 ms and 2.5 ms; then one with no answer before the next
+  // request 10 ms on; a broadcast IDENTIFY nobody answers; a GET at the very end of the capture.
+  const a = capture();
+  const turns = [150e-6, 1e-3, 2.5e-3], respT: number[] = [];
+  turns.forEach((d, k) => { const end = a.packet(0.010 * k, get(k + 1)); respT.push(end + d); a.packet(end + d, info(k + 1)); });
+  a.packet(0.030, get(4));
+  a.packet(0.040, msg(0x30, 0x1000, [1], all, ctl, 5));
+  a.packet(0.050, get(6));
+  const ra = rdmTiming(parseDmx(a.bytes), a.bytes);
+  assert.deepEqual(verdicts(ra), ['early', 'ok', 'late', 'missing', 'none', 'pending'], 'rdm timing: early, ok, late, missing, broadcast, pending');
+  ra.requests.slice(0, 3).forEach((q, k) => near(q.turnaroundS!, turns[k], 1e-9, `rdm timing: turnaround ${k + 1}`));
+  assert.deepEqual([ra.summary!.responses, ra.summary!.missing, ra.summary!.late, ra.summary!.early, ra.summary!.pending], [3, 1, 1, 1, 1], 'rdm timing: summary counts');
+  assert.deepEqual(ra.responders.map((r) => [r.uid, r.responses, r.missing, r.late, r.early]), [['4C5A:12345678', 3, 1, 1, 1]], 'rdm timing: per-responder counts');
+  near(ra.responders[0].worstTurnaroundS!, 2.5e-3, 1e-9, 'rdm timing: per-responder worst turnaround');
+  assert.equal(rdmTimingLine(ra), '3 responses, 1 missing, 1 late, 1 early, worst 2.5 ms (UID 4C5A:12345678) · 1 pending · BREAK/MAB length needs the scope record (Serial decode, or the Physical layer check).', 'rdm timing: summary line');
+  assert.equal(rdmTimingBad(ra), true, 'rdm timing: late, early and missing are bad');
+  const late = ra.packets.find((p) => p.t === 0.020)!;
+  assert.ok(late.info!.includes('Response 2.5 ms after the request (E1.20 Table 3-4: max 2.0 ms)'), `rdm timing: late reason in the tooltip (${late.info})`);
+  assert.ok(ra.packets.find((p) => p.t === 0)!.detail.endsWith('early 150 µs'), 'rdm timing: early in the Detail column');
+  assert.ok(ra.packets.find((p) => p.t === 0.030)!.info!.includes("No response from 4C5A:12345678 before the controller's next packet"), 'rdm timing: missing reason');
+  checks += 13;
+
+  // A request the capture ends right behind is pending; the same request with 3 ms of capture after
+  // it (another universe's bytes on a second line) is missing.
+  const b = capture();
+  b.packet(0, get(1));
+  assert.deepEqual(verdicts(rdmTiming(parseDmx(b.bytes), b.bytes)), ['pending'], 'rdm timing: the capture ends inside the timeout');
+  const tail = [...b.bytes, { t: 0.010, value: 0, line: 'CH2', err: 'break' as const }, { t: 0.0102, value: 0, line: 'CH2' }];
+  assert.deepEqual(verdicts(rdmTiming(parseDmx(tail), tail)), ['missing'], `rdm timing: past the ${RDM_TIMEOUT_S * 1000} ms timeout`);
+  // A broadcast with no answer is never missing, even with time to spare after it.
+  const c = capture();
+  c.packet(0, msg(0x30, 0x1000, [1], uidB(0x4C5A, 0xFFFFFFFF), ctl, 1));
+  c.packet(0.010, [0x00, 1, 2, 3]);
+  const rc = rdmTiming(parseDmx(c.bytes), c.bytes);
+  assert.deepEqual([verdicts(rc), rc.summary!.missing, rdmTimingBad(rc)], [['none'], 0, false], 'rdm timing: a manufacturer broadcast expects no response');
+  checks += 3;
+
+  // DISC_UNIQUE_BRANCH: a good answer 300 µs after the request is ok and filed under its UID; one
+  // with framing errors is a collision, not a miss; one nobody answers is nothing due.
+  const d = capture();
+  const dubEnd = d.packet(0, dub);
+  d.send(dubEnd + 300e-6, dubAnswer(found));
+  const dubEnd2 = d.packet(0.010, dub);
+  d.send(dubEnd2 + 300e-6, dubAnswer(found).slice(0, 10), 'framing');
+  d.packet(0.020, dub);
+  d.packet(0.030, [0x00, 1, 2, 3]);
+  const rd = rdmTiming(parseDmx(d.bytes), d.bytes);
+  assert.deepEqual(rd.requests.map((q) => [q.verdict, q.uid]), [['ok', '0101:0000BEEF'], ['collision', 'collision'], ['none', 'FFFF:FFFFFFFF']], 'rdm timing: discovery ok, collision, silence');
+  near(rd.requests[0].turnaroundS!, 300e-6, 1e-9, 'rdm timing: discovery turnaround');
+  assert.deepEqual([rd.summary!.missing, rd.summary!.collisions, rdmTimingBad(rd), rd.note], [0, 1, false, undefined], 'rdm timing: a collision is no fault; BREAK/MAB not asked for discovery alone');
+  assert.deepEqual(rd.responders.map((r) => [r.uid, r.responses]), [['0101:0000BEEF', 1]], 'rdm timing: the discovered UID as a responder');
+  assert.ok(rdmTimingLine(rd).includes('1 discovery collision'), 'rdm timing: collision in the line');
+  checks += 5;
+
+  // BREAK/MAB from the scope record: 100 µs each on the 1 ms response is out of range (176–352 µs,
+  // 12–88 µs); a break at another time is not this response's. In range: no complaint.
+  const rb = rdmTiming(parseDmx(a.bytes), a.bytes, [{ t: respT[1], breakS: 100e-6, mabS: 100e-6 }, { t: 0.5, breakS: 1e-6, mabS: 1e-6 }]);
+  assert.deepEqual([rb.summary!.breakBad, rb.note], [1, undefined], 'rdm timing: BREAK/MAB out of range, note gone with a record');
+  const resp1 = rb.packets.find((p) => Math.abs(p.t - respT[1]) < 1e-9)!;
+  assert.ok(resp1.detail.endsWith('BREAK 100 µs · MAB 100 µs'), `rdm timing: BREAK/MAB in the Detail column (${resp1.detail})`);
+  const fine = rdmTiming(parseDmx(a.bytes), a.bytes, [{ t: respT[1], breakS: 200e-6, mabS: 20e-6 }]);
+  assert.equal(fine.summary!.breakBad, 0, 'rdm timing: BREAK/MAB in range');
+  assert.ok(rdmTimingLine(rb).includes('1 with BREAK/MAB out of range'), 'rdm timing: BREAK/MAB in the line');
+  checks += 4;
+
+  // Inter-slot gap: a response with 3 ms of MARK in the middle (over 2.1 ms); the controller sends
+  // its next request 100 µs after the response (under 176 µs).
+  const g = capture();
+  const gEnd = g.packet(0, get(1)), resp = info(1);
+  g.bytes.push({ t: gEnd + 500e-6, value: 0, line, err: 'break' });
+  const half = g.send(gEnd + 500e-6 + 188e-6, resp.slice(0, 10));
+  const rEnd = g.send(half + 3e-3, resp.slice(10));
+  g.packet(rEnd + 100e-6, get(2));
+  g.packet(rEnd + 0.010, [0x00, 1]);
+  const rg = rdmTiming(parseDmx(g.bytes), g.bytes);
+  near(rg.summary!.interslotMaxS!, 3e-3, 1e-9, 'rdm timing: longest inter-slot MARK');
+  assert.deepEqual([rg.summary!.gaps, rg.summary!.spacing, rdmTimingBad(rg)], [1, 1, true], 'rdm timing: slot gap and controller spacing counted');
+  assert.ok(rg.packets.find((p) => p.t === rEnd + 100e-6)!.info!.includes('after the response (E1.20 Table 3-2: min 176 µs)'), 'rdm timing: spacing reason on the next request');
+  checks += 3;
+
+  // Pasted hex has no times; DMX without RDM gives no line at all.
+  const pasted = parseHex(`BRK ${hexOf(get(1))}`);
+  assert.ok('bytes' in pasted);
+  assert.equal(rdmTimingLine(rdmTiming(parseDmx(pasted.bytes), pasted.bytes)), 'RDM timing needs captured byte times; pasted hex has none.', 'rdm timing: pasted hex');
+  const nul = capture(); nul.packet(0, [0x00, 1, 2]);
+  assert.equal(rdmTimingLine(rdmTiming(parseDmx(nul.bytes), nul.bytes)), '', 'rdm timing: no RDM, no line');
+  checks += 2;
 }
 
 // --- identifyProtocol (src/protocol/identify.ts): every decoder scored, the right one first ------

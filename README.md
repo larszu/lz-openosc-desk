@@ -93,7 +93,9 @@ install, no backend. Your data never leaves your machine.
   zoom/focus/iris, pan/tilt position and motion, last preset and last error. RDM discovery
   answers (no BREAK) are split off and their UID decoded; collisions show as such. RDM responses
   show their parameter data (DEVICE_INFO, start address, personality, labels, NACK reasons), and a
-  responder table lists each fixture's address range with overlaps marked red. TSL UMD
+  responder table lists each fixture's address range with overlaps marked red. RDM timing checks
+  each responder's turnaround (E1.20: 176 µs to 2.0 ms), missing responses, slot gaps and the
+  controller's spacing, and with a full scope record the response BREAK/MAB. TSL UMD
   traffic builds a bus table, one row per display address with tally lamps, text and recent
   changes highlighted. Pelco-D and Pelco-P traffic fills a per-address table (last command,
   pan/tilt speed, zoom/focus/iris, presets, aux, bad checksums). Probel SW-P-08 router traffic
