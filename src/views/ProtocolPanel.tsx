@@ -11,6 +11,7 @@ import { WATCH_MAX } from '../protocol/dmxwatch';
 import { hexOf } from '../protocol/frame';
 import { parseHex } from '../protocol/hex';
 import { TC_RATES, timecodeTrack, type TcRate } from '../protocol/sony9tc';
+import { sonyVsLtc, type HouseLtc } from '../protocol/sony9ltc';
 import { replyCheckBad, replyCheckLine, sonyReplyCheck, type ReplyCheck } from '../protocol/sony9reply';
 import { sonyTiming, timingLine, type SonyTiming } from '../protocol/sony9timing';
 import { tallyText, tslState } from '../protocol/tsl';
@@ -26,6 +27,7 @@ import { PelcoTable } from './PelcoTable';
 import { ViscaTable } from './ViscaTable';
 import { IdentifyBar } from './IdentifyBar';
 import { SonyTcLine } from './SonyTcLine';
+import { SonyLtcLine } from './SonyLtcLine';
 
 // 'unknown' is the reverse-engineering workbench, not a decoder: it stays out of PROTOCOLS/interpret.
 type ProtoChoice = (typeof PROTOCOLS)[number]['id'] | 'unknown';
@@ -70,7 +72,8 @@ const panelBaud = (pasted: boolean, offline: Offline | null, liveBaud?: number) 
 // Reads decoded serial lines as a broadcast/AV protocol. Pasted hex replaces the streams, so a
 // protocol can be tried without a device. baud: the lines' rate, for the idle gap between telegrams.
 // memo: the Scope view re-renders on every status poll; the table and the DMX grid need not.
-export const ProtocolPanel = memo(function ProtocolPanel(live: { streams: Stream[]; baud?: number }) {
+// ltc: house LTC from the same record, for the 9-pin comparison; pasted hex and captures have none.
+export const ProtocolPanel = memo(function ProtocolPanel(live: { streams: Stream[]; baud?: number; ltc?: HouseLtc }) {
   const [proto, setProto] = useState<ProtoChoice>('sony9');
   const { offline, open, close } = useOffline(setProto);
   const streams = offline?.streams ?? live.streams;
@@ -84,6 +87,7 @@ export const ProtocolPanel = memo(function ProtocolPanel(live: { streams: Stream
   const decoded = useMemo(() => (proto === 'unknown' ? [] : interpret(proto, bytes, baud)), [proto, bytes, baud]);
   const [tcRate, setTcRate] = useState<TcRate>('25');
   const { packets, timing, replies, visca, tc } = useTiming(proto, decoded, bytes, baud, tcRate);
+  const vsLtc = useMemo(() => vsHouseLtc(proto, decoded, isPasted || !!offline ? undefined : live.ltc), [proto, decoded, isPasted, offline, live.ltc]);
   const kinds = useMemo(() => [...new Set(packets.map((p) => p.kind))], [packets]);
   // A kind picked for one protocol may not occur in the next one: fall back to all, not to an empty list.
   const want = kinds.includes(kind as PacketKind) ? kind : 'all';
@@ -128,6 +132,7 @@ export const ProtocolPanel = memo(function ProtocolPanel(live: { streams: Stream
         <SonyTimingLine timing={timing} />
         <ReplyCheckLine check={replies} />
         <SonyTcLine track={tc} rate={tcRate} onRate={setTcRate} />
+        <SonyLtcLine result={vsLtc} note={live.ltc?.note ?? null} />
         <ViscaTimingLine timing={visca} />
         {packets.length > shown.length && want === 'all' && <p className="text-[11px] text-muted">Showing the newest {MAX_ROWS} of {packets.length}.</p>}
 
@@ -262,6 +267,10 @@ function useTiming(proto: ProtoChoice, decoded: Packet[], bytes: SerialByte[], b
     return { packets: replies?.packets ?? visca?.packets ?? decoded, timing, replies, visca, tc };
   }, [proto, decoded, bytes, baud, tcRate]);
 }
+
+// The deck's time replies against house LTC, live records only: pasted hex and captures carry no LTC.
+const vsHouseLtc = (proto: ProtoChoice, decoded: Packet[], ltc?: HouseLtc) =>
+  (proto === 'sony9' && ltc ? sonyVsLtc(decoded, ltc.frames, ltc.fps, ltc.df) : null);
 
 // Sony 9-pin reply timing in one line, or why it cannot be measured. Anything over a limit is red.
 function SonyTimingLine({ timing }: { timing: SonyTiming | null }) {

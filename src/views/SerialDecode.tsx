@@ -1,20 +1,24 @@
 import { clsx } from 'clsx';
 import { ChevronRight, Binary } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { decodeLtc } from '../analysis/ltc';
 import { autoBaud, autoLevels, BAUDS, decodeLine, fmtByte, levels, lineSources, type Level, type LineResult, type SourceMode, type UartCfg } from '../decode/uart';
 import { fmtTime, fmtVolt, parseSI } from '../device';
 import type { Frame } from '../dsp';
 import * as io from '../io';
+import { inSerialTime } from '../protocol/sony9ltc';
 import { useDev } from '../store';
 import { Btn, Row, Seg, Select, SiField } from '../ui';
 import { ProtocolPanel } from './ProtocolPanel';
 
-// A line's level null is Auto from each record; set by hand it stays.
-type Settings = Omit<UartCfg, 'threshold' | 'hysteresis'> & { mode: SourceMode; levels: Record<string, Level | null>; ascii: boolean };
+// A line's level null is Auto from each record; set by hand it stays. houseLtc: the channel that
+// carries house LTC for the 9-pin comparison, or off.
+type HouseLtcCh = 'off' | 'CH1' | 'CH2';
+type Settings = Omit<UartCfg, 'threshold' | 'hysteresis'> & { mode: SourceMode; levels: Record<string, Level | null>; ascii: boolean; houseLtc: HouseLtcCh };
 
 // Sony 9-pin as the default: RS-422 full duplex is what this panel exists for.
 const DEFAULTS: Settings = {
-  mode: 'duplex', baud: 38400, bits: 8, parity: 'O', stop: 1, inverted: false, ascii: false,
+  mode: 'duplex', baud: 38400, bits: 8, parity: 'O', stop: 1, inverted: false, ascii: false, houseLtc: 'off',
   levels: { CH1: null, CH2: null, 'CH1-CH2': null },
 };
 const PRESETS: { label: string; cfg: Pick<UartCfg, 'baud' | 'bits' | 'parity' | 'stop'> }[] = [
@@ -29,6 +33,7 @@ const PRESETS: { label: string; cfg: Pick<UartCfg, 'baud' | 'bits' | 'parity' | 
 const MODES: { id: SourceMode; label: string }[] = [
   { id: 'duplex', label: 'CH1 + CH2 (full duplex)' }, { id: 'CH1', label: 'CH1' }, { id: 'CH2', label: 'CH2' }, { id: 'pair', label: 'CH1-CH2 (pair)' },
 ];
+const LTC_CHS: { id: HouseLtcCh; label: string }[] = [{ id: 'off', label: 'Off' }, { id: 'CH1', label: 'CH1' }, { id: 'CH2', label: 'CH2' }];
 // A long record at a slow rate holds tens of thousands of bytes; React would stall drawing them all.
 const MAX_ROWS = 2000;
 const KEY = 'lz-openosc-desk.serial-decode';
@@ -38,7 +43,8 @@ function loadSettings(): Settings {
   try {
     const saved = JSON.parse(localStorage.getItem(KEY) ?? 'null') as Partial<Settings> | null;
     if (!saved || typeof saved !== 'object' || !(Number(saved.baud) > 0)) return DEFAULTS;
-    return { ...DEFAULTS, ...saved, levels: { ...DEFAULTS.levels, ...saved.levels } };
+    const houseLtc = LTC_CHS.find((c) => c.id === saved.houseLtc)?.id ?? DEFAULTS.houseLtc;
+    return { ...DEFAULTS, ...saved, levels: { ...DEFAULTS.levels, ...saved.levels }, houseLtc };
   } catch {
     return DEFAULTS;
   }
@@ -67,6 +73,7 @@ export function SerialDecode() {
   const result = useMemo(() => (rec ? decodeAll(rec, s) : null), [rec, s]);
   // One protocol stream per decoded line; stable between renders so the panel parses only on a new decode.
   const streams = useMemo(() => result?.lines.map((l) => ({ line: l.line, bytes: l.bytes })) ?? [], [result]);
+  const ltc = useHouseLtc(rec, s.houseLtc);
 
   const fetch = async (): Promise<Frame[] | null> => {
     setBusy(true); setMsg('Fetching full record…');
@@ -113,6 +120,7 @@ export function SerialDecode() {
                 onChange={(l) => set({ levels: { ...s.levels, [line]: l } })} />
             ))}
           </div>
+          <HouseLtcRow ch={s.houseLtc} serialLines={lineNames} onChange={(houseLtc) => set({ houseLtc })} />
           <div className="flex flex-wrap items-center gap-2">
             <Btn tone="accent" disabled={!connected || busy} onClick={() => void fetch()} title="Fetch the full record of both channels and decode it">Decode record</Btn>
             <Seg size="xs" value={s.ascii ? 'ascii' : 'hex'} options={[{ id: 'hex', label: 'Hex' }, { id: 'ascii', label: 'ASCII' }]} onChange={(v) => set({ ascii: v === 'ascii' })} />
@@ -125,11 +133,17 @@ export function SerialDecode() {
             </div>
           )}
           {/* The lines' baud sets the idle gap that splits telegrams. Pasted hex works without a record. */}
-          <ProtocolPanel streams={streams} baud={s.baud} />
+          <ProtocolPanel streams={streams} baud={s.baud} ltc={ltc} />
         </div>
       )}
     </section>
   );
+}
+
+// House LTC from the same record, moved into the serial bytes' time base (inSerialTime).
+function useHouseLtc(rec: Frame[] | null, ch: HouseLtcCh) {
+  const frame = ch === 'off' ? undefined : rec?.find((f) => f.ch === (ch === 'CH1' ? 0 : 1));
+  return useMemo(() => (frame ? inSerialTime(decodeLtc(frame), frame.xorig) : undefined), [frame]);
 }
 
 function UartSettings({ s, set, onAutoBaud, busy }: { s: Settings; set: (p: Partial<Settings>) => void; onAutoBaud: () => void; busy: boolean }) {
@@ -160,6 +174,22 @@ function UartSettings({ s, set, onAutoBaud, busy }: { s: Settings; set: (p: Part
         <Seg size="xs" value={s.inverted ? 'inv' : 'norm'} options={[{ id: 'norm', label: 'Normal (idle high)' }, { id: 'inv', label: 'Inverted' }]} onChange={(v) => set({ inverted: v === 'inv' })} />
       </Row>
     </div>
+  );
+}
+
+// Which channel carries house LTC for the 9-pin comparison. The scope's inputs share ground, so the
+// LTC and one RS-422 leg sit on one probe ground; a channel cannot be both LTC and a serial line.
+function HouseLtcRow({ ch, serialLines, onChange }: { ch: HouseLtcCh; serialLines: string[]; onChange: (c: HouseLtcCh) => void }) {
+  // A pair line (CH1-CH2) uses both channels.
+  const clash = ch !== 'off' && serialLines.some((l) => l.includes(ch));
+  return (
+    <Row label="House LTC">
+      <span className="flex flex-wrap items-center gap-1.5 text-xs text-muted">
+        <Select label="House LTC" value={ch} options={LTC_CHS} onChange={onChange} />
+        {ch !== 'off' && <span>One LTC channel and one RS-422 leg share probe ground (inputs are not isolated). Decode the deck's reply line on the other channel.</span>}
+        {clash && <span className="text-amber">{ch} is also decoded as a serial line: set Source to the other channel for the 9-pin replies.</span>}
+      </span>
+    </Row>
   );
 }
 

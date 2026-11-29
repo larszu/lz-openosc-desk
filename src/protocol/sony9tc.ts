@@ -44,8 +44,11 @@ function transportOf(data: number[], start: number): Transport | null {
   return bit(b1, 0) && !moving ? 'play' : 'other';
 }
 
+// The clock digits of a time, all frameCount and advance read; LTC from the scope fits as well.
+export type Hmsf = Pick<SonyTime, 'h' | 'm' | 's' | 'f'>;
+
 // Frames since midnight. Drop frame leaves out frames 00 and 01 of every minute but each tenth.
-function frameCount(t: SonyTime, fps: TcFps, df: boolean): number {
+function frameCount(t: Hmsf, fps: TcFps, df: boolean): number {
   const n = ((t.h * 60 + t.m) * 60 + t.s) * fps + t.f;
   if (!df) return n;
   const min = t.h * 60 + t.m;
@@ -53,10 +56,10 @@ function frameCount(t: SonyTime, fps: TcFps, df: boolean): number {
 }
 // 24 hours: 1440 minutes, 1296 of them two frames short in drop frame.
 const dayFrames = (fps: TcFps, df: boolean) => 86400 * fps - (df ? 2 * (1440 - 144) : 0);
-const realRate = (fps: TcFps, df: boolean) => (df ? 30000 / 1001 : fps);
+export const realRate = (fps: TcFps, df: boolean) => (df ? 30000 / 1001 : fps);
 
 // The step from a to b in frames, across midnight the short way.
-function advance(a: SonyTime, b: SonyTime, fps: TcFps, df: boolean): number {
+export function advance(a: Hmsf, b: Hmsf, fps: TcFps, df: boolean): number {
   const day = dayFrames(fps, df);
   let d = frameCount(b, fps, df) - frameCount(a, fps, df);
   if (d > day / 2) d -= day;
@@ -64,12 +67,12 @@ function advance(a: SonyTime, b: SonyTime, fps: TcFps, df: boolean): number {
   return d;
 }
 
-const invalidAt = (t: SonyTime, fps: TcFps) => t.badBcd || t.f >= fps || t.s >= 60 || t.m >= 60 || t.h >= 24;
+export const invalidAt = (t: SonyTime, fps: TcFps) => t.badBcd || t.f >= fps || t.s >= 60 || t.m >= 60 || t.h >= 24;
 // A drop-frame time that names a frame drop frame leaves out.
 const dfSkipped = (t: SonyTime) => t.df && t.s === 0 && t.f < 2 && t.m % 10 !== 0;
 
 const two = (n: number) => String(n).padStart(2, '0');
-const tcText = (t: SonyTime) => `${two(t.h)}:${two(t.m)}:${two(t.s)}${t.df ? ';' : ':'}${two(t.f)}`;
+export const tcText = (t: SonyTime) => `${two(t.h)}:${two(t.m)}:${two(t.s)}${t.df ? ';' : ':'}${two(t.f)}`;
 const signed = (n: number) => (n > 0 ? `+${n}` : String(n));
 
 // One time reply with what the transport did when it came.
