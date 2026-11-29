@@ -1179,6 +1179,44 @@ for (const [s, want, what] of [
   assert.equal(parseDmx(sb('10 20 BRK 00 05'))[0].err, 'no BREAK before these bytes', 'dmx: bytes before the first BREAK');
   checks += 6;
 
+  // RDM discovery (E1.20 clause 7.5): the responder answers without a BREAK. Checksums are summed
+  // here from the bytes, never typed in.
+  const h2 = (v: number[]) => v.map((b) => b.toString(16).padStart(2, '0')).join(' ');
+  const withSum = (v: number[]) => { const s = v.reduce((a, b) => a + b, 0) & 0xFFFF; return [...v, s >> 8, s & 0xFF]; };
+  const uidB = (mid: number, dev: number) => [mid >> 8, mid & 0xFF, dev >>> 24, (dev >> 16) & 0xFF, (dev >> 8) & 0xFF, dev & 0xFF];
+  // CC 01 len, dst, src, TN, port (response type in a response), message count, sub-device, CC, PID, PDL, parameter data.
+  const rdmMsg = (dst: number[], src: number[], cc: number, pid: number, pd: number[], port = 1) =>
+    withSum([0xCC, 0x01, 24 + pd.length, ...dst, ...src, 0x00, port, 0x00, 0x00, 0x00, cc, pid >> 8, pid & 0xFF, pd.length, ...pd]);
+  const ctl = uidB(0x4C5A, 0x00000001), all = uidB(0xFFFF, 0xFFFFFFFF);
+  const dub = rdmMsg(all, ctl, 0x10, 0x0001, [...uidB(0, 0), ...all]);
+  const dubReply = (uid: number[], pre: number) => {
+    const e = uid.flatMap((b) => [b | 0xAA, b | 0x55]), s = e.reduce((a, b) => a + b, 0) & 0xFFFF;
+    return [...Array(pre).fill(0xFE), 0xAA, ...e, (s >> 8) | 0xAA, (s >> 8) | 0x55, (s & 0xFF) | 0xAA, (s & 0xFF) | 0x55];
+  };
+  const fix = uidB(0x4C5A, 0x12345678);
+  for (const pre of [7, 0]) {
+    const ex = parseDmx(sb(`BRK ${h2(dub)} ${h2(dubReply(fix, pre))}`));
+    assert.deepEqual(ex.map((q) => [q.kind, q.name, q.check, q.bytes.length]), [['data', 'RDM', 'ok', 38], ['reply', 'Discovery response', 'ok', pre + 17]], `rdm DUB + response, ${pre} preamble bytes: two packets`);
+    assert.equal(ex[1].detail, 'UID 4C5A:12345678', `rdm response UID, ${pre} preamble bytes`);
+  }
+  assert.equal(parseDmx(sb(`BRK ${h2(dub)}`))[0].detail, 'Discovery · PID DISC_UNIQUE_BRANCH (0x0001) · range 0000:00000000 – FFFF:FFFFFFFF · 4C5A:00000001 → FFFF:FFFFFFFF', 'rdm DUB detail: PID name and range');
+  // The tail keeps its own first byte's time, not the BREAK's.
+  const tt = parseDmx(sb(`BRK ${h2(dub)} ${h2(dubReply(fix, 7))}`, 'A', 0, 1e-5));
+  near(tt[1].t, 39e-5, 1e-12, 'rdm response time is its first byte');
+  // Collision: two responders OR-ed on the line, one byte with a framing error.
+  const both = dubReply(fix, 7).map((b, k) => b | dubReply(uidB(0x0101, 0x00000002), 7)[k]);
+  const coll = parseDmx(sb(`BRK ${h2(dub)} ${h2(both.slice(0, 10))} FE! ${h2(both.slice(11))}`))[1];
+  assert.deepEqual([coll.kind, coll.check, coll.detail, /^framing error at byte 11/.test(coll.err ?? '')], ['reply', 'bad', 'collision', true], 'rdm collision');
+  const sumBad = dubReply(fix, 3); sumBad[sumBad.length - 1] ^= 0x02;
+  const cs = parseDmx(sb(`BRK ${h2(dub)} ${h2(sumBad)}`))[1];
+  assert.deepEqual([cs.check, cs.detail, /^checksum 0x[0-9A-F]{4}, expected 0x[0-9A-F]{4}$/.test(cs.err ?? '')], ['bad', 'collision', true], 'rdm response checksum bad');
+  assert.deepEqual(parseDmx(sb(`BRK ${h2(dub)} 12 34`)).map((q) => [q.kind, q.err]), [['data', undefined], ['unknown', 'bytes after the RDM message, no BREAK']], 'rdm: stray bytes after a message');
+  const uni = dmxSlots(parseDmx(sb(`BRK 00 01 02 BRK ${h2(dub)} ${h2(dubReply(fix, 7))} BRK 00 10 20 30`)))!;
+  assert.deepEqual([uni.count, uni.slots, [...uni.changed]], [3, [0x10, 0x20, 0x30], [1, 2, 3]], 'dmx universe after a discovery exchange');
+  const info = parseDmx(sb(`BRK ${h2(rdmMsg(fix, ctl, 0x20, 0x0060, []))} BRK ${h2(rdmMsg(ctl, fix, 0x21, 0x0060, Array(19).fill(0), 0x00))}`));
+  assert.deepEqual(info.map((q) => [q.detail.split(' · ').slice(0, 3).join(' · '), q.check]), [['GET · PID DEVICE_INFO (0x0060) · 4C5A:00000001 → 4C5A:12345678', 'ok'], ['GET response · ACK · PID DEVICE_INFO (0x0060)', 'ok']], 'rdm GET DEVICE_INFO named, response type ACK');
+  checks += 11;
+
   // Dispatch, paste, table
   assert.equal(interpret('tsl4', sb(`81 03 ${text('X')}`))[0].proto, 'tsl31', 'interpret tsl4 uses the 3.1/4.0 decoder');
   assert.deepEqual(PROTOCOLS.map((q) => q.id), ['sony9', 'visca', 'pelcod', 'tsl31', 'tsl5', 'dmx'], 'protocol list');
