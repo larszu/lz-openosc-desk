@@ -24,7 +24,7 @@ import { parsePelcoD } from '../src/protocol/pelcod.ts';
 import { parsePelcoP, pelcoPHint } from '../src/protocol/pelcop.ts';
 import { parseSony9 } from '../src/protocol/sony9.ts';
 import { sonyTiming, timingLine } from '../src/protocol/sony9timing.ts';
-import { parseTsl, parseTsl5 } from '../src/protocol/tsl.ts';
+import { parseTsl, parseTsl5, tallyText, TSL_RECENT, tslState } from '../src/protocol/tsl.ts';
 import { parseVisca } from '../src/protocol/visca.ts';
 import { harmonics, minPeriods } from '../src/analysis/harmonics.ts';
 import { decodeLtc } from '../src/analysis/ltc.ts';
@@ -1201,6 +1201,51 @@ for (const [s, want, what] of [
   assert.deepEqual([p.check, p.bytes.length], ['ok', 16], 'tsl 5.0 DLE stuffing');
   assert.equal(one(parseTsl5(sb('FE 02 0D 00 00 00 00 00 01 00 00 00 02 00 41 42')), 'tsl5 pbc').check, 'bad', 'tsl 5.0 byte count mismatch');
   checks += 8;
+
+  // TSL state table (#49): one telegram per call, t0 = its time, so every packet has its own t.
+  const at = (hex: string, t: number) => parseTsl(sb(hex, 'A', t));
+  const v31Of = (addr: number, ctrl: number, s: string) => `${hx(0x80 + addr)} ${hx(ctrl)} ${text(s)}`;
+  // V4.0: checksum computed here (as above), never typed; bad = off by one.
+  const v4Of = (addr: number, ctrl: number, s: string, xl: number, xr: number, bad = false) => {
+    const h = v31Of(addr, ctrl, s), r = parseHex(h);
+    assert.ok('bytes' in r);
+    const c = (-r.bytes.reduce((a, b) => a + b.value, 0) + (bad ? 1 : 0)) & 0x7F;
+    return `${h} ${hx(c)} 02 ${hx(xl)} ${hx(xr)}`;
+  };
+  // (1) 81, 82, 81 with tally 1 -> 1+2: two rows, address 1 changed once at the third packet.
+  let ts = tslState([...at(v31Of(1, 0x01, 'CAM 1'), 0.1), ...at(v31Of(2, 0x00, 'CAM 2'), 0.2), ...at(v31Of(1, 0x03, 'CAM 1'), 0.3)])!;
+  assert.deepEqual(ts.map((r) => [r.key, r.label, r.version, r.tally, r.changes, r.lastChangeT, r.lastSeenT, r.text]),
+    [['a1', 'Address 1', 'tsl31', [1, 2], 1, 0.3, 0.3, 'CAM 1'], ['a2', 'Address 2', 'tsl31', [], 0, 0.2, 0.2, 'CAM 2']], 'tsl state: two V3.1 addresses');
+  assert.deepEqual(ts.map(tallyText), ['tally 1+2', 'off'], 'tsl state: tally text');
+  // (2) A V4.0 packet with a wrong checksum leaves the good state alone.
+  ts = tslState([...at(v4Of(3, 0x00, 'VT', 0x10, 0x00), 0.1), ...at(v4Of(3, 0x00, 'XX', 0x30, 0x30, true), 0.2)])!;
+  assert.deepEqual(ts.map((r) => [r.version, r.text, r.changes, r.lastSeenT, tallyText(r)]),
+    [['tsl4', 'VT', 0, 0.1, 'L: LH red, text off, RH off · R: LH off, text off, RH off']], 'tsl state: bad V4.0 packet ignored');
+  // (3) One V5.0 packet, two display messages: index 1 RH red "AB" bright 3, index 2 LH green "C".
+  ts = tslState(parseTsl5(sb('FE 02 13 00 00 00 00 00 01 00 C1 00 02 00 41 42 02 00 20 00 01 00 43', 'A', 0.5)))!;
+  assert.deepEqual(ts.map((r) => [r.key, r.label, r.version, r.tally, r.lamps, r.brightness, r.text]), [
+    ['s0/i1', 'Screen 0 · display 1', 'tsl5', null, [{ lh: 'off', text: 'off', rh: 'red' }], 3, 'AB'],
+    ['s0/i2', 'Screen 0 · display 2', 'tsl5', null, [{ lh: 'green', text: 'off', rh: 'off' }], 0, 'C'],
+  ], 'tsl state: two V5.0 display messages');
+  assert.equal(tallyText(ts[0]), 'LH off, text off, RH red', 'tsl state: V5.0 tally text');
+  // (4) A change stays recent for TSL_RECENT telegrams, then fades as other addresses go by.
+  const cyc = (k: number, t0: number) => Array.from({ length: k }, (_, i) => at(v31Of(10 + (i % 3), 0, 'X'), t0 + i * 0.01)).flat();
+  const change = [...at(v31Of(1, 0x00, 'PGM'), 0), ...at(v31Of(1, 0x01, 'PGM'), 0.05)];
+  const rec = (ps: ReturnType<typeof parseTsl>) => tslState(ps)!.find((r) => r.key === 'a1')!.recent;
+  assert.deepEqual([rec(change), rec([...change, ...cyc(TSL_RECENT - 1, 0.1)]), rec([...change, ...cyc(TSL_RECENT, 0.1)]), rec([...at(v31Of(1, 0, 'PGM'), 0)])],
+    [true, true, false, false], 'tsl state: recent window; a first appearance is no change');
+  // (5) A stuffed DLE (FE FE) in V5.0 text is one 0xFE character.
+  ts = tslState(parseTsl5(sb('FE 02 0B 00 00 00 00 00 01 00 00 00 01 00 FE FE')))!;
+  assert.deepEqual([ts.length, ts[0].text], [1, '\u00FE'], 'tsl state: DLE stuffing in V5.0 text');
+  // (6) Nothing TSL, or only bad packets: no table.
+  assert.deepEqual([tslState(parsePelcoD(sb('FF 01 00 04 20 00 25'))), tslState(at(v4Of(3, 0, 'VT', 0, 0, true), 0))], [null, null], 'tsl state: no valid TSL packet');
+  // Broadcast index 0xFFFF on screen 0 updates the known displays and keeps its own row.
+  ts = tslState(parseTsl5(sb('FE 02 0C 00 00 00 00 00 01 00 00 00 02 00 41 42 FE 02 0C 00 00 00 00 00 FF FF 03 00 02 00 41 42')))!;
+  assert.deepEqual(ts.map((r) => [r.label, r.lamps[0].rh, r.changes]), [['Screen 0 · display 1', 'amber', 1], ['Screen 0 · all displays', 'amber', 0]], 'tsl state: V5.0 broadcast index');
+  // Two lines are two buses: address 1 on A and on B are two rows, neither changes.
+  ts = tslState([...parseTsl(sb(v31Of(1, 0x01, 'A1'), 'A', 0)), ...parseTsl(sb(v31Of(1, 0x02, 'B1'), 'B', 0.1)), ...parseTsl(sb(v31Of(1, 0x01, 'A1'), 'A', 0.2))])!;
+  assert.deepEqual(ts.map((r) => [r.key, r.label, r.text, r.changes]), [['A:a1', 'A · Address 1', 'A1', 0], ['B:a1', 'B · Address 1', 'B1', 0]], 'tsl state: one table per line');
+  checks += 11;
 
   // DMX512
   const pk = parseDmx(sb('BRK 00 10 20 30 BRK 00 10 99 30'));
