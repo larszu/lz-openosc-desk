@@ -181,12 +181,17 @@ function captureOf(r: string, prev: Status['capture']): Status['capture'] {
 
 const sweepOf = (r: string): Scope['sweep'] => (r.startsWith('SING') ? 'SING' : r.startsWith('NORM') ? 'NORM' : 'AUTO');
 
-// One device pass per query: ~1 ms inside the held-frame window, ~24 ms outside it.
-async function readScope(force = false, settings = true) {
+// One device pass per query: ~1 ms inside the held-frame window, ~42 ms outside it (0.21.19).
+// `lease`: no frame is held (loop start, after Auto): WAV:SEQ? takes the newest record without releasing
+// one and doesn't count as a repeated WAV:PRE? (waveform.cpp), so the reads after it run inside the
+// window and the next frame read gets that record: 10 queries 383 → 46 ms (ZT703S, 0.21.19). With no
+// newer record it waits up to 1 s (-230, cleared by the *CLS); the first frame waits for one anyway.
+async function readScope(force = false, settings = true, lease = false) {
   const status = Object.values(STATUS_Q), base = Object.values(SETTINGS_Q), qual = settings && qualTrig();
   const more = settings ? [...base, ...(qual ? Object.values(QUAL_Q) : [])] : [];
+  const head = lease ? ['WAV:SEQ?'] : [];
   // *CLS: the counter queues -230 when there's no signal; don't let the queue fill.
-  const vals = await link.texts([...status, ...more, '*CLS']);
+  const vals = (await link.texts([...head, ...status, ...more, '*CLS'])).slice(head.length);
   const s = byKey(STATUS_Q, vals), swe = s.swe.toUpperCase();
   const at = status.length + base.length;
   const q = qual ? byKey(QUAL_Q, vals.slice(at)) : null;
@@ -256,11 +261,11 @@ function settingsOf(r: Settings, q: QualReply | null): Partial<Scope> {
 }
 
 // Status when due, settings with it when those are due too (see STATUS_MS).
-async function readDue(force = false) {
+async function readDue(force = false, lease = false) {
   const t = now();
   if (!force && t <= due.status && t <= due.settings) return;
   const settings = force || t > due.settings;
-  await readScope(force, settings);
+  await readScope(force, settings, lease);
   due.status = now() + STATUS_MS;
   if (settings) due.settings = now() + (get().remote ? LOCKED_SETTINGS_MS : SETTINGS_MS);
 }
@@ -447,9 +452,9 @@ export async function scopeLoop(id: number) {
 }
 
 async function livePass(st: Live) {
+  // No WAV:MODE RAW / WAV:FORM BYTE: the firmware accepts only those, so they are no-ops (scpi/waveform.cpp).
   if (!st.ready) {
-    await link.run(['WAV:MODE RAW', 'WAV:FORM BYTE']);
-    await readDue(true);
+    await readDue(true, true);
     st.ready = true;
   }
   const s = get().scope;
@@ -563,7 +568,7 @@ export function scopeAuto(): Promise<string> {
     const key = () => { const s = get().scope; return JSON.stringify([s.tb, s.ch[0].vdivMv, s.ch[1].vdivMv, s.trig.level]); };
     const before = key();
     const ok = await ctl(['AUToscale', '*OPC?'], 60000);
-    await readScope(true).catch(() => {});
+    await readScope(true, true, true).catch(() => {});
     if (!ok) return 'Auto setup failed';
     return key() === before ? 'Auto found no new settings — check the device screen' : 'Auto setup applied';
   });

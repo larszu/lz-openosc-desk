@@ -1,8 +1,9 @@
 import { clsx } from 'clsx';
-import { Download, Pause, Play, Trash2 } from 'lucide-react';
+import { Download, Pause, Play, Trash2, TriangleAlert } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import uPlot from 'uplot';
-import { DMM_FUNCS, dmmBase, dmmScale, HOLD_MODES, scaleFor, type DmmFunc } from '../device';
+import { DMM_FUNCS, dmmBase, dmmLabel, dmmScale, fmtCharge, hazard, HOLD_MODES, scaleFor, type DmmFunc } from '../device';
+import { TC_TYPES, type TcType } from '../thermocouple';
 import { heldIdx, histogram, stdDev, windowExtent, yFloor } from '../dsp';
 import * as io from '../io';
 import { axis, legendIn, legendValue, Plot } from '../Plot';
@@ -38,13 +39,14 @@ export function Dmm() {
   const dmm = useDev((s) => s.dmm);
   const patch = useDev((s) => s.patch);
   const ranges = useDev((s) => s.ranges);
-  const reading = useDev((s) => s.reading);
+  const reading = useDev(io.liveReading);
   const dstats = useDev((s) => s.dstats);
-  const f = DMM_FUNCS.find((x) => x.id === dmm.func)!;
-  const junctionNeeded = useDev((s) => s.junctionNeeded);
+  const f = DMM_FUNCS.find((x) => x.id === dmm.func)!; // the meter's function: its ranges are in its unit
+  const tc = useDev((s) => io.shownFunc(s).tc);
+  const func = tc ? 'TEMP' : dmm.func; // what the readout is in
 
   const fahrenheit = useDev((s) => s.fahrenheit);
-  const sc = dmmScale(dmm.func, ranges[dmm.range], fahrenheit);
+  const sc = dmmScale(func, ranges[dmm.range], fahrenheit);
   const recordedSc = useRecordedScale(sc);
   const ac = dmm.func.endsWith('AC');
 
@@ -56,7 +58,7 @@ export function Dmm() {
     <div className="grid gap-4 xl:grid-cols-[1fr_320px]">
       <div className="min-w-0 space-y-4">
         <Panel
-          title={f.label}
+          title={dmmLabel(func, tc)}
           right={
             <div className="flex gap-1.5 text-xs font-semibold">
               {dmm.auto && ranges.length > 0 && <Badge tone="muted">AUTO</Badge>}
@@ -79,9 +81,10 @@ export function Dmm() {
             </span>
             <span className="mb-2 font-mono text-3xl font-semibold text-muted">{sc.unit}</span>
           </div>
+          <Warnings />
           <div className="flex flex-wrap justify-around gap-x-4 gap-y-1 border-t border-border pt-3 text-xs">
             <Meta label="Range" value={ranges.length ? `${dmm.auto ? 'Auto · ' : ''}${ranges[dmm.range] !== undefined ? siLabel(ranges[dmm.range], f.base) : '?'}` : '—'} />
-            <Meta label="Secondary" value={reading?.sec != null ? (ac ? siLabel(reading.sec, 'Hz') : String(reading.sec)) : '—'} />
+            <Meta label="Secondary" value={reading?.sec != null ? (ac ? siLabel(reading.sec, 'Hz') : tc ? `${(reading.sec * 1000).toFixed(3)} mV` : String(reading.sec)) : '—'} />
             <Meta label="Resolution" value={`${(10 ** -sc.dp).toFixed(sc.dp)} ${sc.unit}`} />
             <Meta label="Samples" value={n.toLocaleString('en')} />
           </div>
@@ -110,39 +113,107 @@ export function Dmm() {
           </div>
         </Panel>
 
-        {(dmm.func === 'TEMP' || junctionNeeded) && (
-          <Panel title="Thermocouple">
-            <div className="space-y-2">
-              <label className="flex items-center justify-between text-xs">
-                <span className="text-muted">Manual junction °C</span>
-                <input
-                  key={dmm.cj ?? 'unset'}
-                  type="number"
-                  step="0.1"
-                  min={-50}
-                  max={100}
-                  placeholder="—"
-                  defaultValue={dmm.cj ?? ''}
-                  onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
-                  onBlur={(e) => {
-                    const v = e.target.value.trim() === '' ? NaN : +e.target.value;
-                    // Firmware range and step: −50.0 … 100.0 °C in 0.1 °C (else -222).
-                    const cj = Number.isFinite(v) ? Math.min(100, Math.max(-50, Math.round(v * 10) / 10)) : dmm.cj;
-                    if (cj !== dmm.cj) patch('dmm', { cj });
-                    e.target.value = cj === null ? '' : String(cj); // show what was sent (clamped/rounded)
-                  }}
-                  className="w-20 rounded border border-border bg-canvas px-2 py-1 text-right font-mono"
-                />
-              </label>
-              <p className="text-[11px] text-muted">Entering a value switches the meter to this manual junction. Back to the built-in sensor: MENU → Measurement → Junction source on the meter.</p>
-            </div>
-          </Panel>
-        )}
+        <ThermocouplePanel />
 
         <LogPanel sc={sc} />
       </aside>
     </div>
   );
+}
+
+// K is the meter's own conversion (its manual junction is a meter setting); the other types are DC mV
+// converted here with a junction that stays in the panel.
+function ThermocouplePanel() {
+  const shown = useDev((s) => io.shownFunc(s).func === 'TEMP' || s.junctionNeeded);
+  const tc = useDev((s) => io.shownFunc(s).tc);
+  const cj = useDev((s) => s.dmm.cj);
+  const tcCj = useDev((s) => s.tcCj);
+  const patch = useDev((s) => s.patch);
+  const setView = useDev((s) => s.set);
+  if (!shown) return null;
+  return (
+    <Panel title="Thermocouple">
+      <div className="space-y-2">
+        <Seg size="xs" className="w-full" value={tc ?? 'K'} options={TC_TYPES.map((id) => ({ id, label: id }))} onChange={io.setThermocouple} />
+        {tc ? (
+          <>
+            <JunctionField label="Junction °C" value={tcCj} onCommit={(v) => setView({ tcCj: v })} />
+            <p className="text-[11px] text-muted">The meter measures DC mV; the panel converts it (NIST ITS-90) with this junction temperature, which stays in the panel.</p>
+          </>
+        ) : (
+          <>
+            <JunctionField label="Manual junction °C" value={cj} onCommit={(v) => patch('dmm', { cj: v })} />
+            <p className="text-[11px] text-muted">Entering a value switches the meter to this manual junction. Back to the built-in sensor: MENU → Measurement → Junction source on the meter.</p>
+          </>
+        )}
+      </div>
+    </Panel>
+  );
+}
+
+// The firmware's junction range and step, −50.0 … 100.0 °C in 0.1 °C (else -222); the app's junction
+// keeps the same. Empty or junk input keeps the value; the field then shows what is used.
+function JunctionField({ label, value, onCommit }: { label: string; value: number | null; onCommit: (v: number) => void }) {
+  return (
+    <label className="flex items-center justify-between text-xs">
+      <span className="text-muted">{label}</span>
+      <input
+        key={value ?? 'unset'}
+        type="number"
+        step="0.1"
+        min={-50}
+        max={100}
+        placeholder="—"
+        defaultValue={value ?? ''}
+        onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+        onBlur={(e) => {
+          const v = e.target.value.trim() === '' ? NaN : +e.target.value;
+          const next = Number.isFinite(v) ? Math.min(100, Math.max(-50, Math.round(v * 10) / 10)) : value;
+          if (next !== null && next !== value) onCommit(next);
+          e.target.value = next === null ? '' : String(next);
+        }}
+        className="w-20 rounded border border-border bg-canvas px-2 py-1 text-right font-mono"
+      />
+    </label>
+  );
+}
+
+const CURRENT: DmmFunc[] = ['ADC', 'AAC', 'MADC', 'MAAC'];
+const PROBE_WARN_MS = 2000;
+
+// Hazardous voltage while it lasts; the probe reminder for 2 s after leaving A / mA (panel or meter keys).
+function Warnings() {
+  const func = useDev((s) => s.dmm.func);
+  const danger = useDev((s) => {
+    const r = io.liveReading(s);
+    return r && hazard(s.dmm.func, r.v, r.over, s.dmm.range === s.ranges.length - 1);
+  });
+  const probes = useProbeWarning(func);
+  if (!danger && !probes) return null;
+  const banner = 'mb-3 flex items-center justify-center gap-2 rounded-md border px-3 py-1.5 text-sm font-semibold';
+  return (
+    <>
+      {danger && <p role="alert" className={clsx(banner, 'border-danger/50 text-danger')}><TriangleAlert size={16} /> {danger}</p>}
+      {probes && <p role="status" className={clsx(banner, 'border-amber/50 text-amber')}><TriangleAlert size={16} /> Check the probes: move the red lead out of the A / mA jack.</p>}
+    </>
+  );
+}
+
+// The timer lives in a ref: a second change within the 2 s (A → V → Ω) must not cancel the hide.
+function useProbeWarning(func: DmmFunc) {
+  const prev = useRef(func);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const [on, setOn] = useState(false);
+  useEffect(() => {
+    const left = CURRENT.includes(prev.current) && !CURRENT.includes(func);
+    prev.current = func;
+    if (!left) return;
+    setOn(true);
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => setOn(false), PROBE_WARN_MS);
+  }, [func]);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  return on;
 }
 
 type Scale = ReturnType<typeof dmmScale>;
@@ -153,8 +224,12 @@ function useRecordedScale(live: Scale): Scale {
   return recorded ? dmmScale(recorded.func, recorded.rangeMax, recorded.fahrenheit) : live;
 }
 
+// The meter counts charge on DC current only (A and mA inputs).
+const CHARGED: DmmFunc[] = ['ADC', 'MADC'];
+
 function Statistics({ sc }: { sc: Scale }) {
   const dstats = useDev((s) => s.dstats);
+  const charged = useDev((s) => s.recorded !== null && CHARGED.includes(s.recorded.func));
   const n = dstats.n;
   // Average and σ resolve below one display count, so they get two extra decimals.
   const fmt = (x: number, extra = 0) => (n ? `${(x / sc.div).toFixed(sc.dp + extra)} ${sc.unit}` : '—');
@@ -167,6 +242,8 @@ function Statistics({ sc }: { sc: Scale }) {
         <Stat label="Peak to peak" value={fmt(dstats.max - dstats.min)} />
         <Stat label="Std dev σ" value={fmt(stdDev(dstats), 2)} />
         <Stat label="Count" value={n ? n.toLocaleString('en') : '—'} />
+        {/* `dstats` moves with every recorded reading, so this re-renders with the recording. */}
+        {charged && <Stat label="Charge" value={fmtCharge(io.dmmRec.coulombs / 3600)} />}
       </div>
     </Panel>
   );
@@ -387,9 +464,8 @@ function useNow(ms: number) {
 }
 
 function FunctionPanel() {
-  const func = useDev((s) => s.dmm.func);
+  const func = useDev((s) => io.shownFunc(s).func); // °C lights up for an app thermocouple type too
   const junctionNeeded = useDev((s) => s.junctionNeeded);
-  const patch = useDev((s) => s.patch);
   return (
     <Panel title="Function">
       <div className="grid grid-cols-3 gap-1.5">
@@ -401,7 +477,7 @@ function FunctionPanel() {
             <button
               key={g[0]}
               title={g.length > 1 ? `${cur.label} · click again for ${DMM_FUNCS.find((x) => x.id === g[1 - g.indexOf(cur.id)])!.label}` : cur.label}
-              onClick={() => patch('dmm', { func: next, range: 0, auto: true, rel: false, hold: false })}
+              onClick={() => io.setDmmFunc(next)}
               className={clsx(
                 'flex min-h-14 flex-col items-center justify-center gap-0.5 rounded-md border font-mono text-sm font-semibold transition-colors',
                 active ? 'border-accent bg-accent/15 text-fg' : 'border-border bg-canvas text-muted hover:text-fg',
@@ -470,17 +546,18 @@ function LogPanel({ sc }: { sc: Scale }) {
   const logging = useDev((s) => s.logging);
   const link = useDev((s) => s.link);
   const recorded = useDev((s) => s.recorded);
-  const func = useDev((s) => s.dmm.func);
+  const func = useDev((s) => io.shownFunc(s).func);
+  const tc = useDev((s) => io.shownFunc(s).tc);
   const fahrenheit = useDev((s) => s.fahrenheit);
   const full = useDev(io.atLimit);
   const offered = useDev((s) => s.savedOffer !== null);
   // Data of another function or unit stays until cleared: nothing can be added to it.
-  const other = !logging && logged > 0 && !io.logMatches(recorded, func, fahrenheit) ? recorded : null;
+  const other = !logging && logged > 0 && !io.logMatches(recorded, func, fahrenheit, tc) ? recorded : null;
   const blocked = offered
     ? 'Restore or discard the saved recording first.'
     : full
     ? `The limit of ${REC_MAX.toLocaleString('en')} readings is reached. Export the CSV, then press "Clear data" to start a new recording.`
-    : other && `The data is from ${funcName(other.func, other.fahrenheit)}. Switch back to it, or press "Clear data" to record something else.`;
+    : other && `The data is from ${funcName(other.func, other.fahrenheit, other.tc)}. Switch back to it, or press "Clear data" to record something else.`;
   return (
     <Panel title="Logging">
       <div className="space-y-2">
@@ -564,7 +641,7 @@ function SavedNotice() {
     <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-md border border-accent/50 bg-panel px-4 py-3 text-sm">
       <p className="min-w-0 flex-1">
         {offer.known
-          ? <>Saved recording: <b>{funcName(offer.func, offer.fahrenheit)}</b>, {offer.valid.toLocaleString('en')} readings, last at {new Date(offer.last * 1000).toLocaleString()}.</>
+          ? <>Saved recording: <b>{funcName(offer.func, offer.fahrenheit, offer.tc)}</b>, {offer.valid.toLocaleString('en')} readings, last at {new Date(offer.last * 1000).toLocaleString()}.</>
           : 'A recording saved by another version of the app cannot be restored.'}
       </p>
       <div className="flex gap-2">
@@ -576,8 +653,8 @@ function SavedNotice() {
 }
 
 // A function as the message names it; temperature with its unit, which also has to match.
-const funcName = (func: DmmFunc, fahrenheit: boolean) =>
-  DMM_FUNCS.find((x) => x.id === func)!.label + (func === 'TEMP' ? ` in ${dmmBase(func, fahrenheit)}` : '');
+const funcName = (func: DmmFunc, fahrenheit: boolean, tc?: TcType) =>
+  dmmLabel(func, tc) + (func === 'TEMP' ? ` in ${dmmBase(func, fahrenheit)}` : '');
 
 function Badge({ tone, pulse, children }: { tone: 'muted' | 'accent' | 'amber' | 'danger' | 'success'; pulse?: boolean; children: React.ReactNode }) {
   const c = { muted: 'border-border text-muted', accent: 'border-accent/50 text-accent', amber: 'border-amber/50 text-amber', danger: 'border-danger/50 text-danger', success: 'border-success/40 text-success' }[tone];

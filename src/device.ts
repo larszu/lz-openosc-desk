@@ -1,6 +1,7 @@
 // Device facts for ZT703S / ZT706S on OpenOSC 0.21.x, from the SCPI reference + measurements on a
 // real ZT703S. Pickers use these lists
 // because the firmware rejects off-step V/div (-222) — never offer free entry for them.
+import type { TcType } from './thermocouple';
 
 export type Mode = 'dmm' | 'scope' | 'gen' | 'bode' | 'decode' | 'files';
 export type Profile = 'DS1052' | 'XDM1041';
@@ -205,6 +206,24 @@ export function fmtVolt(v: number): string {
   return `${+v.toPrecision(4)} V`;
 }
 
+// Hazardous live voltage (common touch limits: 60 V DC, 30 V AC rms). OL on the top V range is above
+// 1000 V. The firmware warns about neither (upstream #42).
+const HAZARD = { VDC: { v: 60, text: '60 V DC' }, VAC: { v: 30, text: '30 V AC rms' } } as const;
+
+export function hazard(func: DmmFunc, v: number | null, over: boolean, topRange: boolean): string | null {
+  const h = func === 'VDC' || func === 'VAC' ? HAZARD[func] : null;
+  if (!h) return null;
+  const above = over ? topRange : v !== null && Math.abs(v) > h.v;
+  return above ? `Hazardous voltage: above ${h.text}` : null;
+}
+
+// Charge text, signed, never finer than 1 mAh (owner: no sub-mAh digits; the meter shows four
+// significant digits): whole mAh below 1 Ah, Ah with three decimals from there.
+export function fmtCharge(ah: number): string {
+  const mah = Math.sign(ah) * Math.round(Math.abs(ah) * 1000) || 0; // halves away from zero both signs; no "-0"
+  return Math.abs(mah) < 1000 ? `${mah} mAh` : `${(mah / 1000).toFixed(3)} Ah`;
+}
+
 export function fmtHz(f: number, compact = false): string {
   const [v, u] = f >= 1e6 ? [f / 1e6, 'MHz'] : f >= 1e3 ? [f / 1e3, 'kHz'] : [f, 'Hz'];
   return `${compact ? +v.toPrecision(3) : v.toPrecision(5)} ${u}`;
@@ -262,6 +281,9 @@ const DIGITS = 5;
 // Ranges the meter shows with one decimal where the digit rule gives two (OpenOSC dmm/ranges.cpp):
 // 750 V AC and the ZT703S's 250 MΩ.
 const ONE_DECIMAL = [750, 250e6];
+
+// A function as recordings, the CSV and messages name it; an app thermocouple type in brackets.
+export const dmmLabel = (func: DmmFunc, tc?: TcType | null) => DMM_FUNCS.find((x) => x.id === func)!.label + (tc ? ` (type ${tc})` : '');
 
 // A function's base unit; temperature follows the meter's °C/°F setting.
 export const dmmBase = (func: DmmFunc, fahrenheit: boolean) => (fahrenheit && func === 'TEMP' ? '°F' : DMM_FUNCS.find((x) => x.id === func)!.base);

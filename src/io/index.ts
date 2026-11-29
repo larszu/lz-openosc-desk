@@ -13,7 +13,7 @@ import { readScreen } from './panel';
 import { flushScope, forgetWav, scopeLoop } from './scope';
 
 export { download } from './core';
-export { atLimit, clearDmmData, dmmRec, exportDmmLog, liveTrig, logMatches, setTrig, startDmmLog, stopDmmLog } from './dmm';
+export { atLimit, clearDmmData, dmmRec, exportDmmLog, liveReading, liveTrig, logMatches, setDmmFunc, setThermocouple, setTrig, shownFunc, startDmmLog, stopDmmLog } from './dmm';
 export { decodeData, exportDecodeCsv, saveDecodeOnDevice } from './decode';
 export { discardSaved, restoreSaved } from './saved';
 export { exportScopeCsv, fetchRecord, scopeAuto, scopeData, scopeForce, scopeRun, scopeSingle, scopeStop } from './scope';
@@ -65,17 +65,23 @@ let switching = false;
 let expectClose = false;
 let skipGranted = false;
 
-async function openPort(port: SerialPort) {
+// probe: a profile switch keeps the board, so it skips the board probe.
+async function openPort(port: SerialPort, probe = true) {
   link.onClose = null;
   await link.open(port);
   const idn = await link.identify();
   if (!idn) { await link.close(); throw new Error('No OpenOSC reply to *IDN?'); }
   link.onClose = onLinkClosed;
   const [, model, serial, fw] = idn.split(',');
-  // *IDN? names only the emulated instrument. SOUR:VOLT (module amplitude) exists on the ZT706S
-  // only; the ZT703S answers -241 "Hardware missing". Generator commands work in both profiles.
+  set({ idn: { model, serial, fw }, profile: model === 'XDM1041' ? 'XDM1041' : 'DS1052' });
+  if (probe) await probeBoard();
+}
+
+// *IDN? names only the emulated instrument. SOUR:VOLT (module amplitude) exists on the ZT706S
+// only; the ZT703S answers -241 "Hardware missing". Generator commands work in both profiles.
+async function probeBoard() {
   const [, err] = await link.texts(['*CLS', 'SOUR:VOLT?', 'SYST:ERR?']).catch(() => ['', '-241']); // one reply per query
-  set({ idn: { model, serial, fw }, model: err.startsWith('-241') ? 'ZT703S' : 'ZT706S', profile: model === 'XDM1041' ? 'XDM1041' : 'DS1052' });
+  set({ model: err.startsWith('-241') ? 'ZT703S' : 'ZT706S' });
 }
 
 // Below FW.min or an unreadable version: the user decides before anything polls the meter.
@@ -128,8 +134,10 @@ export async function connect() {
     const { profile, mode } = get();
     const fits = PROFILE_OF[mode] === null || PROFILE_OF[mode] === profile;
     set({ remote: remoteOn, link: 'connected', mode: fits ? mode : profile === 'XDM1041' ? 'dmm' : 'scope' });
-    await readGen(true);
+    // After the loop's first batch, where the scope holds a frame: its 9 queries took 4 ms there, ~380 ms
+    // before it (ZT703S, 0.21.19). The view shows the defaults meanwhile.
     startLoop();
+    void readGen(true);
   } catch (e) {
     set({ link: 'disconnected' });
     const m = errText(e);
@@ -171,7 +179,7 @@ async function switchProfile(want: Profile) {
     }
     if (!p) throw new Error('device did not come back after the mode switch');
     for (const end = now() + 10000; ;) {
-      try { await openPort(p); break; } catch (e) { if (now() > end) throw e; await sleep(50); }
+      try { await openPort(p, false); break; } catch (e) { if (now() > end) throw e; await sleep(50); }
     }
     set({ link: 'connected' });
   } catch (e) {

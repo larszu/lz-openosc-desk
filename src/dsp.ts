@@ -253,6 +253,9 @@ function twiddlesFor(N: number) {
   return twiddles;
 }
 
+// Reused per size: a 64K spectrum would otherwise allocate 1 MB on every update.
+let fftBuf: { re: Float64Array; im: Float64Array } | null = null;
+
 // Peak amplitude (V) per bin of all of `v`: mean removed, windowed, zero-padded to a power of two N.
 // The result holds bins k < N/2, bin k at k / (N·dt) Hz; a sine of amplitude A reads ≈ A at its bin.
 export function spectrum(v: Float32Array, win: FftWindow): Float32Array {
@@ -262,7 +265,10 @@ export function spectrum(v: Float32Array, win: FftWindow): Float32Array {
   let mean = 0;
   for (let i = 0; i < L; i++) mean += v[i];
   mean /= L;
-  const re = new Float64Array(N), im = new Float64Array(N);
+  if (fftBuf?.re.length !== N) fftBuf = { re: new Float64Array(N), im: new Float64Array(N) };
+  const { re, im } = fftBuf;
+  re.fill(0, L);
+  im.fill(0);
   for (let i = 0; i < L; i++) re[i] = (v[i] - mean) * w[i];
   fftInPlace(re, im);
   const amp = new Float32Array(N / 2);
