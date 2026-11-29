@@ -35,6 +35,11 @@ function readSoon() {
   if (get().remote) due.settings = now() + EDIT_READ_MS;
 }
 
+// A panel key pressed over SCPI (io/panel.ts) may have moved any setting: status and settings on the next pass.
+export function rereadScope() {
+  due.status = due.settings = 0;
+}
+
 // WAV:SOUR/STAR/STOP/POIN/POIN:MODE only set session variables (scpi/waveform.cpp), yet each costs a
 // device pass inside the held-frame window, where capture is paused: send only the ones that change.
 // Forgotten when a batch fails and when a loop or sweep starts (a new port is a new session).
@@ -530,7 +535,7 @@ async function readSpectrum(st: Live, got: Frame[]) {
 }
 
 // Suspends live frame reads (the loop keeps running) for work that must not race them.
-async function withReadsPaused<T>(fn: () => Promise<T>): Promise<T> {
+export async function withReadsPaused<T>(fn: () => Promise<T>): Promise<T> {
   paused++;
   try {
     return await fn();

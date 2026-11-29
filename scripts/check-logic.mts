@@ -21,6 +21,7 @@ import { parseHex, PASTE_LINE } from '../src/protocol/hex.ts';
 import { CAPTURE_FORMAT, CAPTURE_VERSION, captureLines, fromCapture, openCapture, toCapture } from '../src/protocol/capture.ts';
 import { noPortText } from '../src/link.ts';
 import { hexBaud, offlineTabs, shellFor } from '../src/offline.ts';
+import { holdMs, keyCommand, keyForEvent, keyTimeout, mirrorDelay, needsConfirm, PANEL_KEYS } from '../src/panel.ts';
 import { interpret, PROTOCOLS } from '../src/protocol/index.ts';
 import { parsePelcoD } from '../src/protocol/pelcod.ts';
 import { parsePelcoP } from '../src/protocol/pelcop.ts';
@@ -381,7 +382,7 @@ const tonePk = (L: number, periods: number, win: FftWindow, phase = 0) => {
   assert.equal(peakIn(s.amp, 14, 18)!.bin, 18, 'a range on the slope gives its highest bin, not an extrapolation');
   assert.equal(peakIn(Float32Array.of(9, 1, 2, 1), 0, 3)!.bin, 2, 'never bin 0');
   assert.equal(peakIn(s.amp, s.amp.length, s.amp.length + 5), null, 'a range past the end is empty');
-  checks += 10;
+  checks += 9;
 }
 
 // --- fftNotes: one id per condition, in the order the panel lists them -----------------------
@@ -704,7 +705,7 @@ for (const [s, want, what] of [
   assert.deepEqual(decimate(new Recording(), 0, 10).t, [], 'empty');
   assert.deepEqual(decimate(rec([1, NaN, 2, NaN, 3, NaN, 4]), 0, 6, 1200).gaps, [1, 3, 5], 'a marker per gap in sparse columns');
   assert.deepEqual(decimate(rec([...Array(300).fill(1), NaN, 1, NaN, ...Array(300).fill(1)]), 0, 600, 2).gaps, [300], 'one marker per wide column, at its first gap');
-  checks += 10;
+  checks += 9;
 
   // The block-summary path equals a plain per-column scan, gaps and ties included.
   const columnPoints = (r: Recording, idx: number[]) => {
@@ -1610,7 +1611,7 @@ for (const [s, want, what] of [
   assert.deepEqual(huntChecksum(noise), [], 'hunt: random bytes give no 100 % candidate');
   assert.deepEqual(huntChecksum([[1, 2, 3], [1, 2, 3], [1, 2, 3]]), [], 'hunt: constant telegrams give no candidate');
   assert.deepEqual(huntChecksum(sony.slice(0, 2)), [], 'hunt: fewer than minTelegrams');
-  checks += 10;
+  checks += 9;
 
   // Lengths and first bytes on a mixed stream, split by the decoders' gap rule.
   const mixed = splitTelegrams(stream([...pelco.slice(0, 3), [0x20, 1, 2, 3, 4], [0x20, 9, 9, 9, 9]]), 9600);
@@ -2204,7 +2205,7 @@ for (const [s, want, what] of [
   // Line errors are named in the reason as a frame-setting hint.
   const fe = sb(fixtures[0][1]); fe[1].err = 'parity';
   assert.match(identifyProtocol(fe).candidates[0].reason, /1 parity\/framing error: check the line's baud and frame setting$/, 'identify: line errors hint at the frame setting');
-  checks += 10;
+  checks += 9;
 }
 
 // --- Sony 9-pin timecode continuity (src/protocol/sony9tc.ts): the deck's time against its transport
@@ -2633,6 +2634,64 @@ for (const [s, want, what] of [
     checks += 3;
   }
   checks++;
+}
+
+// --- remote panel (src/panel.ts, #7): SYST:KEY commands, confirms, shortcuts, mirror pacing ----------
+{
+  assert.equal(keyCommand('F1', false), 'SYST:KEY F1', 'keyCommand: short press uses the default 100 ms hold');
+  assert.equal(keyCommand('F1', true), 'SYST:KEY F1,1500', 'keyCommand: long press past HoldMs (1 s)');
+  assert.equal(keyCommand('AUTO', true), 'SYST:KEY AUTO,2200', 'keyCommand: AUTO long past LongHoldMs (2 s)');
+  assert.equal(keyCommand('REL', true), 'SYST:KEY REL,2200', 'keyCommand: REL long past LongHoldMs (2 s)');
+  assert.equal(keyCommand('UP', false, 30), 'SYST:KEY UP,30', 'keyCommand: KeyMinMs accepted');
+  assert.equal(keyCommand('UP', false, 10000), 'SYST:KEY UP,10000', 'keyCommand: KeyMaxMs accepted');
+  for (const ms of [29, 10001, 0, 150.5, NaN]) assert.throws(() => keyCommand('F2', true, ms), RangeError, `keyCommand: ${ms} ms rejected`);
+  checks += 11;
+
+  assert.equal(needsConfirm('REL', holdMs('REL', false)), null, 'needsConfirm: REL short press');
+  assert.equal(needsConfirm('REL', 100), null, 'needsConfirm: REL 100 ms');
+  assert.match(needsConfirm('REL', 1000) ?? '', /power the device off/, 'needsConfirm: REL 1 s may power off');
+  assert.match(needsConfirm('REL', 1500) ?? '', /power the device off/, 'needsConfirm: REL 1.5 s may power off');
+  assert.match(needsConfirm('MODE', 100) ?? '', /reconnect USB/, 'needsConfirm: MODE may reconnect');
+  assert.match(needsConfirm('REL', holdMs('REL', true)) ?? '', /powers the device off/, 'needsConfirm: REL long always powers off');
+  assert.doesNotMatch(needsConfirm('REL', 1500) ?? '', /powers the device off/, 'needsConfirm: REL 1.5 s only can');
+  assert.equal(needsConfirm('F1', 1500), null, 'needsConfirm: F1 long');
+  assert.equal(needsConfirm('AUTO', 2200), null, 'needsConfirm: AUTO long');
+  checks += 9;
+
+  const ev = (key: string, code: string, more: Partial<Parameters<typeof keyForEvent>[0]> = {}) => keyForEvent({ key, code, shiftKey: false, inInput: false, ...more });
+  assert.deepEqual(ev('F1', 'F1'), { key: 'F1', long: false }, 'keyForEvent: F1');
+  assert.deepEqual(ev('ArrowUp', 'ArrowUp'), { key: 'UP', long: false }, 'keyForEvent: ArrowUp');
+  assert.deepEqual(ev('ArrowUp', 'ArrowUp', { shiftKey: true }), { key: 'UP', long: true }, 'keyForEvent: Shift+ArrowUp is long');
+  assert.deepEqual(ev('M', 'KeyM', { shiftKey: true }), { key: 'MENU', long: true }, 'keyForEvent: Shift+M by code');
+  assert.deepEqual([ev('h', 'KeyH')?.key, ev('a', 'KeyA')?.key, ev('ArrowLeft', 'ArrowLeft')?.key], ['HOLD', 'AUTO', 'LEFT'], 'keyForEvent: H, A, ArrowLeft');
+  assert.equal(ev('F1', 'F1', { inInput: true }), null, 'keyForEvent: typed into a field');
+  assert.equal(ev('ArrowUp', 'ArrowUp', { inInput: true, shiftKey: true }), null, 'keyForEvent: Shift+arrow in a field');
+  assert.equal(ev('a', 'KeyA', { metaKey: true }), null, 'keyForEvent: Cmd+A stays the app\'s');
+  assert.equal(ev('F1', 'F1', { repeat: true }), null, 'keyForEvent: auto-repeat presses nothing');
+  assert.equal(ev('x', 'KeyX'), null, 'keyForEvent: unmapped key');
+  assert.equal(ev('Enter', 'Enter'), null, 'keyForEvent: Enter unmapped');
+  const mapped = ['F1', 'F2', 'F3', 'F4', 'F5', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'r', 'R', 'KeyR', 'o', 'KeyO', 'Escape', 'Delete']
+    .flatMap((k) => [ev(k, k)?.key, ev(k, k, { shiftKey: true })?.key]);
+  assert.ok(!mapped.includes('REL') && !mapped.includes('MODE'), 'keyForEvent: never REL or MODE');
+  assert.ok(PANEL_KEYS.every((k) => (k.id === 'REL' || k.id === 'MODE') === (k.shortcut === null)), 'PANEL_KEYS: only REL and MODE lack a shortcut');
+  assert.equal(PANEL_KEYS.length, 13, 'PANEL_KEYS: the 13 keys SYST:KEY knows');
+  checks += 14;
+
+  assert.equal(mirrorDelay(10, false), 1000, 'mirrorDelay: 1 s floor');
+  assert.equal(mirrorDelay(400, false), 1600, 'mirrorDelay: 4x a slow fetch');
+  assert.equal(mirrorDelay(100, true), 2000, 'mirrorDelay: 2 s floor while the scope is live');
+  assert.equal(mirrorDelay(800, true), 3200, 'mirrorDelay: 4x the fetch over the scope floor');
+  assert.equal(mirrorDelay(NaN, false), 1000, 'mirrorDelay: unknown fetch time');
+  assert.equal(keyTimeout(100, 10), 15000, 'keyTimeout: *OPC? may wait KeyMaxMs + 2 s while a key is injected');
+  assert.equal(keyTimeout(2200, 10), 15000, 'keyTimeout: a long press within the device deadline');
+  assert.equal(keyTimeout(100, 200000), 205000, 'keyTimeout: a slow sweep (20 s/div) extends the deadline');
+  assert.equal(keyTimeout(100, NaN), 15000, 'keyTimeout: unknown sweep');
+  assert.ok(keyTimeout(holdMs('AUTO', false), 0) > 12000, 'keyTimeout: AUTO starting Auto Setup is not cut at 3 s');
+  checks += 5;
+  assert.equal(fwHas('0.21.14', 'panelKeys'), false, 'fwHas: no SYST:KEY on 0.21.14');
+  assert.equal(fwHas('0.21.15', 'panelKeys'), true, 'fwHas: SYST:KEY from 0.21.15');
+  assert.equal(fwHas('0.21.19', 'panelKeys'), true, 'fwHas: SYST:KEY on 0.21.19');
+  checks += 8;
 }
 
 console.log(`check-logic: ${checks} checks passed`);
