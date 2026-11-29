@@ -16,6 +16,7 @@ import { replyCheckBad, replyCheckLine, sonyReplyCheck, type ReplyCheck } from '
 import { sonyTiming, timingLine, type SonyTiming } from '../protocol/sony9timing';
 import { tallyText, tslState } from '../protocol/tsl';
 import { viscaTiming, viscaTimingBad, viscaTimingLine, type ViscaTiming } from '../protocol/viscatiming';
+import { panaPtzTiming, panaTimingBad, panaTimingLine, type PanaTiming } from '../protocol/panaptztiming';
 import { interpret, PROTOCOLS } from '../protocol';
 import type { Packet, PacketKind } from '../protocol/types';
 import { useDev } from '../store';
@@ -26,6 +27,7 @@ import { RdmTable } from './RdmTable';
 import { PelcoTable } from './PelcoTable';
 import { ProbelTable } from './ProbelTable';
 import { ViscaTable } from './ViscaTable';
+import { PanaPtzTable } from './PanaPtzTable';
 import { IdentifyBar } from './IdentifyBar';
 import { SetupDecoderButton } from './DecoderSetup';
 import { SonyDeckLine } from './SonyDeckLine';
@@ -89,7 +91,7 @@ export const ProtocolPanel = memo(function ProtocolPanel(live: { streams: Stream
   const bytes = useMemo(() => (pasted && 'bytes' in pasted ? pasted.bytes : merge(streams)), [pasted, streams]);
   const decoded = useMemo(() => (proto === 'unknown' ? [] : interpret(proto, bytes, baud)), [proto, bytes, baud]);
   const [tcRate, setTcRate] = useState<TcRate>('25');
-  const { packets, timing, replies, visca, tc } = useTiming(proto, decoded, bytes, baud, tcRate);
+  const { packets, timing, replies, visca, pana, tc } = useTiming(proto, decoded, bytes, baud, tcRate);
   const vsLtc = useMemo(() => vsHouseLtc(proto, decoded, isPasted || !!offline ? undefined : live.ltc), [proto, decoded, isPasted, offline, live.ltc]);
   const kinds = useMemo(() => [...new Set(packets.map((p) => p.kind))], [packets]);
   // A kind picked for one protocol may not occur in the next one: fall back to all, not to an empty list.
@@ -139,12 +141,14 @@ export const ProtocolPanel = memo(function ProtocolPanel(live: { streams: Stream
         <SonyTcLine track={tc} rate={tcRate} onRate={setTcRate} />
         <SonyLtcLine result={vsLtc} note={live.ltc?.note ?? null} />
         <ViscaTimingLine timing={visca} />
+        <PanaTimingLine timing={pana} />
         {packets.length > shown.length && want === 'all' && <p className="text-[11px] text-muted">Showing the newest {MAX_ROWS} of {packets.length}.</p>}
 
         {proto === 'dmx' && <DmxGrid packets={packets} />}
         {proto === 'dmx' && <RdmTable packets={packets} />}
         {TSL_CHOICES.has(proto) && <TslTable packets={packets} />}
         {proto === 'visca' && <ViscaTable packets={packets} />}
+        {proto === 'panaptz' && <PanaPtzTable packets={packets} />}
         {(proto === 'pelcod' || proto === 'pelcop') && <PelcoTable packets={packets} />}
         {proto === 'probel' && <ProbelTable packets={packets} />}
       </div>
@@ -270,7 +274,8 @@ function useTiming(proto: ProtoChoice, decoded: Packet[], bytes: SerialByte[], b
     const tc = timing ? timecodeTrack(timing.packets, rate.fps, rate.df) : null;
     const replies = timing ? sonyReplyCheck(timing, tc?.packets) : null;
     const visca = proto === 'visca' ? viscaTiming(decoded, bytes, baud) : null;
-    return { packets: replies?.packets ?? visca?.packets ?? decoded, timing, replies, visca, tc };
+    const pana = proto === 'panaptz' ? panaPtzTiming(decoded, bytes, baud) : null;
+    return { packets: replies?.packets ?? visca?.packets ?? pana?.packets ?? decoded, timing, replies, visca, pana, tc };
   }, [proto, decoded, bytes, baud, tcRate]);
 }
 
@@ -298,6 +303,13 @@ function ViscaTimingLine({ timing }: { timing: ViscaTiming | null }) {
   const text = timing ? viscaTimingLine(timing) : '';
   if (!timing || !text) return null;
   return <p className={clsx('text-xs', viscaTimingBad(timing) ? 'text-danger' : 'text-muted')}>{text}</p>;
+}
+
+// Panasonic PTZ reply timing, or why it cannot be measured. A missing reply or an error is red.
+function PanaTimingLine({ timing }: { timing: PanaTiming | null }) {
+  const text = timing ? panaTimingLine(timing) : '';
+  if (!timing || !text) return null;
+  return <p className={clsx('text-xs', panaTimingBad(timing) ? 'text-danger' : 'text-muted')}>{text}</p>;
 }
 
 // The universe as the last NULL-START packet left it; slots that changed against the packet

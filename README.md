@@ -69,12 +69,12 @@ install, no backend. Your data never leaves your machine.
   Export the result as the same CSV the device writes, or save it on the device.
 - **Set up the device's decoder from the app** on firmware that takes `DEC:` settings over SCPI
   (bve/OpenOSC a9afd46 and later): protocol, framing, thresholds and presets for Sony 9-pin, VISCA,
-  Pelco-D, TSL 3.1 and DMX512, with the exact commands shown. On 0.21.19 the decoder is set up on
+  Pelco-D, TSL 3.1, DMX512 and Panasonic PTZ, with the exact commands shown. On 0.21.19 the decoder is set up on
   the instrument (Analyze → Decoder) and the app reads it.
 - **Decode both directions of an RS-422 link at once**: CH1 and CH2 as two lines, or CH1−CH2 as
   a pair, with automatic levels and baud rate, parity, stop bits, breaks and framing errors.
 - **Read the bytes as studio protocols**: Sony 9-pin, VISCA, Pelco-D, Pelco-P, TSL UMD 3.1/4.0/5.0,
-  Probel SW-P-08 and DMX512/RDM, with named commands, checksum OK/bad and a 512-slot DMX grid that marks changed
+  Probel SW-P-08, Panasonic PTZ (AW-HE/AW-UE, RS-422) and DMX512/RDM, with named commands, checksum OK/bad and a 512-slot DMX grid that marks changed
   slots; click up to 8 slots (or 16-bit coarse/fine pairs) to plot them over time with spikes, ±1
   jitter and split 16-bit values flagged. Sony 9-pin Status Data replies read as deck state (play, record, servo lock, ...), and
   reply times and byte gaps are checked against the 9 ms / 10 ms protocol limits. Each reply is
@@ -86,7 +86,11 @@ install, no backend. Your data never leaves your machine.
   others) with its 525/625 standard and notes the commands that deck does not support. VISCA commands
   are paired with their ACK and Completion per camera and socket (also on one shared RS-485
   line), with reply times, missing replies and error replies such as Command buffer full. Pan/tilt
-  position commands and inquiry replies fill a per-camera state table. RDM discovery
+  position commands and inquiry replies fill a per-camera state table. Panasonic PTZ reads both
+  command groups of the serial protocol (camera commands in STX … ETX with their ACK, pan/tilt
+  `#` commands ending in CR), pairs each reply and ER1/ER2/ER3 error with its command, times the
+  replies and flags inquiries left unanswered; a state table per line shows model, power, tally,
+  zoom/focus/iris, pan/tilt position and motion, last preset and last error. RDM discovery
   answers (no BREAK) are split off and their UID decoded; collisions show as such. RDM responses
   show their parameter data (DEVICE_INFO, start address, personality, labels, NACK reasons), and a
   responder table lists each fixture's address range with overlaps marked red. TSL UMD
