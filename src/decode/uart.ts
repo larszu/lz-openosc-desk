@@ -34,15 +34,20 @@ export function levels(v: ArrayLike<number>, threshold: number, hysteresis: numb
   return out;
 }
 
-// Threshold and band from the signal itself, as the firmware's Auto does: the middle of the swing
-// and 10 % of it. Percentiles, not min/max, so a single spike or ringing overshoot doesn't move it.
+// Threshold and band from the signal itself: the middle of the swing and 10 % of it. The extremes
+// skip only the AUTO_SKIP most extreme samples at each end, so a one- or two-sample spike doesn't set
+// the swing; a percentile would, on a mostly idle line, lose the SPACE level altogether (one Sony
+// command in a 20 ms record is under 1 % SPACE samples), and a start bit is >= MIN_SPB samples long.
+const AUTO_SKIP = 2;
 export function autoLevels(v: ArrayLike<number>): { threshold: number; hysteresis: number } {
   if (!v.length) return { threshold: 0, hysteresis: 0 };
-  const s = Float64Array.from(v).sort();
-  const at = (p: number) => s[Math.round(p * (s.length - 1))];
-  const lo = at(0.01), hi = at(0.99);
+  const s = Float64Array.from(v).sort(), k = Math.min(AUTO_SKIP, Math.floor((s.length - 1) / 2));
+  const lo = s[k], hi = s[s.length - 1 - k];
   return { threshold: (lo + hi) / 2, hysteresis: 0.1 * (hi - lo) };
 }
+// Below this swing Auto has found no traffic, only noise around the idle level: its threshold would
+// sit inside the noise and every crossing would read as a character.
+const MIN_SWING = 0.2;
 
 // A differential pair measured as two single-ended channels. Both must be the same record and
 // sample interval, or the difference would subtract samples taken at different times.
@@ -176,16 +181,22 @@ export function lineSources(frames: (Trace & { ch: 0 | 1 })[], mode: SourceMode)
   return need.map((c) => ({ line: `CH${c + 1}`, volts: of(c).volts, dt: of(c).xinc }));
 }
 
+export type Level = { threshold: number; hysteresis: number };
 export type LineResult = {
-  line: string; bytes: SerialByte[]; spb: number; note: string | null; duration: number;
+  line: string; bytes: SerialByte[]; spb: number; note: string | null; duration: number; level: Level; auto: boolean;
   errors: { framing: number; parity: number; break: number };
 };
-export function decodeLine(src: LineSource, cfg: UartCfg): LineResult {
-  const bytes = decodeUart(levels(src.volts, cfg.threshold, cfg.hysteresis, cfg.inverted), src.dt, cfg, src.line);
+// level null: Auto from this record (the default: a single-ended RS-422/TTL line idles at several
+// volts, a pair difference around 0 V, so no fixed threshold fits both). An idle line under Auto
+// decodes nothing, with a note, rather than noise.
+export function decodeLine(src: LineSource, cfg: Omit<UartCfg, 'threshold' | 'hysteresis'>, level: Level | null): LineResult {
+  const lv = level ?? autoLevels(src.volts), spb = samplesPerBit(src.dt, cfg.baud), duration = src.volts.length * src.dt;
+  const idle = !level && lv.hysteresis < 0.1 * MIN_SWING;
+  const bytes = idle ? [] : decodeUart(levels(src.volts, lv.threshold, lv.hysteresis, cfg.inverted), src.dt, { ...cfg, ...lv }, src.line);
   const errors = { framing: 0, parity: 0, break: 0 };
   for (const b of bytes) if (b.err) errors[b.err]++;
-  const spb = samplesPerBit(src.dt, cfg.baud);
-  return { line: src.line, bytes, spb, note: slowNote(spb), duration: src.volts.length * src.dt, errors };
+  const note = idle ? `No traffic: ${src.line} swings under ${MIN_SWING} V` : slowNote(spb);
+  return { line: src.line, bytes, spb, note, duration, level: lv, auto: !level, errors };
 }
 
 // One character as the byte list shows it: hex digits for the data width, or ASCII ('.' for the rest).

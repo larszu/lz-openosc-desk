@@ -820,7 +820,7 @@ for (const [s, want, what] of [
   const d = differential({ seq: 7, xinc: 1 / fsSony, volts: a }, { seq: 7, xinc: 1 / fsSony, volts: b });
   near(d[0], 5, 1e-6, 'differential idle = A - B');
   const [pair] = lineSources([{ ch: 0, seq: 7, xinc: 1 / fsSony, volts: a }, { ch: 1, seq: 7, xinc: 1 / fsSony, volts: b }], 'pair');
-  const pairBytes = decodeLine(pair, pairCfg).bytes;
+  const pairBytes = decodeLine(pair, pairCfg, { threshold: 0, hysteresis: 0.5 }).bytes;
   assert.deepEqual(pairBytes.map((x) => [x.value, x.line]), text('RS422').map((c) => [c, 'CH1-CH2']), 'differential pair decodes as CH1-CH2');
   assert.deepEqual([d.length, run(d, pairCfg, fsSony, 'CH1-CH2').length], [a.length, 5], 'differential keeps every sample');
   assert.throws(() => differential({ seq: 7, xinc: 1e-6, volts: a }, { seq: 8, xinc: 1e-6, volts: b }), /records differ/, 'mismatched seq throws');
@@ -850,6 +850,19 @@ for (const [s, want, what] of [
   const lvl = autoLevels(synthUart(text('Hello'), sony, fsSony, { hi: 5, lo: 0 }));
   near(lvl.threshold, 2.5, 1e-6, 'autoLevels threshold mid-swing');
   near(lvl.hysteresis, 0.5, 1e-6, 'autoLevels band 10 % of the swing');
+  // Auto on a mostly idle line: one Sony command (4 bytes, ~1 ms) in a 200 ms record is under 0.5 % SPACE
+  // samples, a percentile-based swing would miss it. A 2-sample spike to 12 V must not set the swing.
+  const sparse = synthUart([0x20, 0x00, 0x20, 0x01], sony, fsSony, { hi: 4, lo: 1, idleBefore: 8000 });
+  sparse[100] = 12; sparse[101] = 12;
+  const sl = autoLevels(sparse);
+  near(sl.threshold, 2.5, 1e-6, 'autoLevels on a sparse line with a spike');
+  const auto1 = decodeLine({ line: 'CH1', volts: sparse, dt: 1 / fsSony }, sony, null);
+  assert.deepEqual([auto1.auto, auto1.bytes.map((x) => [x.value, x.err])], [true, [[0x20, undefined], [0x00, undefined], [0x20, undefined], [0x01, undefined]]], 'Auto level decodes a sparse single-ended line');
+  // An idle line (noise only) under Auto decodes nothing instead of noise crossings, and says why.
+  const idle = Float32Array.from({ length: 5000 }, (_, k) => 3.3 + 0.02 * Math.sin(k * 1.7));
+  const idleR = decodeLine({ line: 'CH2', volts: idle, dt: 1 / fsSony }, sony, null);
+  assert.deepEqual([idleR.bytes.length, idleR.note?.startsWith('No traffic')], [0, true], 'Auto on an idle line');
+  checks += 2;
 
   // A frame cut by the record end is dropped, not read past the end.
   const ab = synthUart(text('AB'), sony, fsSony), cut = ab.subarray(0, Math.round(fsSony * (3 + 11 + 6) / 38400));

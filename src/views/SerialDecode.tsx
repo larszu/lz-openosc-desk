@@ -1,20 +1,20 @@
 import { clsx } from 'clsx';
 import { ChevronRight, Binary } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { autoBaud, autoLevels, BAUDS, decodeLine, fmtByte, levels, lineSources, type LineResult, type SourceMode, type UartCfg } from '../decode/uart';
+import { autoBaud, autoLevels, BAUDS, decodeLine, fmtByte, levels, lineSources, type Level, type LineResult, type SourceMode, type UartCfg } from '../decode/uart';
 import { fmtTime, fmtVolt, parseSI } from '../device';
 import type { Frame } from '../dsp';
 import * as io from '../io';
 import { useDev } from '../store';
 import { Btn, Row, Seg, Select, SiField } from '../ui';
 
-type Level = { threshold: number; hysteresis: number };
-type Settings = Omit<UartCfg, 'threshold' | 'hysteresis'> & { mode: SourceMode; levels: Record<string, Level>; ascii: boolean };
+// A line's level null is Auto from each record; set by hand it stays.
+type Settings = Omit<UartCfg, 'threshold' | 'hysteresis'> & { mode: SourceMode; levels: Record<string, Level | null>; ascii: boolean };
 
 // Sony 9-pin as the default: RS-422 full duplex is what this panel exists for.
 const DEFAULTS: Settings = {
   mode: 'duplex', baud: 38400, bits: 8, parity: 'O', stop: 1, inverted: false, ascii: false,
-  levels: { CH1: { threshold: 0, hysteresis: 0.4 }, CH2: { threshold: 0, hysteresis: 0.4 }, 'CH1-CH2': { threshold: 0, hysteresis: 0.4 } },
+  levels: { CH1: null, CH2: null, 'CH1-CH2': null },
 };
 const PRESETS: { label: string; cfg: Pick<UartCfg, 'baud' | 'bits' | 'parity' | 'stop'> }[] = [
   { label: 'Sony 9-pin 38400 8O1', cfg: { baud: 38400, bits: 8, parity: 'O', stop: 1 } },
@@ -45,11 +45,9 @@ function saveSettings(s: Settings) {
   try { localStorage.setItem(KEY, JSON.stringify(s)); } catch { /* not remembered */ }
 }
 
-const cfgFor = (s: Settings, line: string): UartCfg => ({ ...s, ...(s.levels[line] ?? DEFAULTS.levels.CH1) });
-
 function decodeAll(rec: Frame[], s: Settings): { lines: LineResult[]; error: string | null } {
   try {
-    return { lines: lineSources(rec, s.mode).map((src) => decodeLine(src, cfgFor(s, src.line))), error: null };
+    return { lines: lineSources(rec, s.mode).map((src) => decodeLine(src, s, s.levels[src.line] ?? null)), error: null };
   } catch (e) {
     return { lines: [], error: e instanceof Error ? e.message : String(e) };
   }
@@ -88,14 +86,10 @@ export function SerialDecode() {
   const autoBaudClick = async () => {
     const src = (await sources())?.[0];
     if (!src) return;
-    const c = cfgFor(s, src.line), got = autoBaud(levels(src.volts, c.threshold, c.hysteresis, c.inverted), src.dt);
+    const c = s.levels[src.line] ?? autoLevels(src.volts), got = autoBaud(levels(src.volts, c.threshold, c.hysteresis, s.inverted), src.dt);
     if (!got) { setMsg(`Auto baud: too few edges on ${src.line}`); return; }
     set({ baud: got.baud });
     setMsg(`Auto baud on ${src.line}: measured ${Math.round(got.measured)} Bd → ${got.baud} Bd`);
-  };
-  const autoLevelClick = async (line: string) => {
-    const src = (await sources())?.find((x) => x.line === line);
-    if (src) set({ levels: { ...s.levels, [line]: autoLevels(src.volts) } });
   };
   const lineNames = s.mode === 'duplex' ? ['CH1', 'CH2'] : s.mode === 'pair' ? ['CH1-CH2'] : [s.mode];
 
@@ -108,11 +102,11 @@ export function SerialDecode() {
       </button>
       {open && (
         <div className="space-y-3 border-t border-border px-4 py-3">
-          <UartSettings s={s} set={set} onAutoBaud={() => void autoBaudClick()} busy={busy} />
+          <UartSettings s={s} set={set} onAutoBaud={() => void autoBaudClick()} busy={busy || (!rec && !connected)} />
           <div className="grid gap-3 sm:grid-cols-2">
             {lineNames.map((line) => (
-              <LevelRow key={line} line={line} level={s.levels[line] ?? DEFAULTS.levels.CH1} busy={busy}
-                onChange={(l) => set({ levels: { ...s.levels, [line]: l } })} onAuto={() => void autoLevelClick(line)} />
+              <LevelRow key={line} line={line} level={s.levels[line] ?? null} used={result?.lines.find((l) => l.line === line)?.level ?? null}
+                onChange={(l) => set({ levels: { ...s.levels, [line]: l } })} />
             ))}
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -165,18 +159,21 @@ function UartSettings({ s, set, onAutoBaud, busy }: { s: Settings; set: (p: Part
   );
 }
 
-function LevelRow({ line, level, onChange, onAuto, busy }: { line: string; level: Level; onChange: (l: Level) => void; onAuto: () => void; busy: boolean }) {
+// Under Auto the fields show what the last decode used; typing into one fixes the line's level.
+function LevelRow({ line, level, used, onChange }: { line: string; level: Level | null; used: Level | null; onChange: (l: Level | null) => void }) {
+  const shown = level ?? used ?? { threshold: 0, hysteresis: 0 };
   const volts = (text: string, key: keyof Level) => {
     const v = parseSI(text, 'V');
-    if (v !== null && (key === 'threshold' || v >= 0)) onChange({ ...level, [key]: v });
+    if (v !== null && (key === 'threshold' || v >= 0)) onChange({ ...shown, [key]: v });
   };
-  const field = 'w-20 rounded-md border border-border bg-canvas px-2 py-1 font-mono text-xs text-fg';
+  const field = clsx('w-20 rounded-md border border-border bg-canvas px-2 py-1 font-mono text-xs', level ? 'text-fg' : 'text-muted');
   return (
     <Row label={line}>
       <span className="flex items-center gap-1.5 text-xs text-muted">
-        thr <SiField label={`${line} threshold`} value={level.threshold} fmt={fmtVolt} onCommit={(t) => volts(t, 'threshold')} className={field} />
-        hyst <SiField label={`${line} hysteresis`} value={level.hysteresis} fmt={fmtVolt} onCommit={(t) => volts(t, 'hysteresis')} className={field} />
-        <Btn disabled={busy} onClick={onAuto} title="Middle of the swing, band 10 % of it">Auto</Btn>
+        thr <SiField label={`${line} threshold`} value={shown.threshold} fmt={fmtVolt} onCommit={(t) => volts(t, 'threshold')} className={field} />
+        hyst <SiField label={`${line} hysteresis`} value={shown.hysteresis} fmt={fmtVolt} onCommit={(t) => volts(t, 'hysteresis')} className={field} />
+        <Seg size="xs" value={level ? 'man' : 'auto'} options={[{ id: 'auto', label: 'Auto' }, { id: 'man', label: 'Manual' }]}
+          onChange={(v) => onChange(v === 'auto' ? null : shown)} />
       </span>
     </Row>
   );
