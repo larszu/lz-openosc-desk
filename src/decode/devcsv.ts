@@ -193,6 +193,10 @@ export function eventBytes(csv: DecodeCsv, line: string): SerialByte[] {
   return out;
 }
 
+// The line rate the CSV implies: it carries none, but DMX512 is fixed at 250 kbaud. The workbench
+// splits telegrams at an idle gap of the line's rate, so a DMX file must not fall back to its picker.
+export const csvBaud = (csv: DecodeCsv): number | undefined => (csv.protocol === 'dmx512' ? 250_000 : undefined);
+
 // The decoded bytes as one protocol stream, named after the decoder's sources (CH1, or CH1-CH2 for a
 // differential pair). Shared by the live decoder view and a DECODE file read from the instrument.
 export function decodeStreams(csv: DecodeCsv): { line: string; bytes: SerialByte[] }[] {

@@ -92,7 +92,8 @@ export function harmonics(f: Frame, win: FftWindow = 'BLACK', n = 10): Harmonics
   return {
     f0: fund.bin * s.binHz, a1,
     rows: rows.map((r, i) => { const amp = Math.sqrt(2 * r.p); return { k: i + 1, hz: r.bin * s.binHz, amp, dBc: db(amp / a1) }; }),
-    thdPct: 100 * thd, thdDb: db(thd), thdnPct: 100 * thdn, sinadDb, enob,
+    // No harmonic under half the sample rate: THD is unknown, not zero (0 % would read as -∞ dB).
+    thdPct: rows.length > 1 ? 100 * thd : NaN, thdDb: rows.length > 1 ? db(thd) : NaN, thdnPct: 100 * thdn, sinadDb, enob,
     sfdrDb: db(pk.amp / Math.max(spur.amp, 1e-30)), spurHz: spur.bin * s.binHz, notes,
   };
 }

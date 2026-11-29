@@ -36,6 +36,10 @@ const SYNC_REV = [...SYNC].reverse();
 // Under this a half cell is 4 samples or fewer; one sample of jitter then reads as the other length.
 const MIN_CELL = 8;
 const MIN_EDGES = 160; // one frame's worth: 80 cells, at least one transition each
+// A swing of a few ADC steps is the scope's own noise: its crossings come every few samples and
+// would read as LTC at too slow a timebase. Without the scale (synthetic data) nothing is gated.
+const MIN_CODES = 8;
+const flat = (f: Frame, hysteresis: number) => !!f.scale && 10 * hysteresis < MIN_CODES * Math.abs(f.scale.yinc);
 
 type Cells = { bits: number[]; at: number[]; broken: boolean[] };
 
@@ -137,6 +141,7 @@ const empty = (note: LtcNote, samplesPerCell: number | null = null): Ltc =>
 
 export function decodeLtc(f: Frame): Ltc {
   const { threshold, hysteresis } = autoLevels(f.volts);
+  if (flat(f, hysteresis)) return empty('no-signal');
   const edges = edgesOf(levels(f.volts, threshold, hysteresis, false));
   if (edges.length < MIN_EDGES) return empty('no-signal');
   const len = cellLength(edges), cell = len?.cell ?? 0;

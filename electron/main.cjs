@@ -2,6 +2,7 @@
 // runs in Chromium, so the shell only has to grant the serial permission and pick the port.
 // CommonJS on purpose: the packed package.json must not make Node parse this as ESM.
 const { app, BrowserWindow, protocol, net, session, shell, Menu } = require('electron');
+const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 
@@ -36,6 +37,18 @@ function wireSerial(ses) {
   });
 }
 
+// The renderer saves exports as <a download> of a blob. Electron's default asks with a native save
+// dialog per file, titled with the blob: URL; save into Downloads as a browser does, never overwriting.
+function freePath(dir, name) {
+  const ext = /(\.[^.]+)?\.gz$/i.exec(name)?.[0] ?? path.extname(name), stem = name.slice(0, name.length - ext.length); // CAP1.CSV (1).GZ reads badly
+  let file = path.join(dir, name);
+  for (let i = 1; fs.existsSync(file); i++) file = path.join(dir, `${stem} (${i})${ext}`);
+  return file;
+}
+function wireDownloads(ses) {
+  ses.on('will-download', (_event, item) => item.setSavePath(freePath(app.getPath('downloads'), item.getFilename())));
+}
+
 function createWindow() {
   const win = new BrowserWindow({
     width: 1440,
@@ -62,6 +75,7 @@ app.whenReady().then(() => {
     return net.fetch(pathToFileURL(file).toString());
   });
   wireSerial(session.defaultSession);
+  wireDownloads(session.defaultSession);
   if (process.platform !== 'darwin') Menu.setApplicationMenu(null);
   createWindow();
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
