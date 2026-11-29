@@ -10,8 +10,10 @@ const https = require('node:https');
 const os = require('node:os');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
+const { repoOf } = require('./firmware-repos.cjs');
 
-const RELEASES = 'https://api.github.com/repos/bve/OpenOSC/releases?per_page=15';
+// One API page per channel: the LZ repo also mirrors bve's plain v-tags, which the renderer drops.
+const releasesUrl = (channel) => `https://api.github.com/repos/${repoOf(channel)}/releases?per_page=30`;
 const MAX_IMAGE = 4 << 20; // an .OSC is ~1.1-1.6 MB; the file a redirect ends at may never be larger
 const MAX_JSON = 4 << 20;
 const DRIVE_WAIT_MS = 60000;
@@ -49,10 +51,11 @@ function get(url, max, accept, hops = 5) {
   });
 }
 
-async function releases() {
-  const list = JSON.parse((await get(RELEASES, MAX_JSON, 'application/vnd.github+json')).toString('utf8'));
+async function releases(channel) {
+  const list = JSON.parse((await get(releasesUrl(channel), MAX_JSON, 'application/vnd.github+json')).toString('utf8'));
   return list.filter((r) => !r.draft).map((r) => ({
     tag: r.tag_name, name: r.name || r.tag_name, prerelease: !!r.prerelease, published_at: r.published_at, body: r.body || '',
+    url: allowedHost(r.html_url) ? r.html_url : undefined, // the release page, linked for the Recovery .ZTK
     assets: (r.assets || []).map((a) => ({ name: a.name, size: a.size, digest: a.digest ?? null, browser_download_url: a.browser_download_url })),
   }));
 }
@@ -146,7 +149,7 @@ async function stageRecovery(event, { name, bytes, before }) {
 }
 
 function register() {
-  ipcMain.handle('fw:releases', () => releases());
+  ipcMain.handle('fw:releases', (_e, channel) => releases(channel));
   ipcMain.handle('fw:download', async (_e, url) => new Uint8Array(await get(String(url), MAX_IMAGE, 'application/octet-stream')));
   ipcMain.handle('fw:openLocal', (e) => openLocal(e));
   ipcMain.handle('fw:volumes', () => volumes());

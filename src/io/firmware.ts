@@ -2,6 +2,7 @@
 // MMEM:UPL blocks over the open link, then SYST:REC:INST. Path B (0.21.19 and every release so far):
 // SYST:REC, and the Electron main process copies the image onto the Recovery USB drive
 // (electron/firmware.cjs); the user installs it at the device. The pure parts are in src/firmware/image.ts.
+import type { FirmwareChannel as Channel } from '../firmware/channels';
 import { crc32, errCode, parseUplEnd, uploadLine, uploadPlan, uplError, UPL_CHUNK, updatePath, type Release } from '../firmware/image';
 import { matches, sleep, type Run } from '../link';
 import { get, link, stopLoop } from './core';
@@ -10,7 +11,7 @@ import { connect, enterRecovery, resumeLoop } from './index';
 export type StageResult = { volume: string; ejected: boolean; note?: string };
 // What electron/preload.cjs exposes; absent in the browser / PWA build.
 export type FirmwareBridge = {
-  releases(): Promise<Release[]>;
+  releases(channel: Channel): Promise<Release[]>;
   download(url: string): Promise<Uint8Array>;
   openLocal(): Promise<{ name: string; bytes: Uint8Array } | null>;
   volumes(): Promise<string[]>;

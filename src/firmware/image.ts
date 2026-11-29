@@ -53,7 +53,8 @@ export function parseImage(bytes: Uint8Array): Image {
 
 // ---------------------------------------------------------------- releases
 export type Asset = { name: string; size: number; digest?: string | null; browser_download_url: string };
-export type Release = { tag: string; name: string; prerelease: boolean; published_at: string; body: string; assets: Asset[] };
+// url: the release page on github.com (absent in fixtures and from older main processes).
+export type Release = { tag: string; name: string; prerelease: boolean; published_at: string; body: string; assets: Asset[]; url?: string };
 
 // The release notes' "## SHA-256" section: a ``` block of `sha256sum` lines, '<64 hex>  <file>'.
 export function parseShaBlock(body: string): Map<string, string> {
@@ -80,12 +81,14 @@ export function expectedSha(release: Release, asset: Asset): { sha: string } | {
   return sha ? { sha } : { error: `No SHA-256 for ${asset.name} in the release` };
 }
 
-// The application image only: OpenOSC-Firmware-ZT703S.OSC (up to 0.22.4) or …-ZT703S-v0.22.5.OSC.
-// Never a Recovery .ZTK: that one goes the documented stock-updater path, by hand.
-export function pickAsset(release: Pick<Release, 'assets'>, model: Model): Asset | null {
-  const re = new RegExp(`^OpenOSC-Firmware-${model}(-v[0-9A-Za-z.+-]+)?\\.OSC$`);
+// A release file by kind: OpenOSC-Firmware-ZT703S.OSC (up to 0.22.4) or …-ZT703S-v0.22.5.OSC.
+export function namedAsset(release: Pick<Release, 'assets'>, kind: 'Firmware' | 'Recovery', model: Model, ext: 'OSC' | 'ZTK'): Asset | null {
+  const re = new RegExp(`^OpenOSC-${kind}-${model}(-v[0-9A-Za-z.+-]+)?\\.${ext}$`);
   return release.assets.find((a) => re.test(a.name)) ?? null;
 }
+
+// The application image only. Never a Recovery .ZTK: that one goes the documented stock-updater path, by hand.
+export const pickAsset = (release: Pick<Release, 'assets'>, model: Model) => namedAsset(release, 'Firmware', model, 'OSC');
 
 // The stable release to offer first; pre-releases are never preselected.
 export const defaultRelease = (releases: Release[]) => releases.find((r) => !r.prerelease) ?? null;
