@@ -41,6 +41,8 @@ install, no backend. Your data never leaves your machine.
 - **Catch glitches and bad pulses** with Pulse width, Runt and Rise/fall triggers: set the
   polarity, the levels and a time limit like `50us` (OpenOSC 0.21.19 or newer).
 - Export the full capture record as CSV, not just what's on screen.
+- **Analyses on the full record:** harmonics with THD, SINAD and ENOB, supply ripple (mean, rms,
+  peak-to-peak) and LTC timecode, drop-frame included.
 
 ### Bode plot
 
@@ -64,6 +66,8 @@ install, no backend. Your data never leaves your machine.
 - **Read the bytes as studio protocols**: Sony 9-pin, VISCA, Pelco-D, TSL UMD 3.1/4.0/5.0 and
   DMX512/RDM, with named commands, checksum OK/bad and a 512-slot DMX grid that marks changed
   slots. Paste hex to try it without a device.
+- **A workbench for undocumented links:** telegram lengths, a field map per shape, a checksum
+  hunter (sums, XOR, CRCs) and request/reply latency, exported as JSON or CSV.
 
 ### Files
 
