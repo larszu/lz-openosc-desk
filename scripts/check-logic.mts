@@ -11,6 +11,7 @@ import { genDiff } from '../src/io/gen.ts';
 import { initialTheme, THEMES, unsavedData, useDev } from '../src/store.ts';
 import { decimate, flushPlan, Recording, REC_MAX } from '../src/recording.ts';
 import { eventBytes, lineRoles, parseDecodeCsv, parseDecodeResult } from '../src/decode/devcsv.ts';
+import { autoBaud, autoLevels, decodeLine, decodeUart, differential, fmtByte, levels, lineSources, samplesPerBit, slowNote, type UartCfg } from '../src/decode/uart.ts';
 
 let checks = 0;
 const near = (got: number, want: number, tol: number, what: string) => {
@@ -734,6 +735,145 @@ for (const [s, want, what] of [
   const fast = median(() => decimate(r, 0, x1, cols)), raw = median(rawScan);
   assert.ok(raw / fast >= 2, `decimate ${fast.toFixed(2)} ms vs raw scan ${raw.toFixed(2)} ms`);
   checks++;
+}
+
+// --- host UART decoder: synthetic lines with known bytes, timing, errors and polarity ------------
+{
+  type Item = number | { space: number } | { mark: number }; // a character, or the line held for seconds
+  type Synth = { baudErr?: number; noise?: number; idleBefore?: number; hi?: number; lo?: number; badParity?: boolean; stopSpace?: boolean };
+  // One item as [MARK?, seconds] segments on the wire, for a sender whose bit lasts T.
+  const itemSegs = (it: Item, cfg: UartCfg, T: number, o: Synth): [boolean, number][] => {
+    if (typeof it !== 'number') return ['space' in it ? [false, it.space] : [true, it.mark]];
+    const data = Array.from({ length: cfg.bits }, (_, k) => (it >> (cfg.lsbFirst === false ? cfg.bits - 1 - k : k)) & 1);
+    const odd = data.reduce((s, b) => s + b, 0) % 2 === 1;
+    const parity: [boolean, number][] = cfg.parity === 'N' ? [] : [[(cfg.parity === 'E' ? odd : !odd) !== !!o.badParity, T]];
+    return [[false, T], ...data.map((b): [boolean, number] => [b === 1, T]), ...parity, [!o.stopSpace, cfg.stop * T]];
+  };
+  // The waveform a UART would put on the wire, sampled at fs. idleBefore and the 2-bit tail are in
+  // bits; baudErr runs the sender's clock off the receiver's setting; noise is uniform ± volts.
+  const synthUart = (items: Item[], cfg: UartCfg, fs: number, o: Synth = {}) => {
+    const T = 1 / (cfg.baud * (1 + (o.baudErr ?? 0)));
+    const segs: [boolean, number][] = [[true, (o.idleBefore ?? 3) * T], ...items.flatMap((it) => itemSegs(it, cfg, T, o)), [true, 2 * T]];
+    const total = segs.reduce((s, [, d]) => s + d, 0), v = new Float32Array(Math.floor(total * fs));
+    const mark = cfg.inverted ? (o.lo ?? 0) : (o.hi ?? 3.3), space = cfg.inverted ? (o.hi ?? 3.3) : (o.lo ?? 0);
+    let seed = 12345, k = 0, end = segs[0][1];
+    for (let n = 0; n < v.length; n++) {
+      while (n / fs >= end && k < segs.length - 1) end += segs[++k][1];
+      seed = (seed * 1103515245 + 12345) >>> 0;
+      v[n] = (segs[k][0] ? mark : space) + (o.noise ?? 0) * (2 * (seed / 2 ** 32) - 1);
+    }
+    return v;
+  };
+  const cfgOf = (baud: number, fmt: string, extra: Partial<UartCfg> = {}): UartCfg => ({
+    baud, bits: +fmt[0] as UartCfg['bits'], parity: fmt[1] as UartCfg['parity'], stop: +fmt.slice(2) as UartCfg['stop'],
+    inverted: false, threshold: 1.65, hysteresis: 0.3, ...extra,
+  });
+  const run = (v: Float32Array, cfg: UartCfg, fs: number, line = 'CH1') =>
+    decodeUart(levels(v, cfg.threshold, cfg.hysteresis, cfg.inverted), 1 / fs, cfg, line);
+  const text = (s: string) => [...s].map((c) => c.charCodeAt(0));
+
+  // 'Hello' at 38400 8O1, 10 samples per bit: exact bytes, each start within one bit of its edge.
+  const sony = cfgOf(38400, '8O1'), fsSony = 384000;
+  const hello = run(synthUart(text('Hello'), sony, fsSony), sony, fsSony);
+  assert.deepEqual(hello.map((b) => [b.value, b.err, b.line]), text('Hello').map((c) => [c, undefined, 'CH1']), 'Hello 8O1');
+  checks++;
+  hello.forEach((b, k) => near(b.t, (3 + 11 * k) / 38400, 1 / 38400, `Hello byte ${k} time`));
+  // MSB first, for the odd device that sends so.
+  const msb = cfgOf(38400, '8N1', { lsbFirst: false });
+  assert.deepEqual(run(synthUart([0x01, 0x80], msb, fsSony), msb, fsSony).map((b) => b.value), [0x01, 0x80], 'MSB first');
+  checks++;
+
+  // 9600 8N1 with the sender's clock 3 % off either way: sampling from each start edge keeps the drift
+  // under half a bit over the frame.
+  const visca = cfgOf(9600, '8N1');
+  for (const baudErr of [0.03, -0.03]) {
+    const got = run(synthUart(text('Test 123'), visca, 96000, { baudErr }), visca, 96000);
+    assert.deepEqual(got.map((b) => [b.value, b.err]), text('Test 123').map((c) => [c, undefined]), `9600 8N1 at ${baudErr * 100} % baud error`);
+    checks++;
+  }
+
+  // A wrong parity bit keeps the value and marks it; a SPACE stop bit is a framing error.
+  const tsl = cfgOf(38400, '8E1');
+  assert.deepEqual(run(synthUart([0x41, 0x5a], tsl, fsSony, { badParity: true }), tsl, fsSony).map((b) => [b.value, b.err]), [[0x41, 'parity'], [0x5a, 'parity']], 'parity error');
+  assert.deepEqual(run(synthUart([0x41], sony, fsSony, { stopSpace: true }), sony, fsSony).map((b) => [b.value, b.err]), [[0x41, 'framing']], 'framing error');
+  checks += 2;
+
+  // A 2 ms SPACE at 9600 (a frame is 1.04 ms) is one break, then the line decodes on.
+  const brk = run(synthUart([0x55, { space: 0.002 }, { mark: 0.0005 }, 0x55], visca, 96000), visca, 96000);
+  assert.deepEqual(brk.map((b) => [b.value, b.err]), [[0x55, undefined], [0, 'break'], [0x55, undefined]], '2 ms SPACE is one break');
+  checks++;
+
+  // Inverted polarity: idle low on the wire, decoded with inverted set.
+  const inv = cfgOf(38400, '8N1', { inverted: true });
+  assert.deepEqual(run(synthUart(text('Hi'), inv, fsSony), inv, fsSony).map((b) => b.value), text('Hi'), 'inverted polarity');
+  checks++;
+
+  // DMX512 at 250 kBd 8N2: break (>= 88 µs), mark after break, start code 00, three slots.
+  const dmx = cfgOf(250000, '8N2'), fsDmx = 2.5e6;
+  const pkt = run(synthUart([{ space: 100e-6 }, { mark: 12e-6 }, 0x00, 0x10, 0x80, 0xff], dmx, fsDmx), dmx, fsDmx);
+  assert.deepEqual(pkt.map((b) => [b.value, b.err]), [[0, 'break'], [0, undefined], [0x10, undefined], [0x80, undefined], [0xff, undefined]], 'DMX break + start code + 3 slots');
+  checks++;
+
+  // An RS-422 pair as two single-ended channels: A swings ±2.5 V, B is its complement.
+  const pairCfg = cfgOf(38400, '8N1', { threshold: 0, hysteresis: 0.5 });
+  const a = synthUart(text('RS422'), pairCfg, fsSony, { hi: 2.5, lo: -2.5 }), b = a.map((x) => -x);
+  const d = differential({ seq: 7, xinc: 1 / fsSony, volts: a }, { seq: 7, xinc: 1 / fsSony, volts: b });
+  near(d[0], 5, 1e-6, 'differential idle = A - B');
+  const [pair] = lineSources([{ ch: 0, seq: 7, xinc: 1 / fsSony, volts: a }, { ch: 1, seq: 7, xinc: 1 / fsSony, volts: b }], 'pair');
+  const pairBytes = decodeLine(pair, pairCfg, { threshold: 0, hysteresis: 0.5 }).bytes;
+  assert.deepEqual(pairBytes.map((x) => [x.value, x.line]), text('RS422').map((c) => [c, 'CH1-CH2']), 'differential pair decodes as CH1-CH2');
+  assert.deepEqual([d.length, run(d, pairCfg, fsSony, 'CH1-CH2').length], [a.length, 5], 'differential keeps every sample');
+  assert.throws(() => differential({ seq: 7, xinc: 1e-6, volts: a }, { seq: 8, xinc: 1e-6, volts: b }), /records differ/, 'mismatched seq throws');
+  assert.throws(() => differential({ seq: 7, xinc: 1e-6, volts: a }, { seq: 7, xinc: 2e-6, volts: b }), /intervals differ/, 'mismatched xinc throws');
+  assert.throws(() => lineSources([{ ch: 0, seq: 1, xinc: 1e-6, volts: a }], 'duplex'), /Turn on CH2/, 'full duplex needs both channels');
+  checks += 5;
+
+  // autoBaud: a mixed-byte stream at 38400 and at 9600, sampled at 1 MSa/s (not a whole number of
+  // samples per bit), snaps to the standard rate; a rate far from any standard comes back measured.
+  const fsAuto = 1e6;
+  for (const [baud, msg] of [[38400, 'Hello, world! 0x55'], [9600, 'VISCA 81 01 06 01']] as const) {
+    const c = cfgOf(baud, '8N1'), lv = levels(synthUart(text(msg), c, fsAuto), 1.65, 0.3, false);
+    assert.equal(autoBaud(lv, 1 / fsAuto)?.baud, baud, `autoBaud ${baud}`);
+    checks++;
+  }
+  const odd = autoBaud(levels(synthUart(text('UUUU'), cfgOf(14000, '8N1'), fsAuto), 1.65, 0.3, false), 1 / fsAuto);
+  near(odd?.baud ?? 0, 14000, 140, 'autoBaud off-standard rate is measured');
+  assert.equal(autoBaud(new Uint8Array(100).fill(1), 1e-6), null, 'autoBaud on an idle line');
+  checks++;
+
+  // levels(): noise inside the band never flips the state; the first sample's side starts it.
+  assert.deepEqual([...levels([0, 1.6, 1.7, 1.6, 1.7, 3.3, 1.6, 1.7, 1.5, 0], 1.65, 0.4, false)], [0, 0, 0, 0, 0, 1, 1, 1, 1, 0], 'Schmitt trigger holds inside the band');
+  assert.deepEqual([...levels([2, 3.3, 0], 1.65, 0.4, true)], [0, 0, 1], 'inverted: high is SPACE');
+  const noisy = synthUart(text('Noise'), sony, fsSony, { noise: 0.15 });
+  assert.deepEqual(run(noisy, sony, fsSony).map((x) => [x.value, x.err]), text('Noise').map((c) => [c, undefined]), 'noise smaller than the band');
+  checks += 3;
+  const lvl = autoLevels(synthUart(text('Hello'), sony, fsSony, { hi: 5, lo: 0 }));
+  near(lvl.threshold, 2.5, 1e-6, 'autoLevels threshold mid-swing');
+  near(lvl.hysteresis, 0.5, 1e-6, 'autoLevels band 10 % of the swing');
+  // Auto on a mostly idle line: one Sony command (4 bytes, ~1 ms) in a 200 ms record is under 0.5 % SPACE
+  // samples, a percentile-based swing would miss it. A 2-sample spike to 12 V must not set the swing.
+  const sparse = synthUart([0x20, 0x00, 0x20, 0x01], sony, fsSony, { hi: 4, lo: 1, idleBefore: 8000 });
+  sparse[100] = 12; sparse[101] = 12;
+  const sl = autoLevels(sparse);
+  near(sl.threshold, 2.5, 1e-6, 'autoLevels on a sparse line with a spike');
+  const auto1 = decodeLine({ line: 'CH1', volts: sparse, dt: 1 / fsSony }, sony, null);
+  assert.deepEqual([auto1.auto, auto1.bytes.map((x) => [x.value, x.err])], [true, [[0x20, undefined], [0x00, undefined], [0x20, undefined], [0x01, undefined]]], 'Auto level decodes a sparse single-ended line');
+  // An idle line (noise only) under Auto decodes nothing instead of noise crossings, and says why.
+  const idle = Float32Array.from({ length: 5000 }, (_, k) => 3.3 + 0.02 * Math.sin(k * 1.7));
+  const idleR = decodeLine({ line: 'CH2', volts: idle, dt: 1 / fsSony }, sony, null);
+  assert.deepEqual([idleR.bytes.length, idleR.note?.startsWith('No traffic')], [0, true], 'Auto on an idle line');
+  checks += 2;
+
+  // A frame cut by the record end is dropped, not read past the end.
+  const ab = synthUart(text('AB'), sony, fsSony), cut = ab.subarray(0, Math.round(fsSony * (3 + 11 + 6) / 38400));
+  assert.deepEqual(run(cut, sony, fsSony).map((x) => x.value), [0x41], 'frame cut by the record end');
+  checks++;
+
+  // Samples per bit and the slow-record note; byte rendering for the list.
+  near(samplesPerBit(1e-6, 250000), 4, 1e-9, 'samples per bit');
+  assert.deepEqual([slowNote(4)?.startsWith('Record too slow: 4.0 samples per bit'), slowNote(10)], [true, null], 'slow-record note');
+  assert.deepEqual([fmtByte(0x48, 8, false), fmtByte(0x48, 8, true), fmtByte(0x0a, 8, true), fmtByte(0x1ff, 9, false)], ['48', 'H', '.', '1FF'], 'fmtByte');
+  checks += 2;
 }
 
 // --- themes: a saved choice is trusted only if it names a theme. A token a theme forgets silently

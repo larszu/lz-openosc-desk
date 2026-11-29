@@ -564,21 +564,28 @@ export function scopeAuto(): Promise<string> {
   });
 }
 
-export function exportScopeCsv() {
+// The whole record of every enabled channel (CSV, host-side decoding), with live reads paused so
+// both channels come from one capture; a newer record between the two reads is refused.
+export function fetchRecord(): Promise<Frame[]> {
   return withReadsPaused(async () => {
-    try {
-      const s = get().scope;
-      const got: Frame[] = [];
-      for (const i of [0, 1] as const) if (s.ch[i].on) got.push(await fetchChannel(i, 0, 30000, true));
-      if (!got.length) return;
-      if (got.length > 1 && got[0].seq !== got[1].seq) fail('CSV: channels came from different frames');
-      const n = Math.min(...got.map((f) => f.volts.length)), f0 = got[0];
-      const head = ['time_s', ...got.map((f) => `CH${f.ch + 1}_V`)].join(',');
-      const lines = new Array<string>(n);
-      for (let i = 0; i < n; i++) lines[i] = [(f0.xorig + i * f0.xinc).toExponential(6), ...got.map((f) => f.volts[i].toPrecision(5))].join(',');
-      download(`scope-${Date.now()}.csv`, new Blob([`${head}\n${lines.join('\n')}\n`], { type: 'text/csv' }));
-    } catch (e) {
-      fail(`CSV export failed: ${errText(e)}`);
-    }
+    const s = get().scope;
+    const got: Frame[] = [];
+    for (const i of [0, 1] as const) if (s.ch[i].on) got.push(await fetchChannel(i, 0, 30000, true));
+    if (got.length > 1 && got[0].seq !== got[1].seq) throw new Error('channels came from different frames');
+    return got;
   });
+}
+
+export async function exportScopeCsv() {
+  try {
+    const got = await fetchRecord();
+    if (!got.length) return;
+    const n = Math.min(...got.map((f) => f.volts.length)), f0 = got[0];
+    const head = ['time_s', ...got.map((f) => `CH${f.ch + 1}_V`)].join(',');
+    const lines = new Array<string>(n);
+    for (let i = 0; i < n; i++) lines[i] = [(f0.xorig + i * f0.xinc).toExponential(6), ...got.map((f) => f.volts[i].toPrecision(5))].join(',');
+    download(`scope-${Date.now()}.csv`, new Blob([`${head}\n${lines.join('\n')}\n`], { type: 'text/csv' }));
+  } catch (e) {
+    fail(`CSV export failed: ${errText(e)}`);
+  }
 }
