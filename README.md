@@ -54,6 +54,17 @@ install, no backend. Your data never leaves your machine.
 - Type frequencies the way you say them: `10k`, `2.5 MHz`, `500 mHz`.
 - Keeps running while you work in another view.
 
+### Serial decoding and broadcast protocols
+
+- **The device's own decoder on a big screen** (UART, RS-232, RS-485, DMX512 and more): status,
+  counters, an event table and timeline, with plain hints when the record can't be decoded.
+  Export the result as the same CSV the device writes, or save it on the device.
+- **Decode both directions of an RS-422 link at once**: CH1 and CH2 as two lines, or CH1−CH2 as
+  a pair, with automatic levels and baud rate, parity, stop bits, breaks and framing errors.
+- **Read the bytes as studio protocols**: Sony 9-pin, VISCA, Pelco-D, TSL UMD 3.1/4.0/5.0 and
+  DMX512/RDM, with named commands, checksum OK/bad and a 512-slot DMX grid that marks changed
+  slots. Paste hex to try it without a device.
+
 ### Everywhere
 
 - **Control the device from your computer.** The settings you'd otherwise dig for with the small
