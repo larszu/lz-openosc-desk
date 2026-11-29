@@ -14,6 +14,10 @@ const START: Record<number, string> = {
   0x00: 'Dimmer (NULL)', 0xCC: 'RDM', 0x17: 'Text', 0xCF: 'System Information', 0x91: 'Manufacturer', 0x55: 'Test',
 };
 
+// A START code from the table above. Identify needs it: any bytes after a BREAK parse as some DMX
+// packet, and an unchecked one with an unnamed START code is no evidence that the line is DMX.
+export const dmxKnownStart = (sc: number | undefined) => sc !== undefined && sc in START;
+
 // E1.20 clause 6.2: START, sub-START 0x01, message length (START through parameter data), UIDs,
 // ..., response type at 16 (in a response), command class at 20, PID at 21, PDL at 23, parameter
 // data from 24; then a 16-bit sum of all bytes before it, MSB first.

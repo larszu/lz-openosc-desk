@@ -21,7 +21,8 @@ import { parseHex } from '../src/protocol/hex.ts';
 import { noPortText } from '../src/link.ts';
 import { interpret, PROTOCOLS } from '../src/protocol/index.ts';
 import { parsePelcoD } from '../src/protocol/pelcod.ts';
-import { parsePelcoP, pelcoPHint } from '../src/protocol/pelcop.ts';
+import { parsePelcoP } from '../src/protocol/pelcop.ts';
+import { identifyProtocol } from '../src/protocol/identify.ts';
 import { parseSony9 } from '../src/protocol/sony9.ts';
 import { sonyTiming, timingLine } from '../src/protocol/sony9timing.ts';
 import { parseTsl, parseTsl5, tallyText, TSL_RECENT, tslState } from '../src/protocol/tsl.ts';
@@ -1178,9 +1179,12 @@ for (const [s, want, what] of [
   const lost = pp(0, 0, 0x04, 0x1F, 0, (v) => [...v.slice(0, 3), ...v.slice(4)]);
   assert.deepEqual(parsePelcoP(sb(`${lost} ${pp(0, 0, 0x08, 0, 0x20)}`)).map((q) => [q.name, q.check]), [['Unknown', 'bad'], ['Tilt Up', 'ok']], 'pelco-p resync after a lost byte');
   const pBytes = sb(`${pp(0, 0, 0x04, 0x1F, 0)} ${pp(0, 0, 0, 0, 0)}`);
-  assert.deepEqual([pelcoPHint(pBytes), pelcoPHint(sb('FF 01 00 04 20 00 25 FF 01 00 00 00 00 01')), pelcoPHint(sb(pp(0, 0, 0x04, 0x1F, 0)))], [true, false, false],
-    'pelco-p hint: two A0 … AF frames yes, Pelco-D no, one frame not enough');
-  assert.equal(pelcoPHint(sb(`${pp(0, 0, 0x07, 0, 0xFF)} ${pp(0, 0, 0x03, 0, 0x5F)}`)), true, 'pelco-p hint: a 0xFF data byte is not Pelco-D');
+  // Pelco-D and Pelco-P share wiring and rates: identify must tell them apart by whole frames.
+  const rank = (bs: SerialByte[]) => identifyProtocol(bs).candidates.map((c) => c.id);
+  const before = (ids: string[], a: string, b: string) => ids.indexOf(a) < ids.indexOf(b);
+  assert.deepEqual([before(rank(pBytes), 'pelcop', 'pelcod'), before(rank(sb('FF 01 00 04 20 00 25 FF 01 00 00 00 00 01')), 'pelcod', 'pelcop'), identifyProtocol(sb(pp(0, 0, 0x04, 0x1F, 0))).verdict],
+    [true, true, 'not-enough'], 'identify pelco: two A0 … AF frames rank Pelco-P first, Pelco-D frames Pelco-D, one frame is not enough');
+  assert.ok(before(rank(sb(`${pp(0, 0, 0x07, 0, 0xFF)} ${pp(0, 0, 0x03, 0, 0x5F)}`)), 'pelcop', 'pelcod'), 'identify pelco: a 0xFF data byte is not Pelco-D');
   checks += 18;
 
   // TSL UMD
@@ -2146,6 +2150,55 @@ for (const [s, want, what] of [
   const same = rdmResponders([...at(resp(0x0060, devInfo(12, 1), { src: A }), 0.1), ...pers([2, 5], 0.2)]);
   assert.equal(same[0].footprint, 12, 'rdm responders: same personality keeps the footprint');
   checks += 4;
+}
+
+// --- identifyProtocol (src/protocol/identify.ts): every decoder scored, the right one first ------
+{
+  // Pasted-hex fixtures: | parts are telegrams a second apart, as the panel pastes them.
+  const sb = (hex: string): SerialByte[] => { const r = parseHex(hex); assert.ok('bytes' in r, `hex ${hex}`); return r.bytes; };
+  const times = (hex: string, n: number) => Array(n).fill(hex).join(' | ');
+  const xorFrame = (v: number[]) => hexOf([...v, v.reduce((a, b) => a ^ b, 0)]);
+  const umd = (addr: number, ctrl: number, s: string) => `${hx(0x80 + addr)} ${hx(ctrl)} ${[...s.padEnd(16)].map((c) => hx(c.charCodeAt(0))).join(' ')}`;
+  const fixtures: [string, string][] = [
+    ['sony9', times('20 01 21 | 10 01 11 | 74 04 07 56 34 12 1B', 4)],
+    ['visca', times('81 01 04 00 02 FF | 90 41 FF | 90 51 FF', 4)],
+    ['pelcod', times('FF 01 00 04 20 00 25 | FF 01 00 00 00 00 01', 3)],
+    ['pelcop', times(`${xorFrame([0xA0, 0, 0, 0x04, 0x1F, 0, 0xAF])} | ${xorFrame([0xA0, 1, 0, 0x08, 0, 0x20, 0xAF])}`, 3)],
+    ['tsl31', times(`${umd(1, 0x03, 'CAM 1')} | ${umd(2, 0x01, 'CAM 2')}`, 2)],
+    ['tsl5', times('FE 02 0C 00 00 00 00 00 01 00 C9 00 02 00 41 42', 3)],
+    ['dmx', times('BRK 00 10 20 30 40 50 60 70 80', 3)],
+  ];
+  for (const [id, hex] of fixtures) {
+    const r = identifyProtocol(sb(hex));
+    assert.deepEqual([r.verdict, r.candidates[0].id], ['ok', id], `identify: ${id} fixture ranks itself first (${r.candidates.slice(0, 3).map((c) => `${c.id} ${c.score.toFixed(2)}`).join(', ')})`);
+    checks++;
+  }
+  // The reason names the evidence: Sony's three telegrams four times over, all checksum-OK.
+  assert.equal(identifyProtocol(sb(fixtures[0][1])).candidates[0].reason, '52 of 52 bytes in 12 checksum-OK Sony 9-pin telegrams', 'identify: reason line');
+  assert.match(identifyProtocol(sb(fixtures[4][1])).candidates[0].reason, /structurally valid TSL UMD 3\.1/, 'identify: TSL 3.1 has no checksum, said so');
+  // Random bytes (seeded LCG, so the run is the same every time) fit nothing well enough.
+  let seed = 12345;
+  const rnd = Array.from({ length: 400 }, () => { seed = (seed * 1103515245 + 12345) >>> 0; return hx(seed >>> 24); }).join(' ');
+  assert.equal(identifyProtocol(sb(rnd)).verdict, 'not-enough', 'identify: random bytes are not enough');
+  assert.equal(identifyProtocol(sb('20 01 21')).verdict, 'not-enough', 'identify: one short telegram is not enough');
+  // The same noise cut into telegrams (as a live line arrives), and the trivial passes: an all-zero
+  // line fits Sony's checksum by arithmetic, bytes after BREAKs with an unnamed START code fit DMX by
+  // structure. None of them may name a winner.
+  const cuts = rnd.split(' ').map((b, i) => (i && i % 7 === 0 ? `| ${b}` : b)).join(' ');
+  assert.deepEqual([identifyProtocol(sb(cuts)).verdict, identifyProtocol(sb(Array(40).fill('00').join(' '))).verdict, identifyProtocol(sb(times('BRK 37 A2 11 F4', 6))).verdict],
+    ['not-enough', 'not-enough', 'not-enough'], 'identify: cut noise, zeros and unnamed-START BREAK bursts are not enough');
+  assert.equal(identifyProtocol(sb(times('BRK 00 00 00 00 00 00 00 00', 4))).candidates[0].id, 'dmx', 'identify: an all-zero DMX blackout is still DMX');
+  // One corrupt byte (a lost terminator) still leaves VISCA first.
+  const hurt = fixtures[1][1].replace('90 41 FF', '90 41 0F');
+  assert.equal(identifyProtocol(sb(hurt)).candidates[0].id, 'visca', 'identify: VISCA with one corrupt byte');
+  // Decoded at the wrong rate: the winner says which rate to use; at its own rate it says nothing.
+  const sony = (baud: number) => identifyProtocol(sb(fixtures[0][1]), baud).candidates[0];
+  assert.deepEqual([sony(9600).id, sony(9600).baudNote], ['sony9', 'decoded at 9600 baud; Sony 9-pin uses 38400 8O1 - re-decode at that rate'], 'identify: baud note at 9600');
+  assert.equal(sony(38400).baudNote, undefined, 'identify: no baud note at 38400');
+  // Line errors are named in the reason as a frame-setting hint.
+  const fe = sb(fixtures[0][1]); fe[1].err = 'parity';
+  assert.match(identifyProtocol(fe).candidates[0].reason, /1 parity\/framing error: check the line's baud and frame setting$/, 'identify: line errors hint at the frame setting');
+  checks += 10;
 }
 
 // --- connect with no device: only the desktop shell (no picker) reports it ----------------------
