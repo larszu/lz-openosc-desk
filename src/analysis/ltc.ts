@@ -21,7 +21,7 @@ export type LtcFrame = {
   tc: string; // HH:MM:SS:FF, ';' before FF when drop frame
   drop: boolean; color: boolean;
   userBits: string; // 8 hex digits, group 1 (bits 4–7) first
-  ok: boolean; // every digit in range and no broken cell inside the frame
+  ok: boolean; // every digit in range for the rate and no broken cell inside the frame
   cont: boolean; // one frame on from the previous one (the first one always)
 };
 export type LtcNote = 'no-signal' | 'slow' | 'no-biphase' | 'no-sync';
@@ -110,6 +110,9 @@ function nextTc(t: Tc, base: number, drop: boolean): Tc {
   if (drop && s === 0 && f < 2 && m % 10 !== 0) f = 2;
   return { h, m, s, f };
 }
+// A frame number the rate can carry: under `base`, and in drop frame never one of the skipped 0 and 1.
+// parseFrame can only check f ≤ 29, as the rate is known once all frames are read.
+const fitsRate = (t: Tc, base: number, drop: boolean) => t.f < base && !(drop && t.s === 0 && t.f < 2 && t.m % 10 !== 0);
 const sameTc = (a: Tc, b: Tc) => a.h === b.h && a.m === b.m && a.s === b.s && a.f === b.f;
 
 // Nominal rates and their bit rates (80 bits a frame): 24 → 1920, 25 → 2000, 30 → 2400 bit/s; the
@@ -149,7 +152,7 @@ export function decodeLtc(f: Frame): Ltc {
   const frames = raw.map((r, i): LtcFrame => {
     const prev = raw[i - 1], cont = !prev || (reverse ? sameTc(nextTc(r.tc, base, r.drop), prev.tc) : sameTc(nextTc(prev.tc, base, prev.drop), r.tc));
     const tc = `${two(r.tc.h)}:${two(r.tc.m)}:${two(r.tc.s)}${r.drop ? ';' : ':'}${two(r.tc.f)}`;
-    return { t: f.xorig + r.at * f.xinc, tc, drop: r.drop, color: r.color, userBits: r.userBits, ok: r.ok, cont };
+    return { t: f.xorig + r.at * f.xinc, tc, drop: r.drop, color: r.color, userBits: r.userBits, ok: r.ok && fitsRate(r.tc, base, r.drop), cont };
   });
   return { frames, note: null, samplesPerCell: cell, bitRate, fps, fpsLabel: label, direction: reverse ? 'reverse' : 'forward' };
 }

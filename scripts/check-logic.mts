@@ -1340,7 +1340,18 @@ for (const [s, want, what] of [
   near(r.rmsPct!, (100 * 0.025) / Math.SQRT2 / 5, 1e-4, 'ripple rms % of mean');
   assert.deepEqual([r.acHint, ripple(frame(0, 10_000, 1e-4, (t) => 5 + 0.025 * Math.sin(2 * Math.PI * 100 * t)), 0.2).acHint], [true, false], 'ripple: AC hint under 2 % of 8 div');
   assert.equal(ripple(frame(0, 10_000, 1e-4, (t) => 5 + 0.025 * Math.sin(2 * Math.PI * 1.5 * t)), 1).dominantHz, null, 'ripple: 1.5 periods give no frequency');
-  checks += 2;
+  const acr = ripple(frame(0, 10_000, 1e-4, (t) => 0.025 * Math.sin(2 * Math.PI * 100 * t)), 0.2, true);
+  assert.deepEqual([acr.acHint, acr.rmsPct], [false, null], 'ripple AC coupled: no AC advice, no % of a 0 V mean');
+  checks += 3;
+
+  // Real full records carry the byte scale, never a clipped flag: clipping must come from the rails.
+  const scaled = (amp: number): Frame => {
+    const sc = { yinc: 0.01, zero: 0, yref: 128 }, toV = (b: number) => (b - sc.yref - sc.zero) * sc.yinc;
+    const w = wave(L, (i) => toV(Math.min(255, Math.max(0, Math.round(128 + (amp / sc.yinc) * sine(1, i))))));
+    return { ...w, scale: sc };
+  };
+  assert.ok(harmonics(scaled(1.6))!.notes.includes('clipped'), 'harmonics: clipped at the ADC rails from the scale');
+  assert.ok(!harmonics(scaled(1))!.notes.includes('clipped'), 'harmonics: inside the rails is not clipped');
 
   // LTC encoder, independent of the decoder: BCD LSB first, sync 0011 1111 1111 1101, biphase mark.
   type Tc = [h: number, m: number, s: number, f: number];
@@ -1388,9 +1399,15 @@ for (const [s, want, what] of [
 
   const gapped = decodeLtc(ltcRecord([tcs[0], tcs[1], tcs[3], tcs[4], tcs[5]].map((t) => ltcBits(t, false, 0)), 2000, 48_000, 40.5, 5 * 80 - 10));
   assert.deepEqual(gapped.frames.map((x) => x.cont), [true, false, true], 'LTC: a skipped frame breaks continuity');
+  // parseFrame only knows f ≤ 29: frame 25 at 25 fps and a skipped drop-frame number are invalid.
+  const over = decodeLtc(ltcRecord([22, 23, 24, 25, 26].map((f) => ltcBits([1, 2, 3, f], false, 0)), 2000, 48_000, 40.5, 5 * 80 - 10));
+  assert.deepEqual([over.fpsLabel, over.frames.map((x) => x.ok)], ['25', [true, true, false]], 'LTC: frame 25 is out of range at 25 fps');
+  const skipped: Tc[] = [[0, 0, 59, 28], [0, 0, 59, 29], [0, 1, 0, 0], [0, 1, 0, 1], [0, 1, 0, 2], [0, 1, 0, 3]];
+  const dfBad = decodeLtc(ltcRecord(skipped.map((t) => ltcBits(t, true, 0)), 2400 / 1.001, 48_000, 50.5, 6 * 80 - 20));
+  assert.deepEqual(dfBad.frames.map((x) => x.ok), [true, false, false, true], 'LTC drop frame: 00;00 and 00;01 at minute 1 do not exist');
   assert.deepEqual(decodeLtc(wave(48_000, () => gauss())).frames, [], 'LTC: noise gives no frames');
   assert.equal(decodeLtc(ltcRecord(tcs.map((t) => ltcBits(t, false, 0)), 2000, 10_000, 40.5, 500)).note, 'slow', 'LTC: 5 samples per cell is too slow');
-  checks += 10;
+  checks += 12;
 }
 
 console.log(`check-logic: ${checks} checks passed`);
