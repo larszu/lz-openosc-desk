@@ -2447,6 +2447,21 @@ for (const [s, want, what] of [
   assert.ok(rg.packets.find((p) => p.t === rEnd + 100e-6)!.info!.includes('after the response (E1.20 Table 3-2: min 176 µs)'), 'rdm timing: spacing reason on the next request');
   checks += 3;
 
+  // What real lines carry and the frames above do not: a NULL packet cut by a framing error (its
+  // remaining slots are dropped), then a BREAK with no START code. Neither may shift the byte times
+  // of the exchange behind them: the 1 ms turnaround stays 1 ms, and the lone BREAK ends no wait.
+  const n = capture();
+  n.packet(0, [0x00, 1, 2]); n.send(188e-6 + 3 * byteS, [3], 'framing'); n.send(188e-6 + 4 * byteS, [4, 5, 6, 7]);
+  n.bytes.push({ t: 0.002, value: 0, line, err: 'break' });
+  const nEnd = n.packet(0.004, get(1));
+  n.packet(nEnd + 1e-3, info(1));
+  n.packet(0.020, [0x00, 1]);
+  const rn = rdmTiming(parseDmx(n.bytes), n.bytes);
+  assert.deepEqual(verdicts(rn), ['ok'], 'rdm timing: a cut packet and a lone BREAK before the exchange');
+  near(rn.requests[0].turnaroundS!, 1e-3, 1e-9, 'rdm timing: turnaround after a cut packet and a lone BREAK');
+  assert.equal(rn.summary!.spacing, 0, 'rdm timing: no spacing fault from misread byte times');
+  checks += 3;
+
   // Pasted hex has no times; DMX without RDM gives no line at all.
   const pasted = parseHex(`BRK ${hexOf(get(1))}`);
   assert.ok('bytes' in pasted);

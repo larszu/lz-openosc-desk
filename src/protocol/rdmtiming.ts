@@ -10,7 +10,7 @@
 import type { SerialByte } from '../decode/bytes';
 import { DMX_LINE, DUB_ANSWER, dubUid, isDub } from './dmx';
 import { latencyStats, type Latency } from './explore';
-import { addMark, byteTime, packetByteTimes, withMarks, type Mark } from './frame';
+import { addMark, byLine, byteTime, withMarks, type Mark } from './frame';
 import { PASTE_LINE } from './hex';
 import { rdmHead, type RdmHead } from './rdmparam';
 import type { Packet } from './types';
@@ -71,9 +71,29 @@ const REQUEST_CC = new Set([0x10, 0x20, 0x30]);
 const RESPONSE_CC = new Set([0x11, 0x21, 0x31]);
 const head = (p: Packet) => (p.proto === 'dmx' && p.kind === 'data' ? rdmHead(p.bytes) : null);
 const isResponse = (p: Packet) => { const h = head(p); return !!h && RESPONSE_CC.has(h.cc); };
+// parseDmx names a BREAK with no START code behind it so (dmx.ts draftOf).
+const isEmptyBreak = (p: Packet) => p.kind === 'unknown' && p.name === 'Break';
 // Whatever the controller sends next ends the wait for a response: any packet behind a BREAK
-// (another request, NULL dimmer data) that is not itself a response.
-const fromController = (p: Packet) => p.kind === 'data' && !isResponse(p);
+// (another request, NULL dimmer data, a BREAK alone) that is not itself a response.
+const fromController = (p: Packet) => (p.kind === 'data' && !isResponse(p)) || isEmptyBreak(p);
+
+// The start time of each byte of each packet. Not frame.ts packetByteTimes, which hands out a
+// line's bytes in order: parseDmx drops the slots after a framing error and keeps a BREAK with no
+// START code as a one-byte packet, so counting would shift every later packet's times onto the
+// wrong bytes. Instead each packet takes its bytes from its own time on: a packet behind a BREAK
+// carries the BREAK's time and its START code is the next byte, a discovery answer carries its first
+// byte's time. A BREAK alone has no bytes.
+function dmxByteTimes(packets: Packet[], bytes: SerialByte[]): Map<Packet, number[]> {
+  const lines = new Map(byLine(bytes).map((l) => [l[0].line, l.filter((b) => b.err !== 'break').map((b) => b.t)]));
+  const out = new Map<Packet, number[]>();
+  for (const p of packets) {
+    const t = lines.get(p.line) ?? [];
+    let lo = 0, hi = t.length;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (t[m] < p.t) lo = m + 1; else hi = m; }
+    out.set(p, isEmptyBreak(p) ? [] : t.slice(lo, lo + p.bytes.length));
+  }
+  return out;
+}
 
 // A time as the marks print it: µs under 1 ms, else ms to 0.1.
 const dur = (s: number) => (s < 1e-3 ? `${Math.round(s * 1e6)} µs` : `${(s * 1000).toFixed(1)} ms`);
@@ -223,7 +243,7 @@ export function rdmTiming(packets: Packet[], bytes: SerialByte[], breaks?: RdmBr
   if (bytes.some((b) => b.line === PASTE_LINE)) return { ...none, note: NOTE.pasted };
   const byteS = byteTime(DMX_LINE.baud, DMX_LINE.frame);
   const c: Ctx = {
-    packets, times: packetByteTimes(packets, bytes), byteS, breaks, marks: new Map(), s: emptySummary(), turns: [], who: new Map(), withBreak: 0,
+    packets, times: dmxByteTimes(packets, bytes), byteS, breaks, marks: new Map(), s: emptySummary(), turns: [], who: new Map(), withBreak: 0,
     lastT: bytes.reduce((m, b) => Math.max(m, b.t + byteS), -Infinity),
   };
   const requests = packets.flatMap((p, i) => (isReq(p) ? [request(c, i, head(p)!)] : []));
