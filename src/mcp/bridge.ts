@@ -3,9 +3,14 @@
 // Calls run on the app's one Link (src/io/core.ts), so the UI and the agent share the FIFO chain and the
 // store: a setting an agent changes shows in the UI, and goes out as the same diff the UI's edit would.
 // Every write reports the exact SCPI lines it sent and a readback. In a browser this module does nothing.
-import { ampLimit, dmmBase, DMM_FUNCS, FW, fwHas, genMaxHz, MODELS, PROFILE_OF, TIMEBASES, type FwFeature, type Profile } from '../device';
+import { harmonics, minPeriods } from '../analysis/harmonics';
+import { decodeLtc } from '../analysis/ltc';
+import { ripple } from '../analysis/ripple';
+import { ampLimit, dmmBase, DMM_FUNCS, FW, fwHas, genMaxHz, MODELS, PROFILE_OF, TIMEBASES, vdiv, type FwFeature, type Profile } from '../device';
 import { parseDecodeCsv, parseDecodeResult } from '../decode/devcsv';
 import { setupFromArgs } from '../decode/setup';
+import { decodeLine, lineSources, type LineSource, type SourceMode } from '../decode/uart';
+import type { FftSpan, FftWindow, Frame } from '../dsp';
 import type { Folder } from '../files';
 import { applySetup, decodeData, ensureSetupProbe, fetchRecord, gunzip, listFolder, pressKey, readFile, setMode } from '../io';
 import { ctlBatch, errText, get, lastSent, link, type Key } from '../io/core';
@@ -18,9 +23,12 @@ import { parseHex } from '../protocol/hex';
 import { interpret as interpretBytes } from '../protocol/index';
 import type { ProtoId } from '../protocol/types';
 import { useDev, type State } from '../store';
-import { frameSummary, logDone, logStats, measView, rangeIndex, SCOPE_READBACK, scopeEdit, scopeView, toBase64, type Sample } from './shape';
+import {
+  captureView, fftView, frameSummary, harmonicsView, identifyResult, lineLevel, lineView, logDone, logStats, ltcView, measView, packetsView,
+  rangeIndex, rippleView, SCOPE_READBACK, scopeEdit, scopeView, toBase64, uartBaud, uartCfgFromArgs, type Sample,
+} from './shape';
 import { logCall, useAgent, type McpInfo } from './state';
-import { CATALOG, DMM_LOG_MAX_N, FILE_MAX_BYTES, generatorGate, isWrite, pressKeyGate, scpiAllowed, validate, writesBlocked, type Args, type Tool } from './tools';
+import { CATALOG, DMM_LOG_MAX_N, FILE_MAX_BYTES, generatorGate, isWrite, logArgs, pressKeyGate, scpiAllowed, validateCall, writesBlocked, type Args, type Tool } from './tools';
 
 type Content = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string };
 export type ToolResult = { content: Content[]; isError?: boolean };
@@ -95,15 +103,9 @@ const deviceError = (errorsBefore: number) => (get().errors > errorsBefore ? get
 // ---------------------------------------------------------------- tools
 
 async function identify(): Promise<Out> {
-  const s = get(), fw = s.idn?.fw, connected = s.link === 'connected' && !link.closed;
+  const s = get(), connected = s.link === 'connected' && !link.closed;
   const idn = connected ? await link.q('*IDN?').catch(() => null) : null;
-  const features = Object.fromEntries((Object.keys(FW) as FwFeature[]).filter((f) => f !== 'min').map((f) => [f, fwHas(fw, f)]));
-  return {
-    data: {
-      link: s.link, idn, model: s.model, serial: s.idn?.serial ?? null, firmware: fw ?? null, profile: s.profile,
-      instrument: s.profile === 'DS1052' ? 'scope' : 'dmm', view: s.mode, remote: s.remote, features,
-    },
-  };
+  return { data: identifyResult(s, connected, idn) };
 }
 
 async function setModeTool(a: Args, sent: string[]): Promise<Out> {
@@ -201,6 +203,62 @@ async function scopeCapture(a: Args): Promise<Out> {
   if (!frames.length) throw new ToolError('No channel is on: switch one on with scope_settings.');
   const per = Math.floor(((a.points as number | undefined) ?? 1000) / frames.length);
   return { data: { sample_rate: get().scopeStatus.srate, channels: frames.map((f) => frameSummary(f, per)) } };
+}
+
+// One channel of a fresh record: what fft and analyses read.
+async function recordChannel(channel: number): Promise<Frame> {
+  needProfile('DS1052');
+  const frames = await fetchRecord();
+  const f = frames.find((x) => x.ch === channel - 1);
+  if (!f) throw new ToolError(`CH${channel} is off: switch it on with scope_settings.`);
+  return f;
+}
+
+const chSettings = (f: Frame) => get().scope.ch[f.ch];
+
+async function fftTool(a: Args): Promise<Out> {
+  const f = await recordChannel(a.channel as number);
+  const win = (a.window as FftWindow | undefined) ?? 'HANN';
+  const r = fftView(f, {
+    win, span: (a.span as FftSpan | undefined) ?? 'AUTO', vdiv: vdiv(chSettings(f)),
+    peaks: (a.peaks as number | undefined) ?? 5, points: (a.points as number | undefined) ?? 500,
+  });
+  if ('error' in r) throw new ToolError(r.error!);
+  return { data: r };
+}
+
+async function analysesTool(a: Args): Promise<Out> {
+  const f = await recordChannel(a.channel as number), c = chSettings(f);
+  const base = { channel: f.ch + 1, kind: a.kind, samples: f.volts.length, sample_rate: 1 / f.xinc, record_s: f.volts.length * f.xinc };
+  if (a.kind === 'ripple') return { data: { ...base, ...rippleView(ripple(f, vdiv(c), c.coup === 'AC'), c.coup === 'AC') } };
+  if (a.kind === 'ltc') return { data: { ...base, ...ltcView(decodeLtc(f)) } };
+  const win = (a.window as FftWindow | undefined) ?? 'BLACK';
+  const h = harmonics(f, win, (a.n as number | undefined) ?? 10);
+  if (!h) throw new ToolError(`No fundamental: needs a sine with at least ${minPeriods(win)} periods in the record (a slower timebase, or check the channel).`);
+  return { data: { ...base, window: win, ...harmonicsView(h) } };
+}
+
+async function decodeUartTool(a: Args): Promise<Out> {
+  needProfile('DS1052');
+  const frames = await fetchRecord();
+  let sources: LineSource[];
+  try { sources = lineSources(frames, (a.source as SourceMode | undefined) ?? 'duplex'); } catch (e) { throw new ToolError(errText(e)); }
+  const rate = uartBaud(a, sources);
+  if ('error' in rate) throw new ToolError(rate.error);
+  const cfg = uartCfgFromArgs(a, rate.baud);
+  const lines = sources.map((src) => decodeLine(src, cfg, lineLevel(src.volts, a)));
+  const max = (a.max_bytes as number | undefined) ?? 2000;
+  const out = { baud: rate.baud, ...('measured' in rate ? { measured_baud: rate.measured, measured_on: rate.measured_on } : {}), frame: `${cfg.bits}${cfg.parity}${cfg.stop}`, inverted: cfg.inverted, lines: lines.map((l) => lineView(l, cfg.bits, max)) };
+  if (a.interpret === undefined) return { data: out };
+  const bytes = lines.flatMap((l) => l.bytes);
+  return { data: { ...out, interpret: { protocol: a.interpret, ...packetsView(interpretBytes(a.interpret as ProtoId, bytes, rate.baud), 2000) } } };
+}
+
+// main has read the file already (electron/mcp-server.cjs): text and name arrive instead of the path.
+async function openCaptureTool(a: Args): Promise<Out> {
+  const r = captureView(a.text as string, a.name as string, a.protocol as string | undefined);
+  if ('error' in r) throw new ToolError(`${a.name}: ${r.error}`);
+  return { data: r };
 }
 
 async function scopeMeasure(a: Args, sent: string[]): Promise<Out> {
@@ -371,6 +429,7 @@ const HANDLERS: Record<string, Handler> = {
   scope_settings: scopeSettings, scope_capture: scopeCapture, scope_measure: scopeMeasure, screenshot,
   files_list: filesList, files_get: filesGet, press_key: pressKeyTool, decoder_results: decoderResults, decoder_setup: decoderSetup,
   interpret: interpretTool, generator_set: generatorSet, scpi,
+  fft: fftTool, analyses: analysesTool, decode_uart: decodeUartTool, open_capture: openCaptureTool,
 };
 
 // ---------------------------------------------------------------- dispatch
@@ -383,17 +442,17 @@ const brief = (v: unknown) => { const s = JSON.stringify(v) ?? ''; return s.leng
 export async function runTool(name: string, rawArgs: unknown): Promise<ToolResult> {
   const at = Date.now(), sent: string[] = [];
   const fail = (error: string): ToolResult => {
-    logCall({ at, tool: name, args: rawArgs, sent, error });
+    logCall({ at, tool: name, args: logArgs(name, rawArgs), sent, error });
     return { content: [text(error)], isError: true };
   };
-  const v = validate(name, rawArgs);
+  const v = validateCall(name, rawArgs);
   if ('error' in v) return fail(v.error);
   const blocked = isWrite(name, v.args) && writesBlocked(useAgent.getState().locked);
   if (blocked) return fail(blocked);
   try {
     const out = await HANDLERS[name](v.args, sent);
     const data = sent.length ? { sent, ...(out.data as object) } : out.data;
-    logCall({ at, tool: name, args: v.args, sent, result: brief(data) });
+    logCall({ at, tool: name, args: logArgs(name, v.args), sent, result: brief(data) });
     return { content: [text(JSON.stringify(data)), ...(out.image ? [{ type: 'image' as const, data: out.image, mimeType: 'image/png' }] : [])] };
   } catch (e) {
     return fail(e instanceof ToolError ? e.message : `${name} failed: ${errText(e)}`);

@@ -329,13 +329,30 @@ export function findPeak(s: Spectrum, vdiv: number, win: FftWindow): Peak {
   return { hz, amp: found.amp, withheld, fewPeriods, approxHz: rect, approxLevel: rect || fewPeriods };
 }
 
-// Why the spectrum may mislead, as ids in the order the panel lists them (the view holds the text).
+// Why the spectrum may mislead, as ids in the order the panel lists them; FFT_NOTE holds their text.
 // samples: analysed; screen: samples across the screen; swing and vdiv in volts.
 export const MIN_FFT_SAMPLES = 64;
 export type FftState = {
   samples: number; screen: number; clipped: boolean; swing: number; vdiv: number; peak: Peak | null; spanHz: number;
 };
 export type FftNote = 'partial' | 'clipped' | 'small' | 'few' | 'low' | 'limit' | 'periods' | 'rect' | 'beyond';
+
+// What each note tells the person at the scope (the FFT panel and the agent's fft tool). {n}: the
+// percentage of the screen analysed.
+export const FFT_NOTE: Record<FftNote, string> = {
+  partial: 'Analysing the middle {n} % of the screen. For all of it, set Analyze → Acquisition → Deep memory to "Longer record" on the device (switch to Local if its keys are locked).',
+  clipped: 'Signal clipped: some peaks are false. Raise volts/div or move the trace.',
+  small: 'Signal small: weak peaks may be false. Lower volts/div.',
+  few: 'Too few samples: use a slower timebase.',
+  low: 'Strongest signal too low to measure: use a slower timebase.',
+  limit: 'Strongest signal at the frequency limit: use a faster timebase.',
+  periods: '≈ Fewer than 5 periods on screen: the level is rough. A slower timebase helps.',
+  rect: '≈ Rect window: values are rough. Use Hann for most signals.',
+  beyond: 'Strongest peak is outside the view: choose Full.',
+};
+
+export const fftNoteText = (id: FftNote, samples: number, screen: number) =>
+  FFT_NOTE[id].replace('{n}', String(Math.round((100 * samples) / screen)));
 
 export function fftNotes(s: FftState): FftNote[] {
   const p = s.peak;

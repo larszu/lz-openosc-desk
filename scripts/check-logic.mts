@@ -21,8 +21,11 @@ import { ALGOS, analyze, clusters, csvField, diffCaptures, diffEmpty, exportCsv,
 import { parseHex, PASTE_LINE } from '../src/protocol/hex.ts';
 import { CAPTURE_FORMAT, CAPTURE_VERSION, captureLines, fromCapture, openCapture, toCapture } from '../src/protocol/capture.ts';
 import { noPortText } from '../src/link.ts';
-import { CATALOG, generatorGate, isWrite, pressKeyGate, scpiAllowed, scpiParts, validate, writesBlocked } from '../src/mcp/tools.ts';
-import { downsample, frameSummary, logDone, logStats, rangeIndex, scopeEdit, scopeView, toBase64 } from '../src/mcp/shape.ts';
+import { CATALOG, generatorGate, isWrite, logArgs, pressKeyGate, scpiAllowed, scpiParts, validate, validateCall, writesBlocked } from '../src/mcp/tools.ts';
+import {
+  captureView, downsample, fftView, frameSummary, harmonicsView, identifyResult, lineLevel, lineView, logDone, logStats, ltcView, packetsView,
+  rangeIndex, rippleView, scopeEdit, scopeView, spectrumColumns, toBase64, topPeaks, uartBaud, uartCfgFromArgs,
+} from '../src/mcp/shape.ts';
 import { agentActive, LOG_MAX, SEEN_MS, withEntry, type AgentLogEntry } from '../src/mcp/state.ts';
 import { xZoomed } from '../src/zoom.ts';
 import { captureFirmware, hexBaud, offlineTabs, shellFor } from '../src/offline.ts';
@@ -43,9 +46,9 @@ import { viscaState } from '../src/protocol/viscastate.ts';
 import { pelcoState, type PelcoAddrState } from '../src/protocol/pelcostate.ts';
 import { rdmParam, rdmResponders } from '../src/protocol/rdmparam.ts';
 import { viscaTiming, viscaTimingBad, viscaTimingLine } from '../src/protocol/viscatiming.ts';
-import { harmonics, minPeriods } from '../src/analysis/harmonics.ts';
-import { decodeLtc } from '../src/analysis/ltc.ts';
-import { ripple } from '../src/analysis/ripple.ts';
+import { HARMONIC_NOTE, harmonics, minPeriods } from '../src/analysis/harmonics.ts';
+import { decodeLtc, LTC_NOTE } from '../src/analysis/ltc.ts';
+import { ripple, RIPPLE_AC_HINT } from '../src/analysis/ripple.ts';
 import { assess, BOARD_IDS, crc32, defaultRelease, deviceName, errCode, expectedSha, parseImage, parseShaBlock, parseUplEnd, pickAsset, runsImage, sha256Hex, updatePath, uploadLine, uploadPlan, uplError, type Release } from '../src/firmware/image.ts';
 import { CHANNEL_KEY, CHANNELS, channelReleases, defaultFor, installedBuild, installRecord, loadChannel, loadInstall, parseLzTag, recoveryAsset, saveChannel, saveInstall } from '../src/firmware/channels.ts';
 import { REPOS, repoOf } from '../electron/firmware-repos.cjs';
@@ -3140,6 +3143,162 @@ for (const [type, volts, junction, what] of [
   assert.deepEqual([log.length, log[0].at, log.at(-1)!.at], [LOG_MAX, LOG_MAX + 19, 20], 'withEntry: newest first, at most LOG_MAX');
   assert.deepEqual([agentActive(0, 1000), agentActive(1000, 1000 + SEEN_MS - 1), agentActive(1000, 1000 + SEEN_MS)], [false, true, false], 'agentActive: within the last minute');
   checks += 2;
+}
+
+// ---------------------------------------------------------------- agent tools, phase 2 (#101, #111)
+{
+  const names = CATALOG.map((t) => t.name);
+  for (const n of ['fft', 'analyses', 'decode_uart', 'open_capture']) {
+    const t = CATALOG.find((x) => x.name === n);
+    assert.ok(t && t.annotations.readOnlyHint && !isWrite(n, {}), `MCP catalog: ${n} is a read`);
+  }
+  for (const n of ['fft', 'analyses', 'decode_uart']) assert.equal(CATALOG.find((t) => t.name === n)!._meta!['lz-openosc-desk/timeoutS'], 90, `MCP catalog: ${n} waits for a record fetch`);
+  assert.ok(names.includes('open_capture') && !CATALOG.find((t) => t.name === 'open_capture')!._meta, 'MCP catalog: open_capture needs no device timeout');
+  checks += 8;
+
+  const err = (name: string, args: unknown) => { const r = validate(name, args); return 'error' in r ? r.error : null; };
+  assert.equal(err('fft', { channel: 1 }), null, 'validate: fft with defaults');
+  assert.equal(err('fft', { channel: 3 }), 'channel must be one of 1, 2', 'validate: fft channel 3');
+  assert.equal(err('fft', { channel: 1, window: 'KAISER' }), 'window must be one of RECT, HANN, HAMM, BLACK', 'validate: fft window outside the enum');
+  assert.equal(err('fft', { channel: 1, peaks: 0 }), 'peaks must be at least 1', 'validate: fft peaks 0');
+  assert.equal(err('fft', { channel: 1, points: 2001 }), 'points must be at most 2000', 'validate: fft points');
+  assert.equal(err('analyses', { channel: 1 }), 'missing argument: kind', 'validate: analyses needs a kind');
+  assert.equal(err('analyses', { channel: 2, kind: 'thd' }), 'kind must be one of harmonics, ripple, ltc', 'validate: analyses kind');
+  assert.equal(err('analyses', { channel: 2, kind: 'harmonics', n: 21 }), 'n must be at most 20', 'validate: analyses n');
+  assert.equal(err('decode_uart', {}), null, 'validate: decode_uart with defaults');
+  assert.equal(err('decode_uart', { baud: 38400 }), null, 'validate: a standard baud');
+  assert.equal(err('decode_uart', { baud: 'auto' }), null, 'validate: auto baud');
+  assert.match(err('decode_uart', { baud: 1234 }) ?? '', /^baud must be one of auto, 300, /, 'validate: baud 1234');
+  assert.match(err('decode_uart', { baud: '9600' }) ?? '', /^baud must be one of/, 'validate: baud as a string');
+  assert.equal(err('decode_uart', { bits: 10 }), 'bits must be at most 9', 'validate: data bits');
+  assert.equal(err('decode_uart', { parity: 'E' }), 'parity must be one of none, even, odd', 'validate: parity words');
+  assert.equal(err('decode_uart', { interpret: 'modbus' })?.startsWith('interpret must be one of sony9'), true, 'validate: interpret from PROTOCOLS');
+  assert.equal(err('open_capture', {}), 'missing argument: path', 'validate: open_capture needs a path');
+  assert.equal(err('open_capture', { path: '/x.json', text: 'x' }), 'unknown argument: text', 'validate: an agent cannot pass text');
+  // What the renderer receives once main has read the file.
+  const call = (args: unknown) => { const r = validateCall('open_capture', args); return 'error' in r ? r.error : null; };
+  assert.equal(call({ text: '{}', name: 'a.json', protocol: 'visca' }), null, 'validateCall: open_capture as forwarded');
+  assert.equal(call({ path: '/a.json' }), 'missing argument: text', 'validateCall: a path never reaches the renderer');
+  assert.equal(validateCall('fft', { channel: 3 }).hasOwnProperty('error'), true, 'validateCall: other tools as validate');
+  assert.deepEqual(logArgs('open_capture', { text: 'x'.repeat(5000), name: 'a.json' }), { text: '<5000 chars>', name: 'a.json' }, 'logArgs: the agent log keeps the length, not the file');
+  assert.deepEqual(logArgs('interpret', { hex: 'ff' }), { hex: 'ff' }, 'logArgs: other tools as sent');
+  assert.equal(logArgs('open_capture', null), null, 'logArgs: no arguments');
+  checks += 24;
+
+  // identify (#111): store defaults are not a device.
+  type Ident = Parameters<typeof identifyResult>[0];
+  const zt703: Ident = { link: 'connected', model: 'ZT703S', profile: 'DS1052', mode: 'scope', remote: true, idn: { model: 'DS1052', serial: 'S1', fw: '0.21.19' } };
+  const on = identifyResult(zt703, true, 'ZOYI,DS1052,S1,0.21.19');
+  assert.deepEqual(Object.keys(on), ['link', 'idn', 'model', 'serial', 'firmware', 'profile', 'instrument', 'view', 'remote', 'features'], 'identifyResult: the connected shape');
+  assert.deepEqual([on.model, on.serial, on.firmware, on.profile, on.instrument, on.idn], ['ZT703S', 'S1', '0.21.19', 'DS1052', 'scope', 'ZOYI,DS1052,S1,0.21.19'], 'identifyResult: a connected ZT703S scope');
+  assert.deepEqual(on.features, { dacCap: true, desktop: true, panelKeys: true, qualTrig: true }, 'identifyResult: features of 0.21.19');
+  const zt706 = identifyResult({ ...zt703, model: 'ZT706S', profile: 'XDM1041', mode: 'dmm', idn: { model: 'XDM1041', serial: 'S2', fw: '0.21.9' } }, true, null);
+  assert.deepEqual([zt706.model, zt706.profile, zt706.instrument, zt706.view, zt706.features?.panelKeys, zt706.features?.desktop], ['ZT706S', 'XDM1041', 'dmm', 'dmm', false, true], 'identifyResult: a connected ZT706S meter');
+  const off = identifyResult({ ...zt703, link: 'disconnected', idn: null }, false, null);
+  assert.deepEqual([off.model, off.profile, off.instrument, off.serial, off.firmware, off.features, off.idn], [null, null, null, null, null, null, null], 'identifyResult: disconnected is all null');
+  assert.ok(!('last_seen' in off) && off.hint === 'Connect the device in the app (Connect button) first.', 'identifyResult: no last_seen without an earlier session, and the hint');
+  const after = identifyResult({ ...zt703, link: 'disconnected' }, false, null);
+  assert.deepEqual('last_seen' in after ? after.last_seen : null, { model: 'ZT703S', serial: 'S1', firmware: '0.21.19' }, 'identifyResult: last_seen from the earlier session');
+  assert.equal(after.model, null, 'identifyResult: last_seen is not the model');
+  const sw = identifyResult({ ...zt703, link: 'switching' }, false, null);
+  assert.deepEqual([sw.link, sw.model, sw.profile], ['switching', null, null], 'identifyResult: switching gives nulls');
+  assert.match(sw.hint ?? '', /switching/, 'identifyResult: switching says so');
+  checks += 10;
+
+  // topPeaks: both tones of a two-tone spectrum, one per window lobe.
+  const amp = new Float32Array(200);
+  for (let k = 1; k < 200; k++) amp[k] = 0.001 + Math.exp(-((k - 50) ** 2) / 4) + 0.1 * Math.exp(-((k - 120) ** 2) / 4);
+  amp[54] = 0.3; // a side peak inside the first lobe
+  const tp = topPeaks(amp, 10, 3, 6);
+  assert.deepEqual(tp.slice(0, 2).map((p) => Math.round(p.hz)), [500, 1200], 'topPeaks: both tones, strongest first');
+  assert.ok(tp.every((p) => Math.abs(p.hz - 540) > 15), 'topPeaks: a side peak 4 bins off is within the separation');
+  assert.equal(topPeaks(amp, 10, 3, 1).some((p) => Math.round(p.hz / 10) === 54), true, 'topPeaks: without separation the side peak counts');
+  assert.ok(Math.abs(tp[0].amp - 1.001) < 0.01, 'topPeaks: the level of a peak');
+  checks += 4;
+
+  // fft: a 1 kHz and a 5 kHz tone, 20 ms at 1 MSa/s.
+  const two = frame(0, 20000, 1e-6, (t) => Math.sin(2 * Math.PI * 1000 * t) + 0.1 * Math.sin(2 * Math.PI * 5000 * t));
+  const fv = fftView(two, { win: 'HANN', span: 'AUTO', vdiv: 0.5, peaks: 2, points: 300 });
+  assert.ok(!('error' in fv), 'fftView: a two-tone record');
+  if (!('error' in fv)) {
+    assert.ok('hz' in fv.peak && Math.abs(fv.peak.hz - 1000) < 5 && Math.abs(fv.peak.dbv - -3.01) < 0.2, `fftView: the main peak 1 kHz at -3 dBV (${JSON.stringify(fv.peak)})`);
+    assert.deepEqual(fv.peaks.map((p) => Math.round(p.hz / 100) * 100), [1000, 5000], 'fftView: the top peaks');
+    assert.ok(Math.abs(fv.peaks[1].dbv - -23.01) < 0.5, 'fftView: the second tone 20 dB down');
+    assert.ok(fv.spectrum && fv.spectrum.hz.length <= 300 && fv.spectrum.hz.at(-1)! <= fv.span_hz, 'fftView: at most the asked columns, inside the span');
+    assert.equal(Math.max(...fv.spectrum!.dbv), fv.spectrum!.dbv[fv.spectrum!.hz.findIndex((h) => Math.abs(h - 1000) < 60)], 'fftView: the peak survives the columns');
+    assert.deepEqual([fv.res_hz, fv.span_hz], [50, 50000], 'fftView: resolution and auto span');
+    assert.ok(fv.notes.length === 0, `fftView: no warnings on a clean record (${fv.notes.join(' ')})`);
+  }
+  const tiny = fftView(frame(0, 32, 1e-6, () => 0), { win: 'HANN', span: 'FULL', vdiv: 1, peaks: 5, points: 0 });
+  assert.match('error' in tiny ? tiny.error : '', /Too few samples/, 'fftView: too few samples');
+  const small = fftView(frame(0, 4000, 1e-6, (t) => 0.01 * Math.sin(2 * Math.PI * 1000 * t)), { win: 'RECT', span: 'FULL', vdiv: 1, peaks: 1, points: 0 });
+  assert.ok(!('error' in small) && small.notes.some((n) => /Signal small/.test(n)) && small.notes.some((n) => /Rect window/.test(n)) && small.spectrum === undefined, 'fftView: the panel notes as text, and no spectrum for points 0');
+  const cols = spectrumColumns({ amp: Float32Array.from([9, 1, 2, 7, 3, 1]), binHz: 1, resHz: 1, topHz: 6 }, 5, 2);
+  assert.deepEqual(cols.hz, [3, 4], 'spectrumColumns: the highest bin per column, DC left out');
+  checks += 11;
+
+  // analyses: a 1 kHz sine with 1 % third harmonic, shaped as plain JSON.
+  const sine3 = frame(0, 50000, 1e-6, (t) => Math.sin(2 * Math.PI * 1000 * t) + 0.01 * Math.sin(2 * Math.PI * 3000 * t));
+  const hv = harmonicsView(harmonics(sine3, 'BLACK', 10)!);
+  assert.ok(Math.abs(hv.fundamental_hz - 1000) < 1 && Math.abs(hv.thd_pct! - 1) < 0.05, `harmonicsView: THD of 1 % (${hv.thd_pct})`);
+  assert.ok(Math.abs(hv.harmonics[2].dbc! - -40) < 0.5 && hv.harmonics[0].dbc === 0, 'harmonicsView: the third harmonic at -40 dBc');
+  const typed = (v: unknown): boolean => ArrayBuffer.isView(v) || (typeof v === 'object' && v !== null && Object.values(v).some(typed));
+  const rv = rippleView(ripple(frame(0, 20000, 1e-6, (t) => 5 + 0.05 * Math.sin(2 * Math.PI * 1000 * t)), 1, false), false);
+  const lv = ltcView(decodeLtc(sine3));
+  for (const [what, v] of [['harmonics', hv], ['ripple', rv], ['ltc', lv]] as const) {
+    assert.ok(!typed(v) && JSON.stringify(JSON.parse(JSON.stringify(v))) === JSON.stringify(v), `${what} view: JSON without typed arrays`);
+  }
+  assert.ok(Math.abs(rv.mean_v! - 5) < 1e-3 && Math.abs(rv.dominant_hz! - 1000) < 5 && rv.notes[0] === RIPPLE_AC_HINT, 'rippleView: mean, dominant frequency and the AC hint text');
+  assert.equal(rippleView(ripple(sine3, 1, true), true).mean_v, null, 'rippleView: no mean when AC coupled');
+  assert.equal(lv.note, LTC_NOTE['no-signal'], 'ltcView: the note as the panel words it (a sine has too few transitions)');
+  assert.equal(harmonicsView({ ...harmonics(sine3)!, notes: ['clipped'] }).notes[0], HARMONIC_NOTE.clipped, 'harmonicsView: notes from the shared table');
+  const many = { frames: Array.from({ length: 130 }, (_, i) => ({ t: i, tc: '00:00:00:00', drop: false, color: false, userBits: '00000000', ok: i !== 3, cont: i !== 70 })), note: null, samplesPerCell: 20, bitRate: 2000, fps: 25, fpsLabel: '25', direction: 'forward' as const };
+  const lc = ltcView(many);
+  assert.deepEqual([lc.frames_total, lc.frames.length, lc.frames[50].t, lc.omitted, lc.bad_frames, lc.continuity_errors], [130, 100, 80, 30, 1, 1], 'ltcView: first and last 50 frames, the counts over all');
+  assert.ok(!('omitted' in ltcView({ ...many, frames: many.frames.slice(0, 100) })), 'ltcView: 100 frames come whole');
+  checks += 11;
+
+  // decode_uart: the arguments as the decoder's settings.
+  assert.deepEqual(uartCfgFromArgs({}, 9600), { baud: 9600, bits: 8, parity: 'N', stop: 1, inverted: false }, 'uartCfgFromArgs: 8N1 idle high by default');
+  assert.deepEqual(['none', 'even', 'odd'].map((parity) => uartCfgFromArgs({ parity }, 1).parity), ['N', 'E', 'O'], 'uartCfgFromArgs: parity');
+  assert.deepEqual(uartCfgFromArgs({ bits: 7, stop: 2, inverted: true }, 38400), { baud: 38400, bits: 7, parity: 'N', stop: 2, inverted: true }, 'uartCfgFromArgs: bits, stop and polarity');
+  const sq = Float32Array.from([0, 0, 5, 5, 5, 0]);
+  assert.equal(lineLevel(sq, {}), null, 'lineLevel: Auto without arguments');
+  assert.deepEqual(lineLevel(sq, { threshold_v: 1 }), { threshold: 1, hysteresis: 0.5 }, 'lineLevel: the hysteresis from the swing');
+  assert.deepEqual(lineLevel(sq, { hysteresis_v: 0.2 }), { threshold: 2.5, hysteresis: 0.2 }, 'lineLevel: the threshold from the swing');
+  // A VISCA command at 9600 8N1, decoded from a synthetic line and read as VISCA.
+  const cmd = [0x81, 0x01, 0x04, 0x00, 0x02, 0xff], baud = 9600, dt = 1e-6, spb = 1 / (baud * dt);
+  const bits = [1, 1, ...cmd.flatMap((b) => [0, ...Array.from({ length: 8 }, (_, i) => (b >> i) & 1), 1, 1]), 1, 1];
+  const wire = Float32Array.from({ length: Math.ceil(bits.length * spb) }, (_, i) => 3.3 * bits[Math.floor(i / spb)]);
+  const line = decodeLine({ line: 'CH1', volts: wire, dt }, uartCfgFromArgs({}, baud), lineLevel(wire, {}));
+  const view = lineView(line, 8, 4);
+  assert.deepEqual([view.bytes_total, view.bytes.map((b) => b.hex), view.errors], [6, ['81', '01', '04', '00'], { framing: 0, parity: 0, break: 0 }], 'lineView: bytes as hex, capped');
+  const idle = { line: 'CH1', volts: new Float32Array(wire.length).fill(3.3), dt };
+  assert.deepEqual(uartBaud({}, [idle, { ...line, line: 'CH2', volts: wire, dt }]), { baud: 9600, measured: 9602, measured_on: 'CH2' }, 'uartBaud: auto skips an idle first line');
+  assert.match((uartBaud({}, [idle]) as { error: string }).error, /too few edges on CH1/, 'uartBaud: an idle line alone');
+  assert.deepEqual(uartBaud({ baud: 38400 }, [idle]), { baud: 38400 }, 'uartBaud: a given rate');
+  checks += 3;
+  const pk = packetsView(interpret('visca', line.bytes, baud), 10);
+  assert.deepEqual([pk.total, pk.packets[0].bytes, pk.packets[0].check, typeof pk.packets[0].t], [1, '81 01 04 00 02 ff', 'ok', 'number'], 'packetsView: the telegram');
+  checks += 8;
+
+  // open_capture: a capture written by toCapture, read back on the bridge side.
+  const reply = [0x90, 0x41, 0xff].map((value, i) => ({ t: 0.01 + i * 0.001, value, line: 'CH2' }));
+  const capBytes = [...line.bytes, ...reply];
+  const text = toCapture(capBytes, { created: '2026-11-29T00:00:00.000Z', firmware: '0.21.19', protocol: 'visca', lines: [{ name: 'CH1', baud, frame: '8N1' }, { name: 'CH2', baud, frame: '8N1' }] });
+  const cv = captureView(`﻿${text}`, 'visca.json');
+  assert.ok(!('error' in cv), 'captureView: a capture of this app (with a BOM)');
+  if (!('error' in cv)) {
+    assert.deepEqual([cv.name, cv.bytes, cv.bytes_per_line, cv.protocol, cv.meta.firmware, cv.meta.lines[0]], ['visca.json', 9, { CH1: 6, CH2: 3 }, 'visca', '0.21.19', { name: 'CH1', baud: 9600, frame: '8N1' }], 'captureView: meta and byte counts');
+    assert.ok('total' in cv && cv.total === 2 && cv.packets.map((k) => k.line).join() === 'CH1,CH2', 'captureView: command and reply from the file\'s protocol');
+  }
+  const asPelco = captureView(text, 'visca.json', 'pelcod');
+  assert.equal(!('error' in asPelco) && asPelco.protocol, 'pelcod', 'captureView: an explicit protocol wins');
+  const noProto = captureView(toCapture(capBytes, { created: 'x', lines: [{ name: 'CH1' }] }), 'n.json');
+  assert.ok(!('error' in noProto) && noProto.protocol === null && !('packets' in noProto), 'captureView: no protocol, no telegrams');
+  assert.match('error' in captureView('{"a":1}', 'x.json') ? 'bad' : '', /bad/, 'captureView: not a capture');
+  assert.match((captureView(text, 'v.json', 'modbus') as { error?: string }).error ?? '', /Unknown protocol "modbus"/, 'captureView: an unknown protocol');
+  checks += 7;
 }
 
 // --- firmware update (#88): CRC-32, the .OSC header, release checksums, the asset, MMEM:UPL ----------

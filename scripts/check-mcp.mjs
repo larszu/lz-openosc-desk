@@ -2,7 +2,7 @@
 // token auth, 127.0.0.1 only, port fallback, the SDK client's listTools/callTool round trip, and the
 // main ⇄ renderer forwarder with a fake ipcMain. Run: `npm run check`.
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
@@ -11,7 +11,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
 const require = createRequire(import.meta.url);
-const { createForwarder, createMcpServer, loadConfig } = require('../electron/mcp-server.cjs');
+const { createForwarder, createMcpServer, loadConfig, prepareOpenCapture } = require('../electron/mcp-server.cjs');
 let checks = 0;
 
 const TOKEN = 'ab'.repeat(32);
@@ -128,6 +128,38 @@ await srv.close();
   windowOpen = false;
   assert.match(text(await fwd.call('echo', {})), /App window not ready/, 'forwarder: no window to send to');
   checks += 10;
+}
+
+// ---------------------------------------------------------------- open_capture: main reads the file
+{
+  const dir = mkdtempSync(path.join(tmpdir(), 'mcp-capture-'));
+  const good = path.join(dir, 'visca.json'), body = '{"format":"lz-openosc-bytes"}';
+  writeFileSync(good, body);
+  const big = path.join(dir, 'big.json');
+  writeFileSync(big, Buffer.alloc(8 * 1024 * 1024 + 1, 32));
+  mkdirSync(path.join(dir, 'folder.json'));
+  assert.deepEqual(prepareOpenCapture({ path: good, protocol: 'visca' }), { args: { protocol: 'visca', text: body, name: 'visca.json' } }, 'prepareOpenCapture: text and name instead of the path');
+  assert.match(prepareOpenCapture({ path: path.join(dir, 'gone.json') }).error, /no such file/, 'prepareOpenCapture: a missing file');
+  assert.match(prepareOpenCapture({ path: path.join(dir, 'notes.txt') }).error, /not a \.json byte capture/, 'prepareOpenCapture: a wrong extension');
+  assert.match(prepareOpenCapture({ path: big }).error, /8388609 bytes, over the 8388608 byte limit/, 'prepareOpenCapture: too big');
+  assert.match(prepareOpenCapture({ path: 'visca.json' }).error, /absolute/, 'prepareOpenCapture: a relative path');
+  assert.match(prepareOpenCapture({ path: path.join(dir, 'folder.json') }).error, /is not a file/, 'prepareOpenCapture: a folder');
+  const failing = { statSync: () => ({ isFile: () => true, size: 10 }), readFileSync: () => { throw new Error('EACCES: permission denied'); } };
+  assert.match(prepareOpenCapture({ path: good }, failing).error, /Cannot read .*permission denied/, 'prepareOpenCapture: a read error');
+  checks += 7;
+
+  // The forwarder sends what was read; on an error the renderer never sees the call.
+  const handlers = {}, sent = [];
+  const fwd = createForwarder({ ipcMain: { handle: (ch, fn) => { handlers[ch] = fn; } }, send: (ch, msg) => { sent.push(msg); return true; }, timeoutS: 0.3 });
+  await handlers['mcp:catalog']({}, CATALOG);
+  const p = fwd.call('open_capture', { path: good });
+  assert.deepEqual(sent.at(-1), { id: 1, name: 'open_capture', args: { text: body, name: 'visca.json' } }, 'forwarder: open_capture goes out with the file text, not the path');
+  await handlers['mcp:result']({}, { id: 1, result: { content: [{ type: 'text', text: 'ok' }] } });
+  assert.equal((await p).content[0].text, 'ok', 'forwarder: open_capture answers from the renderer');
+  const miss = await fwd.call('open_capture', { path: path.join(dir, 'gone.json') });
+  assert.ok(miss.isError && /no such file/.test(miss.content[0].text), 'forwarder: a read error is the answer');
+  assert.equal(sent.length, 1, 'forwarder: and no call reaches the renderer');
+  checks += 4;
 }
 
 console.log(`check-mcp: ${checks} checks passed`);

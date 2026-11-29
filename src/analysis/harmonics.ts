@@ -20,6 +20,13 @@ const FEW_PERIODS = 10;
 const ADC_ENOB = 7;
 
 export type HarmonicNote = 'few-periods' | 'clipped' | 'aliased' | 'adc-floor';
+// What each note tells the person at the scope (the Analyses panel and the agent's analyses tool).
+export const HARMONIC_NOTE: Record<HarmonicNote, string> = {
+  'few-periods': 'Fewer than 10 periods in the record: neighbouring harmonics share bins. Use a slower timebase.',
+  clipped: 'Signal clipped: the clipping itself makes harmonics. Raise volts/div.',
+  aliased: 'Harmonics above half the sample rate are left out. Use a faster timebase to see them.',
+  'adc-floor': 'ENOB above 7 bits measures the scope, not the signal: an ideal 8-bit ADC reaches 49.9 dB SINAD.',
+};
 export type HarmonicRow = { k: number; hz: number; amp: number; dBc: number };
 export type Harmonics = {
   f0: number; a1: number; rows: HarmonicRow[];
@@ -29,8 +36,9 @@ export type Harmonics = {
 
 const db = (ratio: number) => 20 * Math.log10(ratio);
 
-// A frame whose samples touch the ADC rails: the flag when the reader set it, else from the scale.
-function clippedOf(f: Frame): boolean {
+// A frame whose samples touch the ADC rails: the flag when the reader set it, else from the scale
+// (a record from fetchRecord carries no flag).
+export function clippedOf(f: Frame): boolean {
   if (f.clipped !== undefined) return f.clipped;
   if (!f.scale) return false;
   const { yinc, zero, yref } = f.scale, rail = (b: number) => (b - yref - zero) * yinc;

@@ -168,6 +168,10 @@ Claude Desktop (`claude_desktop_config.json`, through the `mcp-remote` bridge):
 - **Tools:** `identify`, `set_mode`, `dmm_read`, `dmm_configure`, `dmm_log`, `scope_settings`,
   `scope_capture`, `scope_measure`, `screenshot`, `files_list`, `files_get` (read-only),
   `press_key`, `decoder_results`, `decoder_setup`, `interpret`, `generator_set` and `scpi` (raw).
+  On the whole scope record, as the app's panels compute them: `fft` (spectrum, peaks in dBV),
+  `analyses` (harmonics/THD, ripple, LTC) and `decode_uart` (host serial decode, optionally read
+  as a protocol). `open_capture` reads a byte capture `.json` the app saved (no device needed).
+  `identify` works without a device and then says so instead of reporting a model.
 - **Safety:** **Block agent writes** in the panel makes every changing call fail; reads keep
   working. Switching the generator output on and pressing MODE need the agent's explicit
   `confirm`, a long REL press (power off) is refused, and raw SCPI runs queries freely but needs

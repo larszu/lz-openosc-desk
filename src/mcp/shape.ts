@@ -1,8 +1,19 @@
 // What the agent tools read and write, shaped for JSON: scope settings in seconds and volts (the store
 // keeps indices and mV), capture summaries with min/max-decimated points, meter statistics. Pure, so
 // scripts/check-logic.mts covers it; src/mcp/bridge.ts does the device side.
-import { fwHas, PROBES, TIMEBASES, VDIV_MV } from '../device';
-import { extent, type Frame, type Meas } from '../dsp';
+import { clippedOf, HARMONIC_NOTE, type Harmonics } from '../analysis/harmonics';
+import { LTC_NOTE, type Ltc } from '../analysis/ltc';
+import { RIPPLE_AC_HINT, type Ripple } from '../analysis/ripple';
+import type { SerialByte } from '../decode/bytes';
+import { autoBaud, autoLevels, fmtByte, levels, type Level, type LineResult, type LineSource, type UartCfg } from '../decode/uart';
+import { FW, fwHas, PROBES, TIMEBASES, VDIV_MV, type FwFeature } from '../device';
+import {
+  extent, fftNotes, fftNoteText, fftSpanHz, findPeak, MIN_FFT_SAMPLES, peakIn, spectrumOf,
+  type FftSpan, type FftWindow, type Frame, type Meas, type Spectrum,
+} from '../dsp';
+import { fromCapture } from '../protocol/capture';
+import { interpret, PROTOCOLS } from '../protocol/index';
+import type { Packet, ProtoId } from '../protocol/types';
 import { decimate, Recording } from '../recording';
 import type { State } from '../store';
 import type { Args } from './tools';
@@ -133,4 +144,193 @@ export function toBase64(bytes: Uint8Array): string {
   let s = '';
   for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(s);
+}
+
+// ---------------------------------------------------------------- identify
+
+type IdentifyState = Pick<State, 'link' | 'model' | 'profile' | 'mode' | 'remote' | 'idn'>;
+const NO_LINK_HINT = 'Connect the device in the app (Connect button) first.';
+const SWITCHING_HINT = 'The device is switching profile (USB re-enumerates): call identify again in a few seconds.';
+
+// identify's answer. Without a live link the store still holds its defaults (ZT703S, DS1052) and the
+// last session's *IDN?: an agent would read those as a connected scope (#111), so they become null and
+// the previous device, if any, is named last_seen. idn: this call's *IDN? reply.
+export function identifyResult(s: IdentifyState, connected: boolean, idn: string | null) {
+  if (!connected) {
+    const last = s.idn ? { last_seen: { model: s.model, serial: s.idn.serial, firmware: s.idn.fw } } : {};
+    return {
+      link: s.link, idn: null, model: null, serial: null, firmware: null, profile: null,
+      instrument: null, view: s.mode, remote: s.remote, features: null, ...last,
+      hint: s.link === 'switching' ? SWITCHING_HINT : NO_LINK_HINT,
+    };
+  }
+  const fw = s.idn?.fw;
+  const features = Object.fromEntries((Object.keys(FW) as FwFeature[]).filter((f) => f !== 'min').map((f) => [f, fwHas(fw, f)]));
+  return {
+    link: s.link, idn, model: s.model, serial: s.idn?.serial ?? null, firmware: fw ?? null, profile: s.profile,
+    instrument: s.profile === 'DS1052' ? 'scope' : 'dmm', view: s.mode, remote: s.remote, features,
+  };
+}
+
+// ---------------------------------------------------------------- fft
+
+// dBV rms of a bin's peak volts, as the FFT panel's default scale shows it.
+const dbv = (amp: number) => +(20 * Math.log10(amp / Math.SQRT2 + 1e-12)).toFixed(2);
+const finite = (v: number) => (Number.isFinite(v) ? v : null);
+
+// The n highest local maxima (bin 0, the DC leftover, left out), each refined like the panel's peak and
+// at least minSepBins from every higher one: one component's window lobe counts once.
+export function topPeaks(amp: Float32Array, binHz: number, n: number, minSepBins: number): { hz: number; amp: number }[] {
+  const maxima: number[] = [];
+  for (let k = 1; k < amp.length; k++) if (amp[k] > 0 && amp[k] >= amp[k - 1] && amp[k] >= (amp[k + 1] ?? 0)) maxima.push(k);
+  maxima.sort((a, b) => amp[b] - amp[a]);
+  const kept: number[] = [];
+  for (const k of maxima) {
+    if (kept.length >= n) break;
+    if (kept.every((j) => Math.abs(j - k) >= minSepBins)) kept.push(k);
+  }
+  return kept.map((k) => { const p = peakIn(amp, k, k)!; return { hz: p.bin * binHz, amp: p.amp }; });
+}
+
+// The spectrum up to spanHz in at most `cols` columns, each the highest bin in it so a narrow peak
+// survives (as the panel draws it). hz is that bin's frequency.
+export function spectrumColumns(s: Spectrum, spanHz: number, cols: number): { hz: number[]; dbv: number[] } {
+  const last = Math.min(s.amp.length - 1, Math.floor(spanHz / s.binHz)), per = Math.max(1, Math.ceil(last / cols));
+  const hz: number[] = [], db: number[] = [];
+  for (let from = 1; from <= last; from += per) {
+    let best = from;
+    for (let k = from + 1; k < Math.min(from + per, last + 1); k++) if (s.amp[k] > s.amp[best]) best = k;
+    hz.push(best * s.binHz);
+    db.push(dbv(s.amp[best]));
+  }
+  return { hz, dbv: db };
+}
+
+// One component's lobe in zero-padded bins: three resolutions (Blackman's half lobe) apart.
+const LOBE_RES = 3;
+type FftOpts = { win: FftWindow; span: FftSpan; vdiv: number; peaks: number; points: number };
+
+// The fft tool's answer for one channel of a record: what the FFT panel shows, as numbers.
+export function fftView(f: Frame, o: FftOpts) {
+  const samples = f.volts.length;
+  if (samples < MIN_FFT_SAMPLES) return { error: fftNoteText('few', samples, samples) };
+  const s = spectrumOf(f, o.win), spanHz = fftSpanHz(s, o.span), peak = findPeak(s, o.vdiv, o.win), { mn, mx } = extent(f.volts);
+  const screen = f.screen ?? samples;
+  const ids = fftNotes({ samples, screen, clipped: clippedOf(f), swing: mx - mn, vdiv: o.vdiv, peak, spanHz });
+  const sep = Math.max(1, Math.round((LOBE_RES * s.resHz) / s.binHz));
+  return {
+    channel: f.ch + 1, window: o.win, samples, sample_rate: round(1 / f.xinc), unit: 'dBV rms',
+    bin_hz: s.binHz, res_hz: s.resHz, span_hz: spanHz, top_hz: s.topHz,
+    peak: peak.withheld === null
+      ? { hz: peak.hz, dbv: dbv(peak.amp), amplitude_v: peak.amp, approx_hz: peak.approxHz, approx_level: peak.approxLevel }
+      : { withheld: peak.withheld },
+    peaks: topPeaks(s.amp, s.binHz, o.peaks, sep).map((p) => ({ hz: p.hz, dbv: dbv(p.amp), amplitude_v: p.amp })),
+    notes: ids.map((id) => fftNoteText(id, samples, screen)),
+    spectrum: o.points > 0 ? spectrumColumns(s, spanHz, o.points) : undefined,
+  };
+}
+
+// ---------------------------------------------------------------- analyses
+
+export function harmonicsView(h: Harmonics) {
+  return {
+    fundamental_hz: h.f0, amplitude_v: h.a1,
+    thd_pct: finite(h.thdPct), thd_db: finite(h.thdDb), thdn_pct: finite(h.thdnPct), sinad_db: finite(h.sinadDb), enob: finite(h.enob),
+    sfdr_db: finite(h.sfdrDb), spur_hz: h.spurHz,
+    harmonics: h.rows.map((r) => ({ k: r.k, hz: r.hz, amplitude_v: r.amp, dbc: r.k === 1 ? 0 : finite(r.dBc) })),
+    notes: h.notes.map((n) => HARMONIC_NOTE[n]),
+  };
+}
+
+export function rippleView(r: Ripple, ac: boolean) {
+  return {
+    mean_v: ac ? null : r.mean, ac_coupled: ac, pp_v: r.pp, rms_v: r.rms, rms_pct: r.rmsPct, dominant_hz: r.dominantHz,
+    notes: r.acHint ? [RIPPLE_AC_HINT] : [],
+  };
+}
+
+// A long LTC record holds hundreds of frames: the first and the last LTC_KEEP, with the count between.
+const LTC_KEEP = 50;
+export function ltcView(l: Ltc) {
+  const n = l.frames.length, cut = n > 2 * LTC_KEEP;
+  return {
+    frames_total: n, fps: l.fps, fps_label: l.fpsLabel, bit_rate: l.bitRate, samples_per_cell: l.samplesPerCell, direction: l.direction,
+    continuity_errors: l.frames.filter((x) => !x.cont).length, bad_frames: l.frames.filter((x) => !x.ok).length,
+    note: l.note ? LTC_NOTE[l.note] : null,
+    frames: cut ? [...l.frames.slice(0, LTC_KEEP), ...l.frames.slice(-LTC_KEEP)] : l.frames,
+    ...(cut ? { omitted: n - 2 * LTC_KEEP, omitted_after: LTC_KEEP } : {}),
+  };
+}
+
+// ---------------------------------------------------------------- decode_uart
+
+const PARITY: Record<string, UartCfg['parity']> = { none: 'N', even: 'E', odd: 'O' };
+type LineCfg = Omit<UartCfg, 'threshold' | 'hysteresis'>;
+
+// decode_uart's arguments as the host decoder's settings, with its defaults (8N1, idle high). baud: the
+// rate to decode at, already measured when the agent asked for auto.
+export function uartCfgFromArgs(a: Args, baud: number): LineCfg {
+  return {
+    baud, bits: ((a.bits as number | undefined) ?? 8) as UartCfg['bits'], parity: PARITY[(a.parity as string | undefined) ?? 'none'],
+    stop: ((a.stop as number | undefined) ?? 1) as UartCfg['stop'], inverted: a.inverted === true,
+  };
+}
+
+// The rate to decode at: the agent's, or measured as the panel's Auto button does. The panel measures the
+// first line only; an agent cannot see that CH1 sits idle while CH2 talks, so the first line with
+// enough edges counts.
+export function uartBaud(a: Args, sources: LineSource[]): { baud: number } | { baud: number; measured: number; measured_on: string } | { error: string } {
+  if (a.baud !== undefined && a.baud !== 'auto') return { baud: a.baud as number };
+  for (const src of sources) {
+    const lv = lineLevel(src.volts, a) ?? autoLevels(src.volts);
+    const got = autoBaud(levels(src.volts, lv.threshold, lv.hysteresis, a.inverted === true), src.dt);
+    if (got) return { baud: got.baud, measured: Math.round(got.measured), measured_on: src.line };
+  }
+  return { error: `Auto baud: too few edges on ${sources.map((s) => s.line).join(' or ')}. Give baud, or check the source and that the line carries traffic.` };
+}
+
+// A line's level: Auto (null) unless the agent gave one; a missing half comes from the signal.
+export function lineLevel(volts: ArrayLike<number>, a: Args): Level | null {
+  if (a.threshold_v === undefined && a.hysteresis_v === undefined) return null;
+  const auto = autoLevels(volts);
+  return { threshold: (a.threshold_v as number | undefined) ?? auto.threshold, hysteresis: (a.hysteresis_v as number | undefined) ?? auto.hysteresis };
+}
+
+const hex = (bytes: number[]) => bytes.map((b) => b.toString(16).padStart(2, '0')).join(' ');
+
+export function lineView(r: LineResult, bits: number, max: number) {
+  return {
+    line: r.line, bytes_total: r.bytes.length, errors: r.errors, note: r.note, samples_per_bit: +r.spb.toFixed(2),
+    level: r.level, auto_level: r.auto, record_s: r.duration,
+    bytes: r.bytes.slice(0, max).map((b) => ({ t: b.t, hex: fmtByte(b.value, bits, false), ...(b.err ? { err: b.err } : {}) })),
+  };
+}
+
+// Telegrams, at most `max` of them, with their total.
+export function packetsView(packets: Packet[], max: number) {
+  return {
+    total: packets.length,
+    packets: packets.slice(0, max).map((k) => ({
+      t: k.t, line: k.line, kind: k.kind, name: k.name, detail: k.detail, check: k.check, ...(k.err ? { err: k.err } : {}), bytes: hex(k.bytes),
+    })),
+  };
+}
+
+// ---------------------------------------------------------------- open_capture
+
+const PACKETS_MAX = 500;
+const isProto = (p: string | undefined): p is ProtoId => p === 'tsl4' || PROTOCOLS.some((x) => x.id === p);
+
+// A byte capture file (src/protocol/capture.ts) read back: its header, the bytes per line and, with a
+// protocol (the argument, else the one the file names), the telegrams at the file's line rate.
+export function captureView(text: string, name: string, protocol?: string) {
+  const c = fromCapture(text.replace(/^\uFEFF/, ''));
+  if ('error' in c) return c;
+  const proto = protocol ?? c.meta.protocol;
+  const baud = c.meta.lines.find((l) => l.baud)?.baud;
+  const perLine = Object.fromEntries(c.meta.lines.map((l) => [l.name, c.bytes.filter((b: SerialByte) => b.line === l.name).length]));
+  const base = { name, meta: c.meta, bytes: c.bytes.length, bytes_per_line: perLine };
+  if (proto === undefined) return { ...base, protocol: null, note: 'The file names no protocol: call again with protocol to read its telegrams.' };
+  if (!isProto(proto)) return { error: `Unknown protocol "${proto}": one of ${PROTOCOLS.map((p) => p.id).join(', ')}` };
+  return { ...base, protocol: proto, ...packetsView(interpret(proto, c.bytes, baud), PACKETS_MAX) };
 }
