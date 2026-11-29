@@ -69,7 +69,9 @@ install, no backend. Your data never leaves your machine.
   reply times and byte gaps are checked against the 9 ms / 10 ms protocol limits. VISCA commands
   are paired with their ACK and Completion per camera and socket (also on one shared RS-485
   line), with reply times, missing replies and error replies such as Command buffer full. RDM discovery
-  answers (no BREAK) are split off and their UID decoded; collisions show as such. A Pelco-P
+  answers (no BREAK) are split off and their UID decoded; collisions show as such. TSL UMD
+  traffic builds a bus table, one row per display address with tally lamps, text and recent
+  changes highlighted. A Pelco-P
   stream opened as Pelco-D gets a hint and a one-click switch.
   Paste hex to try it without a device.
 - **A workbench for undocumented links:** telegram lengths, a field map per shape, a checksum
