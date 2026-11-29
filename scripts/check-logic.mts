@@ -2543,12 +2543,13 @@ for (const [s, want, what] of [
   assert.equal(hexBaud({ pasted: false, captureBaud: 9600, liveBaud: 38400 }), 9600, 'hexBaud: streams with a capture -> capture baud');
   assert.equal(hexBaud({ pasted: false, liveBaud: 38400, protoDefault: 9600 }), 38400, 'hexBaud: live streams -> live baud');
   checks += 5;
-  // The wrong rate shows: Sony 9-pin pasted hex read at the live 9600 instead of its 38400 default
-  // would give other byte gaps; interpret() with the hexBaud result matches interpret() with none.
+  // Pasted hex carries frame numbers, not times: every byte of a `|` group shares one t and the
+  // groups count up, so no line rate is a real gap for it. Hence no live rate, at any rate.
   const sonyHex = parseHex('20 01 21 | 10 01 11');
   assert.ok('bytes' in sonyHex);
-  assert.deepEqual(interpret('sony9', sonyHex.bytes, hexBaud({ pasted: true, liveBaud: 9600 })), interpret('sony9', sonyHex.bytes), 'hexBaud: pasted Sony hex decodes as with no rate');
-  checks++;
+  assert.deepEqual(sonyHex.bytes.map((b) => b.t), [0, 0, 0, 1, 1, 1], 'parseHex: pasted bytes are timed by frame, not by wire');
+  for (const liveBaud of [9600, 31250, 38400, 250000]) assert.equal(hexBaud({ pasted: true, liveBaud }), undefined, `hexBaud: pasted ignores live ${liveBaud}`);
+  checks += 2;
 
   // Every bundled example opens as the panel opens it (src/examples.ts uses import.meta.glob, which
   // node lacks: read the same files here) and holds bytes.
