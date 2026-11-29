@@ -21,7 +21,7 @@ import { ALGOS, analyze, clusters, csvField, diffCaptures, diffEmpty, exportCsv,
 import { parseHex, PASTE_LINE } from '../src/protocol/hex.ts';
 import { CAPTURE_FORMAT, CAPTURE_VERSION, captureLines, fromCapture, openCapture, toCapture } from '../src/protocol/capture.ts';
 import { noPortText } from '../src/link.ts';
-import { CATALOG, generatorGate, isWrite, pressKeyGate, scpiAllowed, validate, writesBlocked } from '../src/mcp/tools.ts';
+import { CATALOG, generatorGate, isWrite, pressKeyGate, scpiAllowed, scpiParts, validate, writesBlocked } from '../src/mcp/tools.ts';
 import { downsample, frameSummary, logDone, logStats, rangeIndex, scopeEdit, scopeView, toBase64 } from '../src/mcp/shape.ts';
 import { agentActive, LOG_MAX, SEEN_MS, withEntry, type AgentLogEntry } from '../src/mcp/state.ts';
 import { xZoomed } from '../src/zoom.ts';
@@ -3040,6 +3040,18 @@ for (const [type, volts, junction, what] of [
     }
   }
   checks += DENIED.length * 8;
+  // The firmware parser carries the path across ';' (scpi/parser.cpp): a short part after one resolves
+  // under the previous header, so it is checked with that path too.
+  for (const c of ['SYST:REM?;KEY REL,3000', 'SYST:REM ON;MODE DMM', 'MMEM:CAT? "LOGS",0;DEL "LOGS/A.CSV"', 'SYST:VERS?;REC', 'SYST:REM ON;CAL:FACT?', 'SOUR:FUNC SIN;:OUTP ON']) {
+    assert.match(scpi(c, true), /^refused: /, `scpiAllowed: ${c} is refused (inherited path)`);
+  }
+  assert.deepEqual(scpiParts('SYST:REM?;KEY REL;:TIM:SCAL?;*CLS;OFFS 0').map((p) => p.header), ['SYST:REM', 'SYST:KEY', 'TIM:SCAL', '*CLS', 'TIM:OFFS'], 'scpiParts: path inheritance, root colon and common commands');
+  // A '?' in the argument does not make a query, and ';' inside quotes does not split.
+  assert.match(scpi('SYST:KEY REL,3000?', true), /^refused: /, 'scpiAllowed: SYST:KEY with a ? in its argument is a write');
+  assert.equal(scpi('MMEM:DATA? "LOGS/A;B.CSV"'), 'query', 'scpiAllowed: a quoted ; stays in the argument');
+  assert.equal(scpi('TIM:SCAL 0.001;OFFS 0', true), 'write', 'scpiAllowed: an inherited harmless write');
+  assert.equal(isWrite('scpi', { command: 'SYST:KEY F1,3000?' }), true, 'isWrite: a ? in the argument is still a write');
+  checks += 12;
 
   assert.deepEqual(['scope_settings', 'scope_settings', 'scpi', 'scpi', 'set_mode', 'dmm_read', 'interpret'].map((n, i) => isWrite(n, [{ action: 'get' }, { action: 'set' }, { command: '*IDN?' }, { command: 'RUN' }, { mode: 'dmm' }, {}, {}][i])),
     [false, true, false, true, true, false, false], 'isWrite: reads and writes');
