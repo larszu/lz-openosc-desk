@@ -23,7 +23,7 @@ const HARM_NOTE: Record<HarmonicNote, string> = {
   'adc-floor': 'ENOB above 7 bits measures the scope, not the signal: an ideal 8-bit ADC reaches 49.9 dB SINAD.',
 };
 const LTC_NOTE: Record<LtcNote, string> = {
-  'no-signal': 'No signal: too few transitions in the record.',
+  'no-signal': 'No signal: too few transitions in the record, or a swing of only a few ADC steps (lower volts/div).',
   slow: 'Too few samples per bit cell (need about 10): use a faster timebase.',
   'no-biphase': 'No biphase-mark pattern: is this LTC? Check the channel and its level.',
   'no-sync': 'No sync word found: the record must cover at least one whole frame (40 ms at 25 fps).',
@@ -102,7 +102,7 @@ function HarmonicsTab({ f, win, setWin }: { f: Frame; win: FftWindow; setWin: (w
           <div className="grid grid-cols-[auto_auto] content-start gap-x-4 gap-y-1 font-mono text-xs">
             <M l="Fundamental" v={fmtHz(h.f0)} />
             <M l="Level" v={`${fmtVolt(h.a1)} pk`} />
-            <M l="THD" v={`${pct(h.thdPct)} (${db(h.thdDb)})`} hint="Harmonics 2…n over the fundamental" />
+            <M l="THD" v={Number.isFinite(h.thdPct) ? `${pct(h.thdPct)} (${db(h.thdDb)})` : '—'} hint="Harmonics 2…n over the fundamental" />
             <M l="THD+N" v={pct(h.thdnPct)} hint="Everything but DC and the fundamental, over the fundamental" />
             <M l="SINAD" v={db(h.sinadDb)} />
             <M l="ENOB" v={`${h.enob.toFixed(2)} bit`} hint="(SINAD − 1.76) / 6.02" />

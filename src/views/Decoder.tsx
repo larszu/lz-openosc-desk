@@ -2,7 +2,7 @@ import { clsx } from 'clsx';
 import { Download, HardDrive, Info, Loader2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { fmtHz, fmtTime } from '../device';
-import { decodeStreams, lineRoles, resultKey, statusHint, type DecodeCsv, type DecodeEvent, type DecodeResult } from '../decode/devcsv';
+import { csvBaud, decodeStreams, lineRoles, resultKey, statusHint, type DecodeCsv, type DecodeEvent, type DecodeResult } from '../decode/devcsv';
 import * as io from '../io';
 import { useDev } from '../store';
 import { Btn, Empty, Panel, Stat } from '../ui';
@@ -38,7 +38,7 @@ export function Decoder() {
 // The decoded bytes read as a broadcast protocol; memoised so the panel only re-parses on a new record.
 function Protocols({ csv }: { csv: DecodeCsv }) {
   const streams = useMemo(() => decodeStreams(csv), [csv]);
-  return <ProtocolPanel streams={streams} />;
+  return <ProtocolPanel streams={streams} baud={csvBaud(csv)} />;
 }
 
 const COUNTERS = [['Events', 'events'], ['Lost', 'lost'], ['Dropped', 'dropped'], ['Overflows', 'overflows'], ['Clipped', 'clipped']] as const;

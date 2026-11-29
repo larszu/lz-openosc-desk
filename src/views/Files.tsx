@@ -2,7 +2,7 @@ import { clsx } from 'clsx';
 import { Download, FileArchive, Info, Loader2, RefreshCw, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type uPlot from 'uplot';
-import { decodeStreams, lineRoles, parseDecodeCsv, type DecodeCsv } from '../decode/devcsv';
+import { csvBaud, decodeStreams, lineRoles, parseDecodeCsv, type DecodeCsv } from '../decode/devcsv';
 import type { Frame } from '../dsp';
 import { FW, fmtTime, fmtVolt, fwHas } from '../device';
 import { fileKind, fmtBytes, FOLDERS, parseDeviceScopeCsv, parseSessionCsv, type FileEntry, type FileKind, type Folder, type Session } from '../files';
@@ -250,7 +250,7 @@ function DecodePreview({ csv: parsed }: { csv: DecodeCsv }) {
   return (
     <div className="space-y-2">
       <p className="text-xs text-muted">{parsed.protocol || 'Decoder'} · {parsed.events.length} events · {lineRoles(parsed.meta).join('; ')}</p>
-      <ProtocolPanel streams={streams} />
+      <ProtocolPanel streams={streams} baud={csvBaud(parsed)} />
     </div>
   );
 }

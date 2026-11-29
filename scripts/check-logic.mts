@@ -10,7 +10,7 @@ import { dmmDiff } from '../src/io/dmm.ts';
 import { genDiff } from '../src/io/gen.ts';
 import { initialTheme, THEMES, unsavedData, useDev } from '../src/store.ts';
 import { decimate, flushPlan, Recording, REC_MAX } from '../src/recording.ts';
-import { eventBytes, lineRoles, parseDecodeCsv, parseDecodeResult, saveState } from '../src/decode/devcsv.ts';
+import { csvBaud, eventBytes, lineRoles, parseDecodeCsv, parseDecodeResult, saveState } from '../src/decode/devcsv.ts';
 import { autoBaud, autoLevels, decodeLine, decodeUart, differential, fmtByte, levels, lineSources, samplesPerBit, slowNote, type UartCfg } from '../src/decode/uart.ts';
 import type { SerialByte } from '../src/decode/bytes.ts';
 import { dmxSlots, parseDmx } from '../src/protocol/dmx.ts';
@@ -1016,7 +1016,9 @@ for (const [s, want, what] of [
   assert.ok(db.every((b, i) => !i || b.t > db[i - 1].t), 'v3: byte times increase across the CONT row');
   near(db[4].t - db[1].t, 3 * 44e-6, 1e-12, 'v3: slot 3 is three slot times after the START code');
   assert.deepEqual([dmx.events[1].cont, dmx.events[1].dmxSlots, dmx.events[0].dmxSlots], [true, 3, null], 'v3: cont and dmx_slots');
-  checks += 3;
+  // A DMX file opened in the workbench must split at 250 kbaud, not at the picker's 9600.
+  assert.deepEqual([csvBaud(dmx), csvBaud(uart)], [250_000, undefined], 'csvBaud: DMX512 is fixed, UART files carry no rate');
+  checks += 4;
 
   const res = parseDecodeResult('done,DMX512,3,0,0,0,0,32768,32768,2,13474,1146334648,1072,0x834A0BE5,0x7AF1BF07,100000000,31,5');
   assert.deepEqual(res && [res.status, res.events, res.samples, res.sequence, res.fingerprint, res.fsNumerator / res.fsDenominator, res.revision],
@@ -1353,6 +1355,10 @@ for (const [s, want, what] of [
   };
   assert.ok(harmonics(scaled(1.6))!.notes.includes('clipped'), 'harmonics: clipped at the ADC rails from the scale');
   assert.ok(!harmonics(scaled(1))!.notes.includes('clipped'), 'harmonics: inside the rails is not clipped');
+  // The scope's noise at a coarse scale peaks near half the rate: no harmonic fits, so THD is unknown.
+  const lone = harmonics(wave(L, (i) => Math.sin(2 * Math.PI * 0.4 * i) + sigma * gauss()))!;
+  assert.deepEqual([lone.rows.length, Number.isNaN(lone.thdPct), Number.isNaN(lone.thdDb)], [1, true, true], 'harmonics: no harmonic below half the rate gives no THD');
+  checks += 1;
 
   // LTC encoder, independent of the decoder: BCD LSB first, sync 0011 1111 1111 1101, biphase mark.
   type Tc = [h: number, m: number, s: number, f: number];
@@ -1408,7 +1414,13 @@ for (const [s, want, what] of [
   assert.deepEqual(dfBad.frames.map((x) => x.ok), [true, false, false, true], 'LTC drop frame: 00;00 and 00;01 at minute 1 do not exist');
   assert.deepEqual(decodeLtc(wave(48_000, () => gauss())).frames, [], 'LTC: noise gives no frames');
   assert.equal(decodeLtc(ltcRecord(tcs.map((t) => ltcBits(t, false, 0)), 2000, 10_000, 40.5, 500)).note, 'slow', 'LTC: 5 samples per cell is too slow');
-  checks += 12;
+  // Measured on the ZT703S: an open input at 500 mV/div (20 mV a step) swings 3 to 4 steps and crosses
+  // every few samples, which read as 'slow' (4.5 samples a cell at 3.2 MSa/s) before the swing gate.
+  const sc = { yinc: 0.02, zero: 0, yref: 128 };
+  const openInput = { ...wave(32_768, () => sc.yinc * Math.round(0.6 * gauss())), xinc: 1 / 3.2258e6, scale: sc };
+  assert.equal(decodeLtc(openInput).note, 'no-signal', 'LTC: a swing of a few ADC steps is no signal');
+  assert.equal(decodeLtc({ ...rec25, scale: sc }).note, null, 'LTC: a real swing passes the step gate');
+  checks += 14;
 }
 
 // --- Files view: MMEM catalog paging, path quoting, file kinds, capture CSV, DMM session (src/files.ts)
