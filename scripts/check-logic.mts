@@ -1495,7 +1495,32 @@ for (const [s, want, what] of [
   assert.deepEqual([cancel.cams[0].commands, cancel.cams[0].missing, cancel.cams[0].pending, cancel.cams[0].errors['Command canceled']], [2, 0, 0, 1], 'visca timing: cancel answered');
   assert.ok(cmdOf(cancel, 'Pan-tilt Drive').detail.endsWith('ACK 2.0 ms · canceled: Command canceled'), 'visca timing: canceled command marked');
   assert.ok(cmdOf(cancel, 'Command Cancel').detail.endsWith('Command canceled 4.0 ms'), 'visca timing: cancel marked');
-  checks += 3;
+  assert.equal(viscaTimingBad(cancel), false, 'visca timing: an asked-for cancel is not red');
+  checks += 4;
+
+  // A late inquiry answer (after the ACK limit) while a command waits for its ACK: the answer must
+  // not close the command, which then gets its own ACK and Completion.
+  const lateInq = run([
+    ...on('81 09 04 47 FF', 'A', 0), ...on('81 01 04 07 02 FF', 'A', 0.200),
+    ...on('90 50 01 02 03 04 FF', 'B', endAt(0.200, 6) + 0.001), ...on('90 41 FF', 'B', endAt(0.200, 6) + 0.010),
+    ...on('90 51 FF', 'B', endAt(0.200, 6) + 0.050),
+  ]);
+  assert.deepEqual([lateInq.cams[0].missing, lateInq.cams[0].pending], [1, 0], 'visca timing: late inquiry answer leaves the command alone');
+  near(lateInq.cams[0].ack?.median ?? NaN, 0.010, 1e-9, 'visca timing: command ACK after a late inquiry answer');
+  assert.ok(cmdOf(lateInq, 'Zoom Tele').detail.endsWith('ACK 10.0 ms · done 50.0 ms'), 'visca timing: command still paired');
+  // IF_Clear to one camera completes on socket 0 without an ACK.
+  const clr = run([...on('81 01 00 01 FF', 'A', 0), ...on('90 50 FF', 'B', endAt(0, 5) + 0.002)]);
+  assert.deepEqual([clr.cams[0].commands, clr.cams[0].missing, clr.cams[0].pending], [1, 0, 0], 'visca timing: IF_Clear completes without an ACK');
+  // A Syntax error on socket 0 goes to the oldest wait: here the inquiry, not the later command.
+  const syn = run([
+    ...on('81 09 04 47 FF', 'A', 0), ...on('81 01 04 07 02 FF', 'A', endAt(0, 5) + 0.001),
+    ...on('90 60 02 FF', 'B', 0.020), ...on('90 41 FF', 'B', 0.030), ...on('90 51 FF', 'B', 0.060),
+  ]);
+  assert.ok(cmdOf(syn, 'Zoom Position Inquiry').detail.endsWith('error: Syntax error'), 'visca timing: syntax error to the inquiry');
+  assert.deepEqual([syn.cams[0].missing, syn.cams[0].pending], [0, 0], 'visca timing: command after it still paired');
+  // Inquiries only: no 'no ACK' in the line.
+  assert.ok(!viscaTimingLine(inq).includes('no ACK'), 'visca timing: inquiries need no ACK in the line');
+  checks += 6;
 
   // Broadcasts (Address Set and its reply around the chain) are no camera's and never missing.
   const bc = run([...on('88 30 01 FF', 'A', 0), ...on('88 30 02 FF', 'B', 0.010), ...on('81 09 04 00 FF', 'A', 0.020), ...on('90 50 02 FF', 'B', 0.030)]);

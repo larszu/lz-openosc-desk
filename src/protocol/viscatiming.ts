@@ -23,6 +23,8 @@ const VISCA_COMPLETION_TIMEOUT_S = 5;
 
 // Error data bytes (third byte of 9x 6y ee FF) by what they mean for the command waiting.
 const ERR_BUFFER_FULL = 0x03, ERR_CANCELED = 0x04, ERR_NO_SOCKET = 0x05;
+// parseVisca's name for ERR_CANCELED.
+const CANCELED = 'Command canceled';
 
 const NOTE = {
   pasted: 'Reply timing needs captured byte times; pasted hex has none.',
@@ -47,6 +49,8 @@ const cmdCam = (p: Packet) => (ok(p) && p.kind === 'command' && p.bytes[0] >= 0x
 const replyCam = (p: Packet) => (ok(p) && p.bytes[0] >= 0x90 && p.bytes[0] !== 0xFF ? (p.bytes[0] >> 4) - 8 : 0);
 const isInquiry = (p: Packet) => p.bytes[1] === 0x09;
 const isCancel = (p: Packet) => p.bytes.length === 3 && p.bytes[1] >> 4 === 2;
+// IF_Clear to one camera (8x 01 00 01 FF): a command the camera completes on socket 0 without an ACK.
+const isIfClear = (p: Packet) => p.bytes.length === 5 && p.bytes[1] === 0x01 && p.bytes[2] === 0x00 && p.bytes[3] === 0x01;
 
 // One command waiting for its camera. end: when its last byte left the wire.
 type Wait = { p: Packet; end: number };
@@ -73,7 +77,8 @@ const ackText = (w: Wait & { ackT?: number }) => (w.ackT === undefined ? '' : `A
 function expire(c: Cam, t: number) {
   for (const q of [c.waitAck, c.waitInq, c.waitCancel]) {
     while (q.length && q[0].end + VISCA_ACK_TIMEOUT_S < t) {
-      const w = q.shift()!, what = isInquiry(w.p) ? 'reply' : 'ACK';
+      // An inquiry waits for its answer and a Command Cancel for its error reply: neither gets an ACK.
+      const w = q.shift()!, what = isInquiry(w.p) || isCancel(w.p) ? 'reply' : 'ACK';
       c.stats.missing++;
       mark(c, w.p, `no ${what}`, `no ${what} from camera ${c.stats.cam} within ${limitMs(VISCA_ACK_TIMEOUT_S)} of the command's end`);
     }
@@ -104,10 +109,19 @@ function onCompletion(c: Cam, r: Packet, socket: number) {
   const open = c.sockets.get(socket);
   if (socket && open) { c.sockets.delete(socket); done(c, open, r, ackText(open)); return; }
   if (socket) return;
-  // Socket 0: an inquiry's answer, or a command that completes without an ACK (IF_Clear to one
-  // camera answers 9x 50 FF).
-  const w = c.waitInq.shift() ?? c.waitAck.shift();
-  if (w) done(c, w, r, '');
+  // Socket 0: an inquiry's answer, or IF_Clear to one camera (answers 9x 50 FF without an ACK).
+  // Only those: a late inquiry answer must not close a command that still waits for its ACK, or
+  // that command's ACK and Completion would then be dropped as answering nothing.
+  if (c.waitInq.length) { done(c, c.waitInq.shift()!, r, ''); return; }
+  const i = c.waitAck.findIndex((w) => isIfClear(w.p));
+  if (i >= 0) done(c, c.waitAck.splice(i, 1)[0], r, '');
+}
+
+// The longer waiting of two queues' heads, taken off its queue: a Syntax error on socket 0 answers
+// whatever the camera received first, a command or an inquiry.
+function oldest(a: Wait[], b: Wait[]): Wait | undefined {
+  if (!a.length || !b.length) return a.shift() ?? b.shift();
+  return a[0].end <= b[0].end ? a.shift() : b.shift();
 }
 
 function onError(c: Cam, r: Packet, socket: number) {
@@ -127,7 +141,7 @@ function onError(c: Cam, r: Packet, socket: number) {
   // Any other error ends the wait of the command it answers: the one on that socket, else the
   // oldest one waiting.
   if (open && !refused) c.sockets.delete(socket);
-  const w = refused ? c.waitAck.shift() : open ?? c.waitAck.shift() ?? c.waitInq.shift();
+  const w = refused ? c.waitAck.shift() : open ?? oldest(c.waitAck, c.waitInq);
   if (w) fail(c, w, r.name, refused ? 'rejected' : `${ackText(w)}error`);
 }
 
@@ -201,7 +215,9 @@ const msNum = (s: number) => (s * 1000).toFixed(1);
 function camLine(c: ViscaCam): string {
   const parts = [`Camera ${c.cam}: ${c.commands} commands`];
   if (c.inquiries) parts.push(`${c.inquiries} inquiries`);
-  parts.push(c.ack ? `ACK min/median/max ${msNum(c.ack.min)}/${msNum(c.ack.median)}/${ms(c.ack.max)}` : 'no ACK');
+  // Inquiries get no ACK: 'no ACK' only where a command was sent.
+  if (c.ack) parts.push(`ACK min/median/max ${msNum(c.ack.min)}/${msNum(c.ack.median)}/${ms(c.ack.max)}`);
+  else if (c.commands) parts.push('no ACK');
   if (c.completion) parts.push(`done median ${ms(c.completion.median)}`);
   parts.push(`${c.missing} missing`);
   if (c.pending) parts.push(`${c.pending} pending`);
@@ -215,5 +231,7 @@ export function viscaTimingLine(t: ViscaTiming): string {
   return t.cams.length ? t.cams.map(camLine).join(' | ') : t.note ?? '';
 }
 
-// Anything to show in red: a reply that never came, or an error reply.
-export const viscaTimingBad = (t: ViscaTiming) => t.cams.some((c) => c.missing > 0 || Object.keys(c.errors).length > 0);
+// Anything to show in red: a reply that never came, or an error reply. 'Command canceled' is the
+// expected answer to the controller's own Command Cancel, not a fault.
+export const viscaTimingBad = (t: ViscaTiming) =>
+  t.cams.some((c) => c.missing > 0 || Object.keys(c.errors).some((name) => name !== CANCELED));
