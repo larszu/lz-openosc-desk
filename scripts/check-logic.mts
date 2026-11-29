@@ -15,7 +15,7 @@ import { autoBaud, autoLevels, decodeLine, decodeUart, differential, fmtByte, le
 import type { SerialByte } from '../src/decode/bytes.ts';
 import { dmxSlots, parseDmx } from '../src/protocol/dmx.ts';
 import { gapS, hx, telegrams } from '../src/protocol/frame.ts';
-import { ALGOS, analyze, clusters, csvField, exportCsv, exportJson, fieldMap, firstByteStats, huntChecksum, latencyStats, lengthHistogram, lineCount, pairReplies, splitTelegrams } from '../src/protocol/explore.ts';
+import { ALGOS, analyze, clusters, csvField, diffCaptures, diffEmpty, exportCsv, exportJson, fieldMap, firstByteStats, huntChecksum, latencyStats, lengthHistogram, lineCount, pairReplies, splitTelegrams } from '../src/protocol/explore.ts';
 import { parseHex } from '../src/protocol/hex.ts';
 import { interpret, PROTOCOLS } from '../src/protocol/index.ts';
 import { parsePelcoD } from '../src/protocol/pelcod.ts';
@@ -1316,6 +1316,41 @@ for (const [s, want, what] of [
   const abAn = analyze(ab, 9600, '8N1', 2);
   assert.deepEqual(abAn.clusters.map((c) => [c.line, c.len, c.checksums[0]?.algo ?? null, c.checksums[0]?.start ?? null]), [['A', 6, 'sum8', 0], ['B', 6, null, null]], "clusters per line: one side's checksum still holds");
   checks += 1;
+
+  // A/B diff: baseline A is the idle line, B the same line while one button is held.
+  // Pelco-D with a fixed address and varying data bytes, so the hunt finds the sum8 at byte 6.
+  const pd = (cmd2: number, k: number) => { const v = [0x01, 0x00, cmd2, (k * 13) & 0xFF, (k * 7 + 3) & 0xFF]; return [0xFF, ...v, s8(v)]; };
+  const idle = splitTelegrams(stream(Array.from({ length: 10 }, (_, k) => pd(0x00, k))), 9600);
+  assert.ok(diffEmpty(diffCaptures(idle, idle)), 'diff: the same capture as A and B differs in nothing');
+  const newTel = [0x42, 1, 2, 3, 4, 5];
+  const withNew = splitTelegrams([...stream(Array.from({ length: 10 }, (_, k) => pd(0x00, k))), ...stream([newTel, newTel, newTel], 'A', 0.02)], 9600);
+  const dn = diffCaptures(idle, withNew);
+  assert.deepEqual([dn.onlyB.map((c) => [c.len, c.count, c.example]), dn.onlyA.length, dn.changed.length], [[[6, 3, newTel]], 0, 0], 'diff: a new 6-byte telegram only in B');
+  const pressed = splitTelegrams(stream(Array.from({ length: 10 }, (_, k) => pd(0x20, k))), 9600);
+  const dp2 = diffCaptures(idle, pressed);
+  assert.deepEqual(dp2.changed.map((c) => c.offsets.map((o) => [o.offset, o.aValues, o.bValues, o.added, o.removed])), [[[3, [0x00], [0x20], [0x20], [0x00]]]],
+    'diff: Pelco-D command 2 changed; sync, address and the sum8 at byte 6 are not reported');
+  // A sequence number with different start values in A and B: differs in value, not in meaning.
+  const ctr = (start: number) => splitTelegrams(stream(Array.from({ length: 10 }, (_, k) => [0xAA, (start + k) & 0xFF, 0x01])), 9600);
+  assert.ok(diffEmpty(diffCaptures(ctr(0x10), ctr(0xF8))), 'diff: a counter byte is not reported');
+  // Rates: one cluster at 10 Hz in A, at 30 Hz (reported) or 12 Hz (jitter range, not) in B.
+  const poll = (hz: number) => Array.from({ length: hz }, (_, k) => [0x30, 0x01, 0x02].map((value, i) => ({ t: k / hz + i * BYTE, value, line: 'A' })));
+  const atHz = (hz: number) => splitTelegrams(poll(hz).flat(), 9600);
+  const r30 = diffCaptures(atHz(10), atHz(30), { durA: 1, durB: 1 });
+  assert.deepEqual([r30.rate.map((r) => [r.len, r.rateA, r.rateB, r.ratio]), r30.changed.length], [[[3, 10, 30, 3]], 0], 'diff: 10 Hz -> 30 Hz is a rate change');
+  assert.ok(diffEmpty(diffCaptures(atHz(10), atHz(12))), 'diff: 10 Hz -> 12 Hz is jitter, from the telegram times');
+  assert.deepEqual(diffCaptures(atHz(10), atHz(30)).rate.length, 1, 'diff: rate from the telegram times');
+  const one = splitTelegrams(stream([[0x30, 0x01, 0x02]]), 9600);
+  assert.deepEqual([diffCaptures(one, atHz(30)).rate.length, diffCaptures(one, atHz(30)).changed.length], [0, 0], 'diff: a single telegram spans nothing, no rate');
+  const pasteOf = (n: number) => { const r = parseHex(Array(n).fill('30 01 02').join(' | ')); return splitTelegrams('bytes' in r ? r.bytes : [], 9600); };
+  assert.deepEqual([pasteOf(3).length, diffCaptures(pasteOf(3), pasteOf(9)).rate.length], [3, 0], 'diff: pasted hex has no times, no rate');
+  // Export: diff written last with hex examples; without one the output is unchanged.
+  const anIdle = analyze(withNew, 9600, '8N1', 1);
+  const plain = exportJson(anIdle, withNew), withDiff = JSON.parse(exportJson(anIdle, withNew, dn));
+  assert.deepEqual([withDiff.diff.onlyB[0].example, Object.keys(JSON.parse(plain)).includes('diff')], ['42 01 02 03 04 05', false], 'export: diff in the JSON, none without a baseline');
+  const { diff: _d, ...rest } = withDiff;
+  assert.equal(JSON.stringify(rest, null, 2), plain, 'export: without a diff byte-identical to the rest of the export');
+  checks += 11;
 }
 
 // --- analyses: distortion, ripple and LTC on synthetic records with known answers -------------

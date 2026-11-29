@@ -3,7 +3,8 @@
 // telegram: "FF 01 00 | FF 02 00" is two of them.
 import type { SerialByte } from '../decode/bytes';
 
-const PASTE_LINE = 'paste';
+// Exported for the A/B diff: a pasted capture's times are part numbers, not seconds.
+export const PASTE_LINE = 'paste';
 // Pasted bytes carry no timing. Each |-separated part gets its own second, far above any idle gap
 // (gapS at 300 baud is 0.1 s), so the shared gap rule of frame.ts cuts exactly there; bytes of one
 // part share their time and never split.
