@@ -21,6 +21,7 @@ import { parseHex } from '../src/protocol/hex.ts';
 import { noPortText } from '../src/link.ts';
 import { interpret, PROTOCOLS } from '../src/protocol/index.ts';
 import { parsePelcoD } from '../src/protocol/pelcod.ts';
+import { parsePelcoP, pelcoPHint } from '../src/protocol/pelcop.ts';
 import { parseSony9 } from '../src/protocol/sony9.ts';
 import { parseTsl, parseTsl5 } from '../src/protocol/tsl.ts';
 import { parseVisca } from '../src/protocol/visca.ts';
@@ -1142,6 +1143,39 @@ for (const [s, want, what] of [
   assert.deepEqual(parsePelcoD(sb('00 12 FF 02 00 08 00 3F 49')).map((q) => [q.name, q.check]), [['Unknown', 'bad'], ['Up', 'ok']], 'pelco resync on 0xFF');
   checks += 5;
 
+  // Pelco-P: STX A0, address (0-based), data 1..4, ETX AF, XOR of bytes 0..6. The checksum is
+  // computed here, never typed, so a fixture cannot agree with a wrong decoder by construction.
+  const pp = (addr: number, d1: number, d2: number, d3: number, d4: number, mutate = (v: number[]) => v) => {
+    const v = [0xA0, addr, d1, d2, d3, d4, 0xAF];
+    return hexOf(mutate([...v, v.reduce((a, b) => a ^ b, 0)]));
+  };
+  // The manual's own example: SET PRESET 32 at address 1 is A0 00 00 03 00 20 AF 2C.
+  assert.equal(pp(0, 0, 0x03, 0, 0x20), 'A0 00 00 03 00 20 AF 2C', 'pelco-p: XOR matches the manual example');
+  p = one(parsePelcoP(sb(pp(0, 0, 0x04, 0x1F, 0))), 'pelco-p left');
+  assert.deepEqual([p.name, p.kind, p.detail, p.check], ['Pan Left', 'command', 'camera 1 (address 0) · pan speed 0x1F', 'ok'], 'pelco-p pan left with speed');
+  assert.equal(one(parsePelcoP(sb(pp(1, 0, 0x02, 0x10, 0))), 'pelco-p right').detail, 'camera 2 (address 1) · pan speed 0x10', 'pelco-p pan right, address 1 = camera 2');
+  assert.equal(one(parsePelcoP(sb(pp(0, 0, 0x08, 0, 0x20))), 'pelco-p up').detail, 'camera 1 (address 0) · tilt speed 0x20', 'pelco-p tilt up speed 0x20');
+  p = one(parsePelcoP(sb(pp(0, 0, 0x0C, 0x40, 0x3F))), 'pelco-p turbo');
+  assert.deepEqual([p.name, p.detail], ['Pan Left + Tilt Up', 'camera 1 (address 0) · pan speed turbo · tilt speed 0x3F'], 'pelco-p pan turbo 0x40');
+  assert.equal(one(parsePelcoP(sb(pp(0, 0x41, 0, 0, 0))), 'pelco-p d1').name, 'Focus Far + Camera On', 'pelco-p data 1 bits');
+  p = one(parsePelcoP(sb(pp(2, 0, 0x07, 0, 0x05))), 'pelco-p goto');
+  assert.deepEqual([p.name, p.detail], ['Go To Preset', 'camera 3 (address 2) · preset 5'], 'pelco-p go to preset: argument in data 4');
+  assert.equal(one(parsePelcoP(sb(pp(0, 0, 0x07, 0, 0x21))), 'flip').name, 'Flip', 'pelco-p go to preset 0x21 = Flip');
+  assert.equal(one(parsePelcoP(sb(pp(0, 0, 0x45, 1, 2))), 'ext').detail, 'camera 1 (address 0) · data 0x01 0x02', 'pelco-p unknown extended stays raw');
+  assert.equal(one(parsePelcoP(sb(pp(0, 0, 0x45, 1, 2))), 'ext').name, 'Extended 0x45', 'pelco-p unknown extended name');
+  assert.equal(one(parsePelcoP(sb(pp(0, 0, 0, 0, 0))), 'stop').name, 'Stop', 'pelco-p all zero = Stop');
+  p = one(parsePelcoP(sb(pp(0, 0, 0x04, 0x1F, 0, (v) => [...v.slice(0, 7), v[7] ^ 1]))), 'pelco-p bad');
+  assert.deepEqual([p.name, p.check, p.err], ['Pan Left', 'bad', 'checksum error'], 'pelco-p wrong XOR');
+  p = one(parsePelcoP(sb(pp(0, 0, 0x04, 0x1F, 0, (v) => [...v.slice(0, 6), 0xAE, v[7]]))), 'pelco-p no etx');
+  assert.deepEqual([p.check, p.err], ['bad', 'no ETX'], 'pelco-p missing ETX');
+  const lost = pp(0, 0, 0x04, 0x1F, 0, (v) => [...v.slice(0, 3), ...v.slice(4)]);
+  assert.deepEqual(parsePelcoP(sb(`${lost} ${pp(0, 0, 0x08, 0, 0x20)}`)).map((q) => [q.name, q.check]), [['Unknown', 'bad'], ['Tilt Up', 'ok']], 'pelco-p resync after a lost byte');
+  const pBytes = sb(`${pp(0, 0, 0x04, 0x1F, 0)} ${pp(0, 0, 0, 0, 0)}`);
+  assert.deepEqual([pelcoPHint(pBytes), pelcoPHint(sb('FF 01 00 04 20 00 25 FF 01 00 00 00 00 01')), pelcoPHint(sb(pp(0, 0, 0x04, 0x1F, 0)))], [true, false, false],
+    'pelco-p hint: two A0 … AF frames yes, Pelco-D no, one frame not enough');
+  assert.equal(pelcoPHint(sb(`${pp(0, 0, 0x07, 0, 0xFF)} ${pp(0, 0, 0x03, 0, 0x5F)}`)), true, 'pelco-p hint: a 0xFF data byte is not Pelco-D');
+  checks += 18;
+
   // TSL UMD
   const text = (s: string) => [...s.padEnd(16)].map((c) => c.charCodeAt(0).toString(16)).join(' ');
   p = one(parseTsl(sb(`81 03 ${text('CAM 1')}`)), 'tsl31');
@@ -1181,7 +1215,7 @@ for (const [s, want, what] of [
 
   // Dispatch, paste, table
   assert.equal(interpret('tsl4', sb(`81 03 ${text('X')}`))[0].proto, 'tsl31', 'interpret tsl4 uses the 3.1/4.0 decoder');
-  assert.deepEqual(PROTOCOLS.map((q) => q.id), ['sony9', 'visca', 'pelcod', 'tsl31', 'tsl5', 'dmx'], 'protocol list');
+  assert.deepEqual(PROTOCOLS.map((q) => q.id), ['sony9', 'visca', 'pelcod', 'pelcop', 'tsl31', 'tsl5', 'dmx'], 'protocol list');
   assert.deepEqual(parseHex('0x20,01 2101'), { bytes: [0x20, 0x01, 0x21, 0x01].map((value) => ({ t: 0, value, line: 'paste' })) }, 'paste hex forms');
   assert.deepEqual(parseHex('20 1'), { error: 'not hex bytes: 1' }, 'paste hex: odd digits');
   checks += 4;

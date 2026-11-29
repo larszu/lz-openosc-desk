@@ -24,7 +24,7 @@ Teardown: [Kerry Wong](http://www.kerrywong.com/2024/05/11/teardown-pictures-of-
 | DMX512 senden | begrenzt | AWG bei 250 kS/s = 1 Punkt pro Bit → Break, MAB, Start und **~89 Kanäle**, dazu ein RS-485-Treiber (MAX3485) |
 | RS-422 / RS-485, eine Richtung | ja | Decoder „RS-485“, CH1 − CH2, Parität einstellbar |
 | RS-422, beide Richtungen | ja (App) | je eine Leitung pro Richtung gegen Signalmasse, Dekodierung in der App aus den Rohdaten |
-| Sony 9-Pin, VISCA, TSL UMD, Pelco-D | ja (App) | Protokollschicht auf den UART-Bytes |
+| Sony 9-Pin, VISCA, TSL UMD, Pelco-D, Pelco-P | ja (App) | Protokollschicht auf den UART-Bytes |
 | Befehle senden (9-Pin, VISCA) | begrenzt | AWG + Treiber, nur als Endlosschleife: gut für Status-Polling, nicht für Einzelbefehle |
 | LTC-Timecode | ja (App) | Biphase-Mark bei 1–2,4 kHz, Dekodierung in der App |
 | Black Burst / Tri-Level | grob | Pulsbreite und Pegel ja; Tri-Level-Flanke, Burst-Phase, SCH und Jitter **nein** (zu langsam) |
