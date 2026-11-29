@@ -1,0 +1,69 @@
+name: Upstream sync
+
+# Brings in everything new from Fyfar/openosc-panel every day. A clean merge that passes the same
+# gates as ci.yml goes straight to main; a conflict or a red gate opens a priority backlog issue,
+# which the agent loop resolves.
+on:
+  schedule:
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - name: Fetch upstream
+        id: fetch
+        run: |
+          git remote add upstream https://github.com/Fyfar/openosc-panel.git
+          git fetch --no-tags upstream main
+          new=$(git rev-list --count HEAD..upstream/main)
+          echo "new=$new" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse --short upstream/main)" >> "$GITHUB_OUTPUT"
+          echo "upstream commits not in main: $new"
+      - name: Merge
+        id: merge
+        if: steps.fetch.outputs.new != '0'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git merge --no-ff --no-edit -m "Merge upstream Fyfar/openosc-panel ${{ steps.fetch.outputs.sha }}" upstream/main; then
+            echo "clean=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "clean=false" >> "$GITHUB_OUTPUT"
+            git diff --name-only --diff-filter=U > conflicts.txt
+            git merge --abort
+          fi
+      - name: Gates
+        id: gates
+        if: steps.merge.outputs.clean == 'true'
+        continue-on-error: true
+        run: npm ci && npm run build && npm run check && npx fallow
+      - name: Push to main
+        if: steps.merge.outputs.clean == 'true' && steps.gates.outcome == 'success'
+        run: git push origin HEAD:main
+      - name: Ask the agent loop for help
+        if: steps.fetch.outputs.new != '0' && (steps.merge.outputs.clean == 'false' || steps.gates.outcome == 'failure')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="Upstream sync: Fyfar/openosc-panel ${{ steps.fetch.outputs.sha }}"
+          if [ "${{ steps.merge.outputs.clean }}" = false ]; then why="Merge conflicts in:"; files=$(sed 's/^/- `/; s/$/`/' conflicts.txt); else why="The merge is clean but a gate (build, check or fallow) failed: see ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"; files=""; fi
+          body=$(printf '%s\n%s\n\nMerge `upstream/main` (https://github.com/Fyfar/openosc-panel) into `main`, keep every feature of both sides, run the gates, merge when CI is green. %s new upstream commits.' "$why" "$files" "${{ steps.fetch.outputs.new }}")
+          gh label create upstream-sync -c 5319E7 -d "Merge from Fyfar/openosc-panel" 2>/dev/null || true
+          existing=$(gh issue list -l upstream-sync --state open --json number -q '.[0].number')
+          if [ -n "$existing" ]; then gh issue edit "$existing" --title "$title" --body "$body"; else gh issue create -l upstream-sync -l backlog -l priority --title "$title" --body "$body"; fi
