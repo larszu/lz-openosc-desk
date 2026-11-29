@@ -7,6 +7,7 @@ import { EXAMPLES } from '../examples';
 import { captureFirmware, hexBaud } from '../offline';
 import { captureLines, openCapture, toCapture } from '../protocol/capture';
 import { dmxSlots } from '../protocol/dmx';
+import { WATCH_MAX } from '../protocol/dmxwatch';
 import { hexOf } from '../protocol/frame';
 import { parseHex } from '../protocol/hex';
 import { TC_RATES, timecodeTrack, type TcRate } from '../protocol/sony9tc';
@@ -18,6 +19,7 @@ import { interpret, PROTOCOLS } from '../protocol';
 import type { Packet, PacketKind } from '../protocol/types';
 import { useDev } from '../store';
 import { Btn, Panel, Select } from '../ui';
+import { DmxWatch } from './DmxWatch';
 import { ExploreSection } from './ExploreSection';
 import { RdmTable } from './RdmTable';
 import { PelcoTable } from './PelcoTable';
@@ -284,25 +286,39 @@ function ViscaTimingLine({ timing }: { timing: ViscaTiming | null }) {
 }
 
 // The universe as the last NULL-START packet left it; slots that changed against the packet
-// before are highlighted, slots the packet did not carry are dimmed.
+// before are highlighted, slots the packet did not carry are dimmed. A click on a slot watches it
+// over time (DmxWatch below), up to WATCH_MAX at once; watched slots carry a ring.
 function DmxGrid({ packets }: { packets: Packet[] }) {
   const u = useMemo(() => dmxSlots(packets), [packets]);
+  const [watch, setWatch] = useState<number[]>([]);
+  const [pairs, setPairs] = useState<Set<number>>(() => new Set());
   if (!u) return <p className="text-xs text-muted">No NULL-START (dimmer) packet yet.</p>;
+  const toggle = (n: number) => setWatch((w) => (w.includes(n) ? w.filter((x) => x !== n) : w.length < WATCH_MAX ? [...w, n] : w));
+  const pair = (n: number, on: boolean) => setPairs((p) => { const q = new Set(p); if (on) q.add(n); else q.delete(n); return q; });
+  const full = watch.length >= WATCH_MAX;
   return (
     <div className="space-y-2">
       <p className="text-xs text-muted">
         {u.count} slots · {u.rate === null ? 'refresh rate needs two packets' : `${u.rate.toFixed(1)} packets/s`} · {u.changed.size} changed
+        {full && ` · watching ${WATCH_MAX}, the most at once`}
       </p>
       <div className="grid grid-cols-[repeat(auto-fill,minmax(2.5rem,1fr))] gap-px rounded-md border border-border bg-border">
-        {Array.from({ length: 512 }, (_, k) => (
-          <div key={k} title={`Slot ${k + 1}`} className="bg-canvas">
-            <div className={clsx('px-1 py-0.5 text-center font-mono leading-tight', u.changed.has(k + 1) && 'bg-amber/20', k >= u.count && 'opacity-30')}>
-              <div className="text-[9px] text-muted">{k + 1}</div>
-              <div className="text-[11px] text-fg tabular-nums">{k < u.count ? u.slots[k] : '–'}</div>
-            </div>
-          </div>
-        ))}
+        {Array.from({ length: 512 }, (_, k) => {
+          const on = watch.includes(k + 1);
+          return (
+            <button
+              key={k} type="button" title={`Slot ${k + 1}${on ? ' · watched, click to stop' : full ? '' : ' · click to watch'}`}
+              className={clsx('bg-canvas', on && 'relative z-10 ring-2 ring-accent ring-inset')} onClick={() => toggle(k + 1)}
+            >
+              <div className={clsx('px-1 py-0.5 text-center font-mono leading-tight', u.changed.has(k + 1) && 'bg-amber/20', k >= u.count && 'opacity-30')}>
+                <div className="text-[9px] text-muted">{k + 1}</div>
+                <div className="text-[11px] text-fg tabular-nums">{k < u.count ? u.slots[k] : '–'}</div>
+              </div>
+            </button>
+          );
+        })}
       </div>
+      <DmxWatch packets={packets} slots={watch} pairs={pairs} onPair={pair} onRemove={toggle} />
     </div>
   );
 }

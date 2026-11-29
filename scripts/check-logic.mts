@@ -15,6 +15,7 @@ import { dmxTiming, pairLevels, phyCheck, phyValue, serialLine, type PhyRow } fr
 import { autoBaud, autoLevels, decodeLine, decodeUart, differential, fmtByte, levels, lineSources, samplesPerBit, slowNote, type UartCfg } from '../src/decode/uart.ts';
 import type { SerialByte } from '../src/decode/bytes.ts';
 import { dmxSlots, parseDmx } from '../src/protocol/dmx.ts';
+import { dmxGlitches, dmxWatch, WATCH_MAX } from '../src/protocol/dmxwatch.ts';
 import { gapS, hexOf, hx, telegrams } from '../src/protocol/frame.ts';
 import { ALGOS, analyze, clusters, csvField, diffCaptures, diffEmpty, exportCsv, exportJson, fieldMap, firstByteStats, huntChecksum, latencyStats, lengthHistogram, lineCount, pairReplies, splitTelegrams } from '../src/protocol/explore.ts';
 import { parseHex, PASTE_LINE } from '../src/protocol/hex.ts';
@@ -1275,6 +1276,34 @@ for (const [s, want, what] of [
   near(dmxSlots(timed)!.rate!, 40, 1e-9, 'dmx refresh rate from BREAK times');
   assert.equal(parseDmx(sb('10 20 BRK 00 05'))[0].err, 'no BREAK before these bytes', 'dmx: bytes before the first BREAK');
   checks += 6;
+
+  // DMX slot watch: one point per good NULL-START packet; times from the BREAKs, part numbers dropped.
+  const dmxT = (...ps: string[]) => parseDmx(ps.flatMap((h, i) => sb(h, 'A', i * 0.025, 1e-4)));
+  let dw = dmxWatch(dmxT('BRK 00 10 20 30', 'BRK 00 11 21 31', 'BRK 00 12 22 32'), [1, 3], new Set());
+  assert.deepEqual([dw.untimed, dw.series.map((s) => [s.slot, s.v])], [false, [[1, [0x10, 0x11, 0x12]], [3, [0x30, 0x31, 0x32]]]], 'dmx watch: series across 3 packets');
+  near(dw.t[2], 0.05, 1e-9, 'dmx watch: x is the BREAK time');
+  dw = dmxWatch(dmxT('BRK 00 10 20 30', 'BRK 00 10', 'BRK 00 10 20 30'), [3], new Set());
+  assert.deepEqual(dw.series[0].v, [0x30, null, 0x30], 'dmx watch: a short packet does not carry the slot');
+  dw = dmxWatch(dmxT('BRK 00 10', 'BRK CC 01', 'BRK 17 00 20 41', 'BRK 00 FE!', 'BRK 00 11'), [1], new Set());
+  assert.deepEqual(dw.series[0].v, [0x10, 0x11], 'dmx watch: alternate START codes and a bad packet are skipped');
+  dw = dmxWatch(dmxT('BRK 00 01 FF', 'BRK 00 01 00', 'BRK 00 02 00'), [1], new Set([1]));
+  assert.deepEqual([dw.series[0].pair, dw.series[0].v], [true, [0x01FF, 0x0100, 0x0200]], 'dmx watch: pair is coarse*256+fine');
+  assert.deepEqual(dmxGlitches(dw.series).map((g) => [g.kind, g.i]), [['pairWrap', 1]], 'dmx watch: fine wrapped before coarse is flagged');
+  assert.deepEqual(dmxGlitches(dmxWatch(dmxT('BRK 00 01 FE', 'BRK 00 01 FF', 'BRK 00 02 00'), [1], new Set([1])).series), [], 'dmx watch: a clean 16-bit carry is no glitch');
+  const vals = (...v: number[]) => dmxT(...v.map((x) => `BRK 00 ${hx(x)}`));
+  assert.deepEqual(dmxGlitches(dmxWatch(vals(10, 10, 99, 10, 10), [1], new Set()).series).map((g) => [g.kind, g.i]), [['spike', 2]], 'dmx watch: one-packet spike');
+  assert.deepEqual(dmxGlitches(dmxWatch(vals(10, 10, 50, 50), [1], new Set()).series), [], 'dmx watch: a real step is no spike');
+  assert.deepEqual(dmxGlitches(dmxWatch(vals(0x80, 0x81, 0x80, 0x81, 0x80), [1], new Set()).series).map((g) => [g.kind, g.i]), [['jitter', 1]], 'dmx watch: ±1 toggling is jitter, once');
+  assert.deepEqual(dmxGlitches(dmxWatch(vals(10, 11, 12, 13), [1], new Set()).series), [], 'dmx watch: a ramp is no jitter');
+  dw = dmxWatch(dmxT('BRK 00 01'), [0, 513, 1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10], new Set([512]));
+  assert.deepEqual(dw.series.map((s) => s.slot), [1, 2, 3, 4, 5, 6, 7, 8], 'dmx watch: out of range dropped, duplicates once, capped');
+  assert.equal(dw.series.length, WATCH_MAX, 'dmx watch: at most WATCH_MAX entries');
+  assert.equal(dmxWatch(dmxT('BRK 00 01'), [512], new Set([512])).series[0].pair, undefined, 'dmx watch: slot 512 has no fine slot');
+  // Pasted hex: part numbers are no times, x becomes the packet number.
+  const pasted = parseDmx(parseHex('BRK 00 05 BRK 00 06 | BRK 00 07').bytes);
+  dw = dmxWatch(pasted, [1], new Set());
+  assert.deepEqual([dw.untimed, dw.t, dw.series[0].v], [true, [0, 1, 2], [5, 6, 7]], 'dmx watch: pasted hex is numbered by packet');
+  checks += 15;
 
   // RDM discovery (E1.20 clause 7.5): the responder answers without a BREAK. Checksums are summed
   // here from the bytes, never typed in.

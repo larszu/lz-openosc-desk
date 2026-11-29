@@ -65,7 +65,8 @@ install, no backend. Your data never leaves your machine.
   a pair, with automatic levels and baud rate, parity, stop bits, breaks and framing errors.
 - **Read the bytes as studio protocols**: Sony 9-pin, VISCA, Pelco-D, Pelco-P, TSL UMD 3.1/4.0/5.0 and
   DMX512/RDM, with named commands, checksum OK/bad and a 512-slot DMX grid that marks changed
-  slots. Sony 9-pin Status Data replies read as deck state (play, record, servo lock, ...), and
+  slots; click up to 8 slots (or 16-bit coarse/fine pairs) to plot them over time with spikes, ±1
+  jitter and split 16-bit values flagged. Sony 9-pin Status Data replies read as deck state (play, record, servo lock, ...), and
   reply times and byte gaps are checked against the 9 ms / 10 ms protocol limits. Each reply is
   checked against its command (expected reply type and length, NAK reasons). The timecode the
   deck reports (LTC, VITC, Timer-1) is checked against its transport state at 24, 25, 29.97 DF or
