@@ -1,0 +1,231 @@
+// The agent's tool catalog (MCP, issue #91) and the gates every call passes before it reaches the
+// device. Pure: the catalog is defined once here and sent to Electron main (electron/mcp-server.cjs),
+// which only serves it; src/mcp/bridge.ts runs the calls over the app's one Link.
+import { DMM_FUNCS, fwHas, SHAPES, TRIG_TYPES } from '../device';
+import { FOLDERS } from '../files';
+import { holdMs, keyCommand, needsConfirm, PANEL_KEYS, type PanelKeyId } from '../panel';
+import { PROTOCOLS } from '../protocol/index';
+
+type Prop = {
+  type: 'string' | 'number' | 'integer' | 'boolean';
+  description: string;
+  enum?: readonly (string | number)[];
+  minimum?: number;
+  maximum?: number;
+  maxLength?: number;
+};
+export type InputSchema = { type: 'object'; properties: Record<string, Prop>; required?: string[]; additionalProperties: false };
+export type Tool = {
+  name: string;
+  description: string;
+  inputSchema: InputSchema;
+  annotations: { readOnlyHint: boolean; destructiveHint: boolean; openWorldHint: false };
+  // Read by electron/mcp-server.cjs: how long main waits for the renderer's answer.
+  _meta?: { 'lz-openosc-desk/timeoutS': number };
+};
+export type Args = Record<string, unknown>;
+
+// The seconds a dmm_log may run: its tool timeout in main is this plus a margin.
+const DMM_LOG_MAX_S = 600;
+export const DMM_LOG_MAX_N = 10000;
+const CAPTURE_MAX_POINTS = 2000;
+export const FILE_MAX_BYTES = 4 * 1024 * 1024;
+
+const obj = (properties: Record<string, Prop>, required: string[] = []): InputSchema => ({
+  type: 'object', properties, ...(required.length ? { required } : {}), additionalProperties: false,
+});
+const tool = (name: string, description: string, inputSchema: InputSchema, write: boolean, timeoutS?: number): Tool => ({
+  name, description, inputSchema,
+  annotations: { readOnlyHint: !write, destructiveHint: false, openWorldHint: false },
+  ...(timeoutS ? { _meta: { 'lz-openosc-desk/timeoutS': timeoutS } } : {}),
+});
+const confirm: Prop = { type: 'boolean', description: 'Set true to confirm an action that can change what the device outputs or drop the USB link.' };
+const ch: Prop = { type: 'integer', description: 'Scope channel', enum: [1, 2] };
+
+export const CATALOG: readonly Tool[] = [
+  tool('identify', 'The connected instrument: *IDN? fields, model, firmware, profile (DS1052 scope or XDM1041 meter), the app view, remote lock and which gated features this firmware has. Works without a device (link state then says so).', obj({}), false),
+  tool('set_mode', 'Switch the instrument between multimeter and oscilloscope. A profile change re-enumerates USB (~1 s) and also switches the app view.', obj({ mode: { type: 'string', description: 'Instrument', enum: ['dmm', 'scope'] } }, ['mode']), true, 30),
+  tool('dmm_read', 'The latest multimeter reading (value in the base unit, overload, function, range, hold and REL). Needs the meter (set_mode dmm).', obj({}), false),
+  tool('dmm_configure', 'Set the meter function and range. range_max picks a range by its maximum in the base unit (e.g. 2.5 for the 2.5 V range) and turns autorange off; auto:true turns it back on.', obj({
+    function: { type: 'string', description: 'Meter function', enum: DMM_FUNCS.map((f) => f.id) },
+    auto: { type: 'boolean', description: 'Autorange' },
+    range_max: { type: 'number', description: 'Range maximum in the base unit (V, A, Ω, F); nearest listed range', minimum: 0 },
+  }), true, 30),
+  tool('dmm_log', `Collect meter readings: either count readings or for duration_s seconds (at most ${DMM_LOG_MAX_S} s, ${DMM_LOG_MAX_N} samples; the meter gives ~3 readings/s). Returns statistics and the samples.`, obj({
+    count: { type: 'integer', description: 'Readings to collect', minimum: 1, maximum: DMM_LOG_MAX_N },
+    duration_s: { type: 'number', description: 'Seconds to collect', minimum: 0.5, maximum: DMM_LOG_MAX_S },
+  }), false, DMM_LOG_MAX_S + 20),
+  tool('scope_settings', 'Read (action get) or change (action set) the oscilloscope settings. Timebase and V/div snap to the nearest step the firmware accepts; the result says what was applied.', obj({
+    action: { type: 'string', description: 'get or set', enum: ['get', 'set'] },
+    timebase_s: { type: 'number', description: 'Seconds per division', minimum: 1e-9, maximum: 20 },
+    offset_s: { type: 'number', description: 'Horizontal offset: time at screen centre (s)' },
+    channel: { ...ch, description: 'Channel the channel_* settings apply to (default 1)' },
+    channel_on: { type: 'boolean', description: 'Show the channel' },
+    vdiv_v: { type: 'number', description: 'Volts per division at the probe tip', minimum: 0 },
+    coupling: { type: 'string', description: 'Input coupling', enum: ['DC', 'AC'] },
+    probe: { type: 'number', description: 'Probe ratio (1, 10, 50, 100, 500, 1000, 10000)', enum: [1, 10, 50, 100, 500, 1000, 10000] },
+    offset_div: { type: 'number', description: 'Vertical offset in divisions', minimum: -10, maximum: 10 },
+    sweep: { type: 'string', description: 'Trigger sweep', enum: ['AUTO', 'NORM'] },
+    trigger_type: { type: 'string', description: 'Trigger type (all but EDGE need OpenOSC 0.21.19)', enum: TRIG_TYPES.map((t) => t.id) },
+    trigger_source: { ...ch, description: 'Trigger source channel' },
+    trigger_slope: { type: 'string', description: 'Trigger slope / polarity', enum: ['POS', 'NEG'] },
+    trigger_level_v: { type: 'number', description: 'Edge and pulse trigger level (V)' },
+    trigger_pos_pct: { type: 'number', description: 'Trigger position in the record (%)', minimum: 0, maximum: 100 },
+  }, ['action']), true, 30),
+  tool('scope_capture', `Fetch the whole record of every enabled channel: per channel min, max, mean, Vpp, sample interval and count, plus at most ${CAPTURE_MAX_POINTS} points (min/max per column, so peaks survive).`, obj({
+    points: { type: 'integer', description: `Points per channel to return (default 1000, 0 for summary only)`, minimum: 0, maximum: CAPTURE_MAX_POINTS },
+  }), false, 90),
+  tool('scope_measure', "The instrument's own measurements of one channel over the whole record (WAV:MEAS? REC): frequency, period, Vpp, RMS, mean, min, max, duty, amplitude, top, base, clipping.", obj({ channel: ch }, ['channel']), false, 30),
+  tool('screenshot', 'The instrument screen as a PNG image (DISP:DATA?).', obj({}), false, 30),
+  tool('files_list', 'List a folder of /openosc on the instrument (read-only).', obj({ folder: { type: 'string', description: 'Folder', enum: FOLDERS.map((f) => f.id) } }, ['folder']), false, 30),
+  tool('files_get', `Read one file from the instrument (read-only, at most ${FILE_MAX_BYTES / 1024 / 1024} MB). gunzip decompresses .GZ captures; format text returns UTF-8 text instead of base64.`, obj({
+    folder: { type: 'string', description: 'Folder', enum: FOLDERS.map((f) => f.id) },
+    name: { type: 'string', description: 'File name as files_list gives it', maxLength: 128 },
+    gunzip: { type: 'boolean', description: 'Decompress gzip data' },
+    format: { type: 'string', description: 'base64 (default) or text', enum: ['base64', 'text'] },
+  }, ['folder', 'name']), false, 240),
+  tool('press_key', 'Press a front panel key over SYST:KEY (OpenOSC 0.21.15+). long:true holds it like a long press. MODE needs confirm:true (it can drop USB); a long REL press (power off) is refused.', obj({
+    key: { type: 'string', description: 'Panel key', enum: PANEL_KEYS.map((k) => k.id) },
+    long: { type: 'boolean', description: 'Long press' },
+    confirm,
+  }, ['key']), true, 30),
+  tool('decoder_results', "The instrument's own serial decoder (Analyze → Decoder): state, protocol, the result summary and, when done, its decoded events.", obj({
+    events: { type: 'integer', description: 'Most events to return (default 200, 0 for the summary only)', minimum: 0, maximum: 5000 },
+  }), false, 30),
+  tool('interpret', 'Read typed hex bytes as a broadcast/AV control protocol (no device needed). hex: "20 01 21", "0x20,0x01"; | separates telegrams; BRK is a DMX break.', obj({
+    protocol: { type: 'string', description: 'Protocol', enum: PROTOCOLS.map((p) => p.id) },
+    hex: { type: 'string', description: 'Bytes as hex', maxLength: 20000 },
+    baud: { type: 'number', description: "Line rate (default: the protocol's)", minimum: 300, maximum: 4_000_000 },
+  }, ['protocol', 'hex']), false),
+  tool('generator_set', 'Set the signal generator. Switching the output on (output:true) needs confirm:true. amp_v exists on the ZT706S only. Returns the exact commands sent and the readback.', obj({
+    shape: { type: 'string', description: 'Waveform', enum: SHAPES.map((s) => s.id) },
+    freq_hz: { type: 'number', description: 'Frequency (Hz)', minimum: 0.001, maximum: 10_000_000 },
+    amp_v: { type: 'number', description: 'Amplitude (V, ZT706S only)', minimum: 0.1, maximum: 5 },
+    output: { type: 'boolean', description: 'Output on or off' },
+    confirm,
+  }), true, 30),
+  tool('scpi', 'Send one raw SCPI command. Queries (with ?) run freely; anything else needs allow_write:true. Deleting files, recovery, calibration, reset and the commands other tools gate (SYST:MODE, SYST:KEY, OUTP) are refused.', obj({
+    command: { type: 'string', description: 'One SCPI command', maxLength: 512 },
+    allow_write: { type: 'boolean', description: 'Allow a command that changes the device' },
+    timeout_ms: { type: 'integer', description: 'Reply timeout (default 3000)', minimum: 100, maximum: 30000 },
+  }, ['command']), true, 40),
+];
+
+const byName = new Map(CATALOG.map((t) => [t.name, t]));
+
+const isNum = (v: unknown) => typeof v === 'number' && Number.isFinite(v);
+const TYPED: Record<Prop['type'], (v: unknown) => boolean> = {
+  boolean: (v) => typeof v === 'boolean',
+  string: (v) => typeof v === 'string',
+  integer: (v) => isNum(v) && Number.isInteger(v),
+  number: isNum,
+};
+
+// The first rule of the property's schema that the value breaks.
+function propError(key: string, p: Prop, v: unknown): string | null {
+  if (!TYPED[p.type](v)) return `${key} must be ${p.type === 'integer' ? 'an integer' : `a ${p.type}`}`;
+  if (p.enum && !p.enum.includes(v as string | number)) return `${key} must be one of ${p.enum.join(', ')}`;
+  const n = v as number;
+  if (p.minimum !== undefined && n < p.minimum) return `${key} must be at least ${p.minimum}`;
+  if (p.maximum !== undefined && n > p.maximum) return `${key} must be at most ${p.maximum}`;
+  if (p.maxLength !== undefined && (v as string).length > p.maxLength) return `${key} is longer than ${p.maxLength} characters`;
+  return null;
+}
+
+// Rules a flat JSON Schema cannot say.
+const CROSS: Record<string, (a: Args) => string | null> = {
+  dmm_log: (a) => ((a.count === undefined) === (a.duration_s === undefined) ? 'give either count or duration_s' : null),
+  dmm_configure: (a) => (Object.keys(a).length ? (a.auto === true && a.range_max !== undefined ? 'auto:true and range_max exclude each other' : null) : 'nothing to configure'),
+  generator_set: (a) => (Object.keys(a).some((k) => k !== 'confirm') ? null : 'nothing to set'),
+};
+
+// The arguments checked against the tool's schema, the way an MCP client may not have.
+export function validate(name: string, args: unknown): { ok: true; args: Args } | { error: string } {
+  const t = byName.get(name);
+  if (!t) return { error: `Unknown tool: ${name}` };
+  const a = args ?? {};
+  if (typeof a !== 'object' || Array.isArray(a)) return { error: 'arguments must be an object' };
+  const { properties, required = [] } = t.inputSchema;
+  for (const k of required) if ((a as Args)[k] === undefined) return { error: `missing argument: ${k}` };
+  for (const [k, v] of Object.entries(a)) {
+    const p = properties[k];
+    if (!p) return { error: `unknown argument: ${k}` };
+    if (v === undefined) continue;
+    const e = propError(k, p, v);
+    if (e) return { error: e };
+  }
+  const cross = CROSS[name]?.(a as Args);
+  return cross ? { error: cross } : { ok: true, args: a as Args };
+}
+
+// ---------------------------------------------------------------- gates
+
+const LOCKED_TEXT = 'Agent writes are blocked in the app (Agent access → Block agent writes).';
+export const writesBlocked = (locked: boolean) => (locked ? LOCKED_TEXT : null);
+
+// Whether a call changes the device: these fail while the lock is on.
+export function isWrite(name: string, args: Args): boolean {
+  if (name === 'scope_settings') return args.action === 'set';
+  if (name === 'scpi') return !isQuery(String(args.command ?? ''));
+  return ['set_mode', 'dmm_configure', 'press_key', 'generator_set'].includes(name);
+}
+
+// SCPI headers in short or long form, any case, with an optional leading colon: 'MMEMory' is MMEM or
+// MMEMORY (never MMEMO). `writeOnly`: the query of that header stays allowed.
+type Deny = { head: string[]; why: string; writeOnly?: boolean };
+const DENY: Deny[] = [
+  { head: ['MMEMory', 'DELete'], why: 'deletes files on the instrument' },
+  { head: ['MMEMory', 'UPLoad'], why: 'writes files on the instrument' },
+  { head: ['SYSTem', 'RECovery'], why: 'reboots into Recovery' },
+  { head: ['SYSTem', 'CALibration'], why: 'calibration' },
+  { head: ['CALibration'], why: 'calibration' },
+  { head: ['SYSTem', 'FIRMware'], why: 'firmware' },
+  { head: ['SYSTem', 'UPDate'], why: 'firmware' },
+  { head: ['*RST'], why: 'resets every setting' },
+  { head: ['SYSTem', 'MODE'], why: 'switches profile and re-enumerates USB: use set_mode', writeOnly: true },
+  { head: ['SYSTem', 'KEY'], why: 'presses a panel key: use press_key (it gates MODE and REL)', writeOnly: true },
+  { head: ['OUTPut'], why: 'switches the generator output: use generator_set (output on needs confirm)', writeOnly: true },
+];
+const level = (m: string) => {
+  const short = m.replace(/[a-z]+$/, ''), rest = m.slice(short.length);
+  return rest ? `${short.replace(/\*/g, '\\*')}(?:${rest})?` : short.replace(/\*/g, '\\*');
+};
+// The header ends at a colon (a deeper level: SYST:CAL:FACT), ?, whitespace or the end.
+const DENY_RE = DENY.map((d) => ({ ...d, re: new RegExp(`^:?${d.head.map(level).join(':')}(?=[:?\\s]|$)`, 'i') }));
+
+const isQuery = (cmd: string) => cmd.split(';').every((p) => !p.trim() || p.includes('?'));
+
+// One raw command: queries pass, writes need allow_write, the denylist always applies, also to a part
+// after ';'. A line break or a second query would desync the link (one reply per line, src/link.ts).
+export function scpiAllowed(cmd: string, allowWrite: boolean): { ok: true; query: boolean } | { error: string } {
+  if (/[\r\n]/.test(cmd)) return { error: 'one command per call: no line breaks' };
+  const parts = cmd.split(';').map((p) => p.trim()).filter(Boolean);
+  if (!parts.length) return { error: 'empty command' };
+  for (const p of parts) {
+    const hit = DENY_RE.find((d) => d.re.test(p) && !(d.writeOnly && p.includes('?')));
+    if (hit) return { error: `refused: ${p.split(/\s/)[0]} ${hit.why}` };
+  }
+  if (parts.filter((p) => p.includes('?')).length > 1) return { error: 'one query per call' };
+  const query = parts.every((p) => p.includes('?'));
+  if (!query && !allowWrite) return { error: `${cmd} changes the device: call again with allow_write:true` };
+  return { ok: true, query };
+}
+
+// The generator: output on only with confirm, nothing while the lock is on.
+export function generatorGate(args: Args, locked: boolean): string | null {
+  if (locked) return LOCKED_TEXT;
+  if (args.output === true && args.confirm !== true) return 'Switching the generator output on needs confirm:true: check what is connected to the output first.';
+  return null;
+}
+
+// A panel key as the remote panel presses it (src/panel.ts), with its confirmations turned into
+// confirm:true. REL's long press powers the device off: never from an agent.
+export function pressKeyGate(args: Args, fw: string | undefined, locked: boolean): { cmd: string; key: PanelKeyId; long: boolean } | { error: string } {
+  if (locked) return { error: LOCKED_TEXT };
+  if (!fwHas(fw, 'panelKeys')) return { error: `Panel keys need OpenOSC 0.21.15 or newer (this device runs ${fw ?? 'an unknown firmware'})` };
+  const key = args.key as PanelKeyId, long = args.long === true;
+  if (key === 'REL' && long) return { error: 'A long REL press can power the device off: refused for agents.' };
+  const ask = needsConfirm(key, holdMs(key, long));
+  if (ask && args.confirm !== true) return { error: `${ask} Call again with confirm:true.` };
+  return { cmd: keyCommand(key, long), key, long };
+}

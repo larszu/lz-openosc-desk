@@ -2,7 +2,8 @@
   "$schema": "https://raw.githubusercontent.com/fallow-rs/fallow/main/schema.json",
   "minimumVersion": "3.39.0",
   // Loaded by the browser (serviceWorker.register in src/pwa.ts), never imported. Owner-approved 2026-11-24.
-  "entry": ["public/sw.js"],
+  // electron/preload.cjs: loaded by Electron from webPreferences.preload (electron/main.cjs), never imported.
+  "entry": ["public/sw.js", "electron/preload.cjs"],
   "duplicates": {
     // Any clone fails: 0.01% is under one 5-line block of this repo.
     "threshold": 0.01

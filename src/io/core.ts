@@ -26,12 +26,13 @@ export function fail(msg: string) {
 // acknowledge (up to 6 s), and the firmware queues only 4 parsed commands. The ZT703S's own DAC needs
 // no wait: the next command is dispatched after the setting is applied either way (scpi/engine.cpp).
 const isGen = (c: string) => /^(SOUR|OUTP)/i.test(c) && !c.includes('?');
+// The exact lines ctl sends: the agent tools report them (src/mcp/bridge.ts).
+export const ctlBatch = (cmds: string[], opc: boolean) => ['*CLS', ...cmds.flatMap((c) => (opc && isGen(c) ? [c, '*OPC?'] : [c])), 'SYST:ERR?'];
 export async function ctl(cmds: string[], timeout = 3000): Promise<boolean> {
   if (link.closed) return false;
   if (cmds.some(isGen)) timeout = Math.max(timeout, 8000);
-  const opc = get().model === 'ZT706S';
   try {
-    const out = await link.texts(['*CLS', ...cmds.flatMap((c) => (opc && isGen(c) ? [c, '*OPC?'] : [c])), 'SYST:ERR?'], timeout);
+    const out = await link.texts(ctlBatch(cmds, get().model === 'ZT706S'), timeout);
     const err = out.at(-1)!;
     if (!err.startsWith('0,')) { fail(`${cmds.join('; ')} → ${err}`); return false; }
     return true;

@@ -126,6 +126,47 @@ install, no backend. Your data never leaves your machine.
 - Install it as an app from the browser's address bar: no installer, and it works offline once
   you've opened it online.
 
+## Use with Claude (MCP)
+
+The desktop app can let an agent such as Claude Code or Claude Desktop measure with the instrument.
+While the app runs, it serves an [MCP](https://modelcontextprotocol.io) server on
+`http://127.0.0.1:4200/mcp` (the next free port up to 4209 if that one is taken). Open
+**⋮ → Agent access (MCP)** for the exact URL and the token; the token is made once and kept in the
+app's settings folder (`mcp.json`).
+
+Claude Code:
+
+```sh
+claude mcp add --transport http lz-openosc-desk http://127.0.0.1:4200/mcp --header "Authorization: Bearer <token>"
+```
+
+Claude Desktop (`claude_desktop_config.json`, through the `mcp-remote` bridge):
+
+```json
+{
+  "mcpServers": {
+    "lz-openosc-desk": {
+      "command": "npx",
+      "args": ["-y", "mcp-remote", "http://127.0.0.1:4200/mcp", "--header", "Authorization:${AUTH_HEADER}"],
+      "env": { "AUTH_HEADER": "Bearer <token>" }
+    }
+  }
+}
+```
+
+- **The app must be running and connected.** The agent shares its USB connection: what it changes
+  shows in the app, and every call (tool, arguments, the exact SCPI sent, the answer) is listed in
+  the Agent access panel. The header shows *Agent connected* while an agent is active.
+- **This computer only.** The server listens on 127.0.0.1 and refuses requests without the token.
+- **Tools:** `identify`, `set_mode`, `dmm_read`, `dmm_configure`, `dmm_log`, `scope_settings`,
+  `scope_capture`, `scope_measure`, `screenshot`, `files_list`, `files_get` (read-only),
+  `press_key`, `decoder_results`, `interpret`, `generator_set` and `scpi` (raw).
+- **Safety:** **Block agent writes** in the panel makes every changing call fail; reads keep
+  working. Switching the generator output on and pressing MODE need the agent's explicit
+  `confirm`, a long REL press (power off) is refused, and raw SCPI runs queries freely but needs
+  `allow_write` for anything else and never deletes files, enters Recovery, calibrates or resets.
+  Every write returns the commands it sent and a readback.
+
 ## What you need
 
 - A **ZOYI ZT703S** with **OpenOSC 0.21.4 or newer** (tested on 0.21.4 to 0.21.19). Older or

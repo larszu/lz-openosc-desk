@@ -71,7 +71,7 @@ export function wavRun(lines: string[], timeout: number, run?: Run) {
   return run ? go(run) : link.tx(go);
 }
 
-function scopeDiff(a: Scope, b: Scope): string[] {
+export function scopeDiff(a: Scope, b: Scope): string[] {
   const c: string[] = [];
   b.ch.forEach((B, i) => {
     const A = a.ch[i], n = `CHAN${i + 1}`, vd = (B.vdivMv * B.probe) / 1000;
