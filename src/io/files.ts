@@ -3,8 +3,10 @@
 import { catQuery, dataQuery, delCmd, type FileEntry, type Folder, nextStart, parseCatalog, skippedName } from '../files';
 import { errText, fail, link } from './core';
 
-// -221 "Settings conflict": the instrument holds the file (firmware docs/SCPI_DESKTOP.md "Files").
-const inUse = (err: string) => (err.startsWith('-221') ? ' (file in use: close Settings > Files & USB > Waveforms on the instrument)' : '');
+// -221 "Settings conflict": the instrument holds the file (application/remote/backend.cpp fileDelete):
+// a transfer still open, its folder browsed on the instrument (screenshots, saved sessions, Settings >
+// Files & USB > Waveforms), or Clear waveforms running.
+const inUse = (err: string) => (err.startsWith('-221') ? ' (file in use: close the file browser or Waveforms menu on the instrument and retry)' : '');
 
 // Every page with SYST:ERR? behind it: a failed page answers NAN and says why, and a page skipped for a
 // name too long for a reply (-223) has its error read, so the queue does not fill up.

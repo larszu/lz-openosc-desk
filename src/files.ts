@@ -16,9 +16,10 @@ export type FileEntry = { name: string; bytes: number };
 export type Catalog = { total: number; count: number; entries: FileEntry[] };
 
 // A name goes inside "…" and after FOLDER/: a quote would end the argument early and a slash would
-// reach outside the folder. The firmware's own names never hold either.
+// reach outside the folder. A '?' would make the link wait for a reply MMEM:DEL never sends (every line
+// holding one gets an answer, link.ts batch). The firmware's own (FAT) names never hold any of them.
 function checkName(name: string) {
-  if (!name || /["/\\\r\n]/.test(name)) throw new Error(`Bad file name: ${JSON.stringify(name)}`);
+  if (!name || /["/\\?\r\n]/.test(name)) throw new Error(`Bad file name: ${JSON.stringify(name)}`);
 }
 function checkFolder(folder: string) {
   if (!FOLDERS.some((f) => f.id === folder)) throw new Error(`Unknown folder: ${folder}`);

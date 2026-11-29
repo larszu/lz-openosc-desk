@@ -40,9 +40,15 @@ function Browser() {
   const [held, setHeld] = useState<Held | null>(null);
   const [picked, setPicked] = useState<FileEntry | null>(null);
 
+  // The folder on screen: a listing that lands after the user picked another folder is dropped, or its
+  // names would sit under the new folder's tab and Download/Delete would address FOLDER/name wrongly.
+  const shownFolder = useRef(folder);
+  shownFolder.current = folder;
   const refresh = useCallback(async () => {
     setListing(true);
-    setEntries(await io.listFolder(folder));
+    const list = await io.listFolder(folder);
+    if (shownFolder.current !== folder) return;
+    setEntries(list);
     setListing(false);
   }, [folder]);
   useEffect(() => { setEntries(null); setPicked(null); void refresh(); }, [refresh]);
@@ -69,7 +75,7 @@ function Browser() {
     if (!confirm(`Delete ${folder}/${e.name} (${fmtBytes(e.bytes)}) from the instrument? This cannot be undone.`)) return;
     if (!(await io.deleteFile(folder, e.name))) return;
     if (picked?.name === e.name) setPicked(null);
-    if (held?.name === e.name) setHeld(null);
+    if (held?.folder === folder && held.name === e.name) setHeld(null);
     await refresh();
   };
 

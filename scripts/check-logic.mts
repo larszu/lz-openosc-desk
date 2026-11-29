@@ -1421,11 +1421,11 @@ for (const [s, want, what] of [
   assert.equal(catQuery('LOGS', 20), 'MMEM:CAT? "LOGS",20', 'catQuery start');
   assert.equal(dataQuery('CAPTURES', 'CAP00001.CSV.GZ'), 'MMEM:DATA? "CAPTURES/CAP00001.CSV.GZ"', 'dataQuery quotes folder/name');
   assert.equal(delCmd('DECODE', 'DEC00002.CSV'), 'MMEM:DEL "DECODE/DEC00002.CSV"', 'delCmd quotes folder/name');
-  for (const name of ['', 'a"b.csv', '../x', 'a/b', 'a\\b', 'a\nb']) assert.throws(() => dataQuery('LOGS', name), `bad name ${JSON.stringify(name)} rejected`);
+  for (const name of ['', 'a"b.csv', '../x', 'a/b', 'a\\b', 'a\nb', 'a?.csv']) assert.throws(() => dataQuery('LOGS', name), `bad name ${JSON.stringify(name)} rejected`);
   assert.throws(() => delCmd('ETC' as never, 'X'), 'unknown folder rejected');
   assert.throws(() => catQuery('LOGS', -1), 'negative start rejected');
   assert.throws(() => catQuery('LOGS', 1.5), 'fractional start rejected');
-  checks += 13;
+  checks += 14;
 
   for (const [name, folder, kind] of [
     ['SCR00001.PNG', 'SCREENSHOTS', 'png'], ['scr00002.bmp', 'SCREENSHOTS', 'bmp'],
@@ -1454,7 +1454,10 @@ for (const [s, want, what] of [
   const one = parseDeviceScopeCsv([...capHead('0', 'triggered=0,trigger_index=1'), '0,0,10,,0.4,', '1,0.000001,20,,0.8,'].join('\r\n'));
   assert.deepEqual([one.length, one[0].ch, one[0].xorig, one[0].volts.length], [1, 0, 0, 2], 'capture CSV: CH1 only, disabled CH2 omitted, untriggered origin 0');
   assert.throws(() => parseDeviceScopeCsv('index,time_seconds\r\n0,0'), 'capture CSV: wrong first line');
-  checks += 5;
+  // Interleaved CH1 record (layout 1): CH2 says enabled=1, yet csv.cpp leaves its code and volts cells empty.
+  const inter = parseDeviceScopeCsv([...capHead('1', 'triggered=0,trigger_index=0'), '0,0,10,,0.4,', '1,0.000001,20,,0.8,'].join('\r\n'));
+  assert.deepEqual(inter.map((f) => f.ch), [0], 'capture CSV: enabled CH2 with empty cells (interleaved) is omitted');
+  checks += 6;
 
   // docs/DMM_SESSION_LOGGING.md "File format", with CRLF
   const ses = [
