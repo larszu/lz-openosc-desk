@@ -4,6 +4,7 @@ import type { SerialByte } from '../decode/bytes';
 import { dmxSlots } from '../protocol/dmx';
 import { hexOf } from '../protocol/frame';
 import { parseHex } from '../protocol/hex';
+import { TC_RATES, timecodeTrack, type TcRate } from '../protocol/sony9tc';
 import { sonyTiming, timingLine, type SonyTiming } from '../protocol/sony9timing';
 import { tallyText, tslState } from '../protocol/tsl';
 import { viscaTiming, viscaTimingBad, viscaTimingLine, type ViscaTiming } from '../protocol/viscatiming';
@@ -13,6 +14,7 @@ import { Panel, Select } from '../ui';
 import { ExploreSection } from './ExploreSection';
 import { RdmTable } from './RdmTable';
 import { IdentifyBar } from './IdentifyBar';
+import { SonyTcLine } from './SonyTcLine';
 
 // 'unknown' is the reverse-engineering workbench, not a decoder: it stays out of PROTOCOLS/interpret.
 type ProtoChoice = (typeof PROTOCOLS)[number]['id'] | 'unknown';
@@ -52,7 +54,8 @@ export const ProtocolPanel = memo(function ProtocolPanel({ streams, baud }: { st
   const pasted = useMemo(() => (paste.trim() ? parseHex(paste) : null), [paste]);
   const bytes = useMemo(() => (pasted && 'bytes' in pasted ? pasted.bytes : merge(streams)), [pasted, streams]);
   const decoded = useMemo(() => (proto === 'unknown' ? [] : interpret(proto, bytes, baud)), [proto, bytes, baud]);
-  const { packets, timing, visca } = useTiming(proto, decoded, bytes, baud);
+  const [tcRate, setTcRate] = useState<TcRate>('25');
+  const { packets, timing, visca, tc } = useTiming(proto, decoded, bytes, baud, tcRate);
   const kinds = useMemo(() => [...new Set(packets.map((p) => p.kind))], [packets]);
   // A kind picked for one protocol may not occur in the next one: fall back to all, not to an empty list.
   const want = kinds.includes(kind as PacketKind) ? kind : 'all';
@@ -93,6 +96,7 @@ export const ProtocolPanel = memo(function ProtocolPanel({ streams, baud }: { st
         {!info && <ExploreSection bytes={bytes} baud={baud ?? pickBaud} />}
         {info && <PacketTable shown={shown} />}
         <SonyTimingLine timing={timing} />
+        <SonyTcLine track={tc} rate={tcRate} onRate={setTcRate} />
         <ViscaTimingLine timing={visca} />
         {packets.length > shown.length && want === 'all' && <p className="text-[11px] text-muted">Showing the newest {MAX_ROWS} of {packets.length}.</p>}
 
@@ -149,15 +153,17 @@ function PacketTable({ shown }: { shown: Packet[] }) {
   );
 }
 
-// Sony 9-pin: reply time and byte gaps against the protocol's limits; VISCA: ACK and Completion
-// per camera. Both marked in the Detail column. Other protocols pass through with no timing. A
-// hook, so the panel stays one flat list of steps.
-function useTiming(proto: ProtoChoice, decoded: Packet[], bytes: SerialByte[], baud?: number) {
+// Sony 9-pin: reply time and byte gaps against the protocol's limits, then timecode continuity at
+// the chosen rate; VISCA: ACK and Completion per camera. All marked in the Detail column. Other
+// protocols pass through with no timing. A hook, so the panel stays one flat list of steps.
+function useTiming(proto: ProtoChoice, decoded: Packet[], bytes: SerialByte[], baud: number | undefined, tcRate: TcRate) {
   return useMemo(() => {
     const timing = proto === 'sony9' ? sonyTiming(decoded, bytes, baud) : null;
+    const rate = TC_RATES.find((r) => r.id === tcRate) ?? TC_RATES[1];
+    const tc = timing ? timecodeTrack(timing.packets, rate.fps, rate.df) : null;
     const visca = proto === 'visca' ? viscaTiming(decoded, bytes, baud) : null;
-    return { packets: timing?.packets ?? visca?.packets ?? decoded, timing, visca };
-  }, [proto, decoded, bytes, baud]);
+    return { packets: tc?.packets ?? visca?.packets ?? decoded, timing, visca, tc };
+  }, [proto, decoded, bytes, baud, tcRate]);
 }
 
 // Sony 9-pin reply timing in one line, or why it cannot be measured. Anything over a limit is red.

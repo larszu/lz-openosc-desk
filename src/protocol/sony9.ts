@@ -97,8 +97,32 @@ function statusData(data: number[], sense: Sense | null): { detail: string; info
 
 const bcd = (b: number) => (b >> 4) * 10 + (b & 0x0F);
 const two = (n: number) => String(n).padStart(2, '0');
-const sonyTime = ([ff, ss, mm, hh]: number[]) =>
-  [bcd(hh & 0x3F), bcd(mm & 0x7F), bcd(ss & 0x7F), bcd(ff & 0x3F)].map(two).join(':');
+
+// One time value as the deck sent it: DATA-1 frames, DATA-2 seconds, DATA-3 minutes, DATA-4 hours,
+// BCD (Sony 9-967-242-01 (1989), 74.04 LTC TIME DATA and the other time data replies). The flag
+// bits follow the LTC bit assignment the time is taken from (SMPTE 12M, as in analysis/ltc.ts):
+// frames bit 6 drop-frame, bit 7 colour-frame; seconds bit 7 field mark; hours bits 6/7 binary group
+// flags. Not certain: these flag positions were not read off the Sony page nor seen from a deck, so
+// beyond df/cf/field they are only masked off. badBcd: a digit over 9 after masking.
+export type SonyTime = { h: number; m: number; s: number; f: number; df: boolean; cf: boolean; field: boolean; badBcd: boolean };
+export function sonyTimeOf([ff, ss, mm, hh]: number[]): SonyTime {
+  const digits = [ff & 0x3F, ss & 0x7F, mm & 0x7F, hh & 0x3F];
+  return {
+    h: bcd(digits[3]), m: bcd(digits[2]), s: bcd(digits[1]), f: bcd(digits[0]),
+    df: !!(ff & 0x40), cf: !!(ff & 0x80), field: !!(ss & 0x80),
+    badBcd: digits.some((d) => (d & 0x0F) > 9 || d >> 4 > 9),
+  };
+}
+const sonyTime = (data: number[]) => {
+  const t = sonyTimeOf(data);
+  return [t.h, t.m, t.s, t.f].map(two).join(':') + (t.df ? ' DF' : '') + (t.cf ? ' CF' : '');
+};
+
+// 74 00 / 74 04 / 74 06: a deck reply that carries a time (Timer-1, LTC, VITC). Read from the raw
+// bytes so a checker needs no second parse.
+const TIME_REPLY = new Set([0x00, 0x04, 0x06]);
+export const isTimeReply = (p: Packet) =>
+  p.proto === 'sony9' && p.check === 'ok' && p.bytes[0] >> 4 === 7 && (p.bytes[0] & 0x0F) >= 4 && TIME_REPLY.has(p.bytes[1]);
 
 function kindOf(group: number, cmd2: number): PacketKind {
   if (group === 1) return cmd2 === 0x01 ? 'ack' : cmd2 === 0x12 ? 'nak' : 'reply';
