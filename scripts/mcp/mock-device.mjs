@@ -6,7 +6,8 @@
 // check calls. LZ_OSC_MOCK=busy: the opener throws as serialport does when the app holds the port.
 import { EventEmitter } from 'node:events';
 
-const IDN = 'OpenOSC,XDM1041,TEST0001,0.21.19';
+// LZ_OSC_MOCK=oldfw: a firmware below FW.min (0.21.4), which the server must decline, not hang on.
+const IDN = `OpenOSC,XDM1041,TEST0001,${process.env.LZ_OSC_MOCK === 'oldfw' ? '0.21.3' : '0.21.19'}`;
 const NO_ERROR = '0,"No error"';
 
 // DISP:DATA?: the live screen as the firmware sends it, a 320x240 RGB565 bitfield BMP, top-down

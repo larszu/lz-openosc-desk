@@ -1,9 +1,10 @@
 // Self-check for the standalone MCP server (dist-mcp/stdio.mjs, issue #101) against the fake device in
-// scripts/mcp/mock-device.mjs: the SDK's stdio client spawns it the way Claude Code does. Builds it first
-// when it is missing. Run: `npm run check` (node --import ./scripts/ts-resolve.mjs scripts/check-mcp-stdio.mjs).
+// scripts/mcp/mock-device.mjs: the SDK's stdio client spawns it the way Claude Code does. Rebuilds it first
+// (under a second), so a stale bundle from before an edit is never what gets checked.
+// Run: `npm run check` (node --import ./scripts/ts-resolve.mjs scripts/check-mcp-stdio.mjs).
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,8 +18,7 @@ const MOCK = './scripts/mcp/mock-device.mjs';
 const BUSY = "The ZT703S is in use (LZ OpenOSC Desk has it open). Use the app's MCP server (Agent access) or close the app.";
 let checks = 0;
 
-if (!existsSync(entry)) execFileSync('npm', ['run', 'mcp:build'], { cwd: root, stdio: 'inherit', shell: process.platform === 'win32' });
-
+execFileSync('npm', ['run', 'mcp:build'], { cwd: root, stdio: ['ignore', 'ignore', 'inherit'], shell: process.platform === 'win32' });
 
 async function session(env = {}) {
   const transport = new StdioClientTransport({
@@ -108,10 +108,13 @@ function run(args, env = {}) {
   assert.notEqual(busy.code, 0, 'busy: exits non-zero');
   assert.ok(busy.err.includes(BUSY), `busy: says so on stderr (${busy.err})`);
   assert.equal(busy.out, '', 'busy: nothing on stdout');
+  const old = await run(['--import', MOCK, entry], { LZ_OSC_MOCK: 'oldfw' });
+  assert.ok(old.code !== 0 && old.code !== null, `old firmware: exits non-zero, does not hang (${old.code}, ${old.err})`);
+  assert.match(old.err, /OpenOSC 0\.21\.3 is older than this server supports/, 'old firmware: says so');
   const bad = await run(['--import', MOCK, entry, '--port']);
   assert.notEqual(bad.code, 0, '--port without a path: exits non-zero');
   assert.match(bad.err, /--port needs a path/, '--port without a path: says so');
-  checks += 5;
+  checks += 7;
 }
 
 console.log(`check-mcp-stdio: ${checks} checks passed`);

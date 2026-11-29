@@ -55,12 +55,14 @@ async function serialportIo(): Promise<{ list: () => Promise<PortListing[]>; ope
 }
 
 // The firmware dialog of the app has no one to ask here: below FW.min the connect is declined.
+// Deferred: askFw() sets fwWarn before it stores the resolver, so answering inside the listener
+// would find no resolver and leave connect() waiting forever.
 function declineOldFirmware(): { reason: string | null } {
   const out = { reason: null as string | null };
-  useDev.subscribe((s) => {
-    if (s.fwWarn === null) return;
+  useDev.subscribe((s, prev) => {
+    if (s.fwWarn === null || s.fwWarn === prev.fwWarn) return;
     out.reason = s.fwWarn ? `OpenOSC ${s.fwWarn} is older than this server supports. Update the firmware (the app's Firmware view does it).` : 'The firmware version could not be read from *IDN?.';
-    answerFw(false);
+    queueMicrotask(() => answerFw(false));
   });
   return out;
 }
@@ -70,12 +72,13 @@ function logErrors() {
   useDev.subscribe((s, prev) => { if (s.errors !== prev.errors && s.error) log(s.error); });
 }
 
-// A pulled cable or a MODE key re-enumerating USB: connect again, as long as the server runs.
+// A pulled cable, a MODE key re-enumerating USB or a failed profile switch (switching → disconnected):
+// connect again, as long as the server runs.
 let stopping = false;
 function keepConnected() {
   let retrying = false;
   useDev.subscribe((s, prev) => {
-    if (stopping || retrying || prev.link !== 'connected' || s.link !== 'disconnected') return;
+    if (stopping || retrying || (prev.link !== 'connected' && prev.link !== 'switching') || s.link !== 'disconnected') return;
     retrying = true;
     log('device lost: reconnecting');
     void (async () => {
