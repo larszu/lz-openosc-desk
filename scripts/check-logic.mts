@@ -26,6 +26,7 @@ import { parseSony9 } from '../src/protocol/sony9.ts';
 import { sonyTiming, timingLine } from '../src/protocol/sony9timing.ts';
 import { parseTsl, parseTsl5, tallyText, TSL_RECENT, tslState } from '../src/protocol/tsl.ts';
 import { parseVisca } from '../src/protocol/visca.ts';
+import { rdmParam, rdmResponders } from '../src/protocol/rdmparam.ts';
 import { viscaTiming, viscaTimingBad, viscaTimingLine } from '../src/protocol/viscatiming.ts';
 import { harmonics, minPeriods } from '../src/analysis/harmonics.ts';
 import { decodeLtc } from '../src/analysis/ltc.ts';
@@ -2073,6 +2074,71 @@ for (const [s, want, what] of [
   assert.deepEqual([byId(serX.rows, 'polarity').grade, byId(serX.rows, 'baud').grade], ['fail', 'pass'], 'phyCheck: swapped serial pair fails polarity');
   assert.equal(phyCheck([fr(0, volts(ser, 2, -2)), fr(1, volts(ser, -2, 2))], 'rs422', 38400).rows.some((r) => r.id === 'polarity'), false, 'phyCheck: straight serial pair');
   checks += 4;
+}
+
+// --- RDM parameter data (src/protocol/rdmparam.ts): E1.20 responses, hand-built -----------------
+{
+  const sb = (hex: string): SerialByte[] => {
+    const r = parseHex(hex);
+    assert.ok('bytes' in r, `hex ${hex}`);
+    return r.bytes.map((b) => ({ ...b, line: 'A', t: 0 }));
+  };
+  const h2 = (v: number[]) => v.map((b) => b.toString(16).padStart(2, '0')).join(' ');
+  const uidB = (mid: number, dev: number) => [mid >> 8, mid & 0xFF, dev >>> 24, (dev >> 16) & 0xFF, (dev >> 8) & 0xFF, dev & 0xFF];
+  const ctl = uidB(0x4C5A, 0x00000001), fix = uidB(0x4C5A, 0x12345678);
+  // Clause 6.2: CC 01 len, dst, src, TN, response type, message count, sub-device, CC, PID, PDL,
+  // data, then the 16-bit sum of everything before it. cc 0x21 = GET_COMMAND_RESPONSE.
+  const resp = (pid: number, pd: number[], { rt = 0x00, cc = 0x21, src = fix } = {}) => {
+    const v = [0xCC, 0x01, 24 + pd.length, ...ctl, ...src, 0x00, rt, 0x00, 0x00, 0x00, cc, pid >> 8, pid & 0xFF, pd.length, ...pd];
+    const sum = v.reduce((a, b) => a + b, 0) & 0xFFFF;
+    return [...v, sum >> 8, sum & 0xFF];
+  };
+  const w16 = (n: number) => [n >> 8, n & 0xFF];
+  // DEVICE_INFO (clause 10.5.1): version, model, category, software (32 bit), footprint,
+  // personality current/count, start address, sub-device count, sensor count.
+  const devInfo = (foot: number, start: number, pers = [2, 5]) =>
+    [...w16(0x0100), ...w16(0x1234), ...w16(0x0101), 0x01, 0x02, 0x03, 0x04, ...w16(foot), pers[0], pers[1], ...w16(start), ...w16(0), 3];
+  assert.deepEqual(rdmParam(resp(0x0060, devInfo(12, 1))), { text: 'RDM 1.0 · model 0x1234 · category 0x0101 · software 0x01020304 · footprint 12 · personality 2 of 5 · start 1 · 0 sub-devices · 3 sensors' }, 'rdm DEVICE_INFO: every field');
+  assert.equal(rdmParam(resp(0x0060, devInfo(0, 0xFFFF)))!.text.includes('start none'), true, 'rdm DEVICE_INFO: 0xFFFF is no start address');
+  const name = [...'Spot 1'].map((c) => c.charCodeAt(0));
+  assert.deepEqual(rdmParam(resp(0x0082, [...name, 0, 0, 0])), { text: '"Spot 1"' }, 'rdm DEVICE_LABEL: trailing NULs stripped');
+  assert.equal(rdmParam(resp(0x0082, Array(33).fill(0x41)))!.err !== undefined, true, 'rdm label over 32 bytes is an error');
+  assert.equal(rdmParam(resp(0x00F0, w16(6), { rt: 0x02, cc: 0x31 }))!.text, 'reason DATA_OUT_OF_RANGE (0x0006)', 'rdm NACK DATA_OUT_OF_RANGE');
+  assert.equal(rdmParam(resp(0x00F0, w16(0x0042), { rt: 0x02 }))!.text, 'reason 0x0042', 'rdm NACK: unknown reason raw');
+  assert.equal(rdmParam(resp(0x0060, w16(3), { rt: 0x01 }))!.text, 'retry in 0.3 s', 'rdm ACK_TIMER: 3 x 100 ms');
+  assert.equal(rdmParam(resp(0x0050, [0x00, 0x60], { rt: 0x03 }))!.text, 'partial, more follows', 'rdm ACK_OVERFLOW: nothing decoded');
+  const wrong = rdmParam(resp(0x00F0, [0x00, 0x01, 0x02]))!;
+  assert.deepEqual([wrong.text, /expected 2/.test(wrong.err ?? '')], ['PDL 3, expected 2', true], 'rdm DMX_START_ADDRESS with PDL 3: flagged, not decoded');
+  assert.equal(rdmParam(resp(0x0050, [0x00, 0x60, 0x80, 0x01]))!.text, 'supports DEVICE_INFO, 0x8001', 'rdm SUPPORTED_PARAMETERS: known and unknown PID');
+  assert.equal(rdmParam(resp(0x00F0, [], { cc: 0x31 })), null, 'rdm ACK to SET: no parameter data to decode');
+  const req = resp(0x0060, []); req[20] = 0x20;
+  assert.equal(rdmParam(req), null, 'rdm GET request: not decoded');
+  checks += 12;
+
+  // Through parseDmx: the decoded data in the detail; a wrong PDL keeps a good checksum 'ok' and
+  // goes to the tooltip.
+  const e2e = parseDmx(sb(`BRK ${h2(resp(0x00F0, w16(37)))} BRK ${h2(resp(0x00F0, [0, 1, 2]))}`));
+  assert.deepEqual(e2e.map((q) => [q.check, q.detail.split(' · ').at(-1), q.info?.endsWith('expected 2 (E1.20 Table A-3)') ?? false]), [['ok', 'start 37', false], ['ok', 'PDL 3, expected 2', true]], 'rdm parseDmx: detail carries the parameter data, a wrong PDL the tooltip');
+  assert.equal(e2e[0].detail, 'GET response · ACK · PID DMX_START_ADDRESS (0x00F0) · 4C5A:12345678 → 4C5A:00000001 · start 37', 'rdm parseDmx: full detail of a response');
+  checks += 2;
+
+  // Responder table: A 1..12 and B 10..13 overlap; C first says 100, then DMX_START_ADDRESS 20
+  // moves it to 20..23, clear of both. A's label from DEVICE_LABEL.
+  const A = uidB(0x4C5A, 0x0000000A), B = uidB(0x0101, 0x0000000B), C = uidB(0x4C5A, 0x0000000C);
+  const at = (v: number[], t: number) => parseDmx(sb(`BRK ${h2(v)}`)).map((q) => ({ ...q, t }));
+  const sumBad = resp(0x00F0, w16(10), { src: C }); sumBad[sumBad.length - 1] ^= 1;
+  const tab = rdmResponders([
+    ...at(resp(0x0060, devInfo(12, 1), { src: A }), 0.1), ...at(resp(0x0082, [...name, 0], { src: A }), 0.2),
+    ...at(resp(0x0060, devInfo(4, 10, [1, 1]), { src: B }), 0.3),
+    ...at(resp(0x0060, devInfo(4, 100), { src: C }), 0.4), ...at(resp(0x00F0, w16(20), { src: C }), 0.5), ...at(sumBad, 0.6),
+  ]);
+  assert.deepEqual(tab.map((r) => [r.uid, r.manufacturer, r.label, r.start, r.footprint, r.personality, r.lastSeen, r.overlap]), [
+    ['4C5A:0000000A', '4C5A', 'Spot 1', 1, 12, '2 of 5', 0.2, ['0101:0000000B']],
+    ['0101:0000000B', '0101', undefined, 10, 4, '1 of 1', 0.3, ['4C5A:0000000A']],
+    ['4C5A:0000000C', '4C5A', undefined, 20, 4, '2 of 5', 0.5, []],
+  ], 'rdm responders: fields, latest start, overlap marked, bad checksum ignored');
+  assert.deepEqual(rdmResponders(parseDmx(sb(`BRK ${h2(req)} BRK 00 01 02`))), [], 'rdm responders: none without a response');
+  checks += 2;
 }
 
 // --- connect with no device: only the desktop shell (no picker) reports it ----------------------
