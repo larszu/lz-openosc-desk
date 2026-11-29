@@ -1242,7 +1242,10 @@ for (const [s, want, what] of [
   // Broadcast index 0xFFFF on screen 0 updates the known displays and keeps its own row.
   ts = tslState(parseTsl5(sb('FE 02 0C 00 00 00 00 00 01 00 00 00 02 00 41 42 FE 02 0C 00 00 00 00 00 FF FF 03 00 02 00 41 42')))!;
   assert.deepEqual(ts.map((r) => [r.label, r.lamps[0].rh, r.changes]), [['Screen 0 · display 1', 'amber', 1], ['Screen 0 · all displays', 'amber', 0]], 'tsl state: V5.0 broadcast index');
-  checks += 10;
+  // Two lines are two buses: address 1 on A and on B are two rows, neither changes.
+  ts = tslState([...parseTsl(sb(v31Of(1, 0x01, 'A1'), 'A', 0)), ...parseTsl(sb(v31Of(1, 0x02, 'B1'), 'B', 0.1)), ...parseTsl(sb(v31Of(1, 0x01, 'A1'), 'A', 0.2))])!;
+  assert.deepEqual(ts.map((r) => [r.key, r.label, r.text, r.changes]), [['A:a1', 'A · Address 1', 'A1', 0], ['B:a1', 'B · Address 1', 'B1', 0]], 'tsl state: one table per line');
+  checks += 11;
 
   // DMX512
   const pk = parseDmx(sb('BRK 00 10 20 30 BRK 00 10 99 30'));

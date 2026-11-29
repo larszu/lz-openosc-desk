@@ -176,8 +176,8 @@ export type TslRow = {
 };
 
 type Shown = Pick<TslRow, 'version' | 'tally' | 'lamps' | 'brightness' | 'text'>;
-type Slot = Omit<TslRow, 'recent'> & { screen: number; num: number; changedAt: number };
-type Update = { key: string; label: string; screen: number; num: number; state: Shown };
+type Slot = Omit<TslRow, 'recent'> & { screen: number; num: number; changedAt: number; line?: string };
+type Update = { key: string; label: string; screen: number; num: number; state: Shown; line?: string };
 
 const BCAST = 0xFFFF;
 const sameState = (a: Shown, b: Shown) => JSON.stringify([a.tally, a.lamps, a.brightness, a.text]) === JSON.stringify([b.tally, b.lamps, b.brightness, b.text]);
@@ -211,7 +211,7 @@ function v5State(p: Packet): Update[] {
 }
 
 // Broadcast (screen or index 0xFFFF): the rows it addresses among the concrete ones already known.
-const hits = (u: Update, s: Slot) => s.version === 'tsl5' && s.screen !== BCAST && s.num !== BCAST
+const hits = (u: Update, s: Slot) => s.version === 'tsl5' && s.line === u.line && s.screen !== BCAST && s.num !== BCAST
   && (u.screen === BCAST || u.screen === s.screen) && (u.num === BCAST || u.num === s.num);
 
 function apply(s: Slot, state: Shown, t: number, n: number) {
@@ -230,22 +230,27 @@ function step(rows: Map<string, Slot>, u: Update, t: number, n: number) {
   if (u.screen === BCAST || u.num === BCAST) for (const s of rows.values()) if (hits(u, s)) apply(s, u.state, t, n);
   const s = rows.get(u.key);
   if (s) apply(s, u.state, t, n);
-  else rows.set(u.key, { key: u.key, label: u.label, screen: u.screen, num: u.num, ...u.state, lastChangeT: t, lastSeenT: t, changes: 0, changedAt: -Infinity });
+  else rows.set(u.key, { key: u.key, label: u.label, screen: u.screen, num: u.num, line: u.line, ...u.state, lastChangeT: t, lastSeenT: t, changes: 0, changedAt: -Infinity });
 }
 
 // The state table: one row per display address (V3.1/V4.0) or screen/index (V5.0), sorted by
 // screen then address; a bad packet never changes state. null: no counted display packet yet.
+// Two lines are two buses: address 1 on line A is not address 1 on line B, so with more than one
+// line each row carries its line (else the two buses would overwrite each other and every packet
+// would count as a change).
 export function tslState(packets: Packet[], recent = TSL_RECENT): TslRow[] | null {
-  const rows = new Map<string, Slot>();
+  const rows = new Map<string, Slot>(), ok = packets.filter(counted);
+  const many = new Set(ok.map((p) => p.line)).size > 1;
   let n = 0;
-  for (const p of packets.filter(counted)) {
-    const ups = p.proto === 'tsl5' ? v5State(p) : v34State(p);
+  for (const p of ok) {
+    const ups = (p.proto === 'tsl5' ? v5State(p) : v34State(p))
+      .map((u) => (many ? { ...u, key: `${p.line}:${u.key}`, label: `${p.line} · ${u.label}`, line: p.line } : u));
     if (ups.length) n++;
     for (const u of ups) step(rows, u, p.t, n);
   }
   if (!n) return null;
-  return [...rows.values()].sort((a, b) => a.screen - b.screen || a.num - b.num)
-    .map(({ screen: _s, num: _n, changedAt, ...r }) => ({ ...r, recent: n - changedAt < recent }));
+  return [...rows.values()].sort((a, b) => (a.line ?? '').localeCompare(b.line ?? '') || a.screen - b.screen || a.num - b.num)
+    .map(({ screen: _s, num: _n, line: _l, changedAt, ...r }) => ({ ...r, recent: n - changedAt < recent }));
 }
 
 // The Tally column: V3.1 tally numbers, then any lit lamps; 'off' when nothing is lit.
