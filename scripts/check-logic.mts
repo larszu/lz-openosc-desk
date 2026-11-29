@@ -14,7 +14,7 @@ import { csvBaud, eventBytes, lineRoles, parseDecodeCsv, parseDecodeResult, save
 import { autoBaud, autoLevels, decodeLine, decodeUart, differential, fmtByte, levels, lineSources, samplesPerBit, slowNote, type UartCfg } from '../src/decode/uart.ts';
 import type { SerialByte } from '../src/decode/bytes.ts';
 import { dmxSlots, parseDmx } from '../src/protocol/dmx.ts';
-import { gapS, telegrams } from '../src/protocol/frame.ts';
+import { gapS, hx, telegrams } from '../src/protocol/frame.ts';
 import { ALGOS, analyze, clusters, csvField, exportCsv, exportJson, fieldMap, firstByteStats, huntChecksum, latencyStats, lengthHistogram, lineCount, pairReplies, splitTelegrams } from '../src/protocol/explore.ts';
 import { parseHex } from '../src/protocol/hex.ts';
 import { interpret, PROTOCOLS } from '../src/protocol/index.ts';
@@ -1080,6 +1080,32 @@ for (const [s, want, what] of [
   p = one(parseSony9(hurt), 'sony parity');
   assert.deepEqual([p.name, p.check, p.err], ['Play', 'bad', 'parity error at byte 2'], 'parity error marks the telegram bad');
   checks += 6;
+
+  // Status Sense then Status Data, controller on TX and deck on RX, 5 ms apart. Checksums are
+  // computed: the low byte of the sum of the bytes before them.
+  const tg = (hex: string) => { const v = parseHex(hex); assert.ok('bytes' in v); const s = v.bytes.reduce((a, b) => a + b.value, 0) & 0xFF; return `${hex} ${hx(s)}`; };
+  const pair = (sense: string, reply: string) => [...sb(tg(sense), 'TX', 0, bt), ...sb(tg(reply), 'RX', 0.005, bt)];
+  // Byte 1 PLAY, byte 2 SERVO LOCK, byte 0 bit 7 (not in the Sony table), byte 6 bit 3 (unnamed, past byte 3).
+  let [sense, data] = parseSony9(pair('61 20 0A', '7A 20 80 01 80 00 00 00 08 00 00 00'));
+  assert.deepEqual([sense.name, sense.detail, data.name, data.check], ['Status Sense', 'status bytes 0..9', 'Status Data', 'ok'], 'sony status pair');
+  assert.equal(data.detail, 'byte 0 bit 7 · PLAY · SERVO LOCK', 'sony status: set bits in order, unnamed early bits raw, later unnamed left out');
+  assert.ok(data.info?.startsWith('byte 0: CASSETTE OUT=0 TAPE TROUBLE=0 HARD ERROR=0 LOCAL=0 byte 0 bit 7=1; byte 1: STANDBY ON=0'), `sony status info: ${data.info}`);
+  assert.ok(data.info?.includes('byte 6: byte 6 bit 3=1;') && data.info.includes('byte 9: no named bits; raw 80 01 80'), `sony status info tail: ${data.info}`);
+  // 61 20 24: start 2, count 4. The first data byte is status byte 2 (SERVO LOCK only exists there).
+  [, data] = parseSony9(pair('61 20 24', '74 20 80 00 00 00'));
+  assert.equal(data.detail, 'SERVO LOCK', 'sony status: data read from the sense start');
+  [, data] = parseSony9(pair('61 20 24', '72 20 00 00'));
+  assert.equal(data.detail, 'no flags set (bytes 2..3) · asked 4, got 2', 'sony status: count differs from the sense');
+  data = one(parseSony9(sb(tg('71 20 01'))), 'sony status no sense');
+  assert.equal(data.detail, 'LOCAL · start assumed 0', 'sony status without a sense: byte 0');
+  data = one(parseSony9(sb('71 20 01 00')), 'sony status bad sum');
+  assert.deepEqual([data.detail, data.check, data.info], ['', 'bad', undefined], 'sony status: bad checksum keeps an empty detail');
+  // A sense is used by one reply only; a bad-checksum sense sets nothing.
+  const twice = [...pair('61 20 21', '71 20 01'), ...sb(tg('71 20 01'), 'RX', 0.01, bt)];
+  assert.deepEqual(parseSony9(twice).map((q) => q.detail), ['status bytes 2..2', 'CUE UP COMPLETE', 'LOCAL · start assumed 0'], 'sony status: sense used once');
+  const badSense = [...sb('61 20 21 00', 'TX', 0, bt), ...sb(tg('71 20 01'), 'RX', 0.005, bt)];
+  assert.equal(parseSony9(badSense)[1].detail, 'LOCAL · start assumed 0', 'sony status: a bad sense is not used');
+  checks += 11;
 
   // VISCA
   p = one(parseVisca(sb('81 01 04 00 02 FF')), 'visca power');

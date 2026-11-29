@@ -36,6 +36,58 @@ const NAK_BITS: [number, string][] = [
   [0x20, 'overrun'], [0x40, 'framing error'], [0x80, 'time-out'],
 ];
 
+// 7x 20 Status Data: status byte, bit, name. Source: Sony "Protocol of Remote-1 (9 Pin) Connector",
+// 1st edition, 9-967-242-01 (1989), table "7X.20: STATUS DATA" and the DATA No.0..8 bit notes
+// (pp. 19-24). Only bits that document names are here; any other set bit shows as "byte N bit B".
+// The open Sony9PinRemote library agrees on every position it shares with this table. Later decks
+// add bits it lists (e.g. byte 0 bit 4 servo ref missing, byte 3 bit 6 freeze, byte 2 bit 6 TSO)
+// that this document does not: those stay raw until a Sony table confirms them.
+// Byte 2 bit 2 is the tape direction (0 FWD, 1 REV), so it is named for its set state.
+const STATUS_BITS: [number, number, string][] = [
+  [0, 5, 'CASSETTE OUT'], [0, 3, 'TAPE TROUBLE'], [0, 2, 'HARD ERROR'], [0, 0, 'LOCAL'],
+  [1, 7, 'STANDBY ON'], [1, 5, 'STOP'], [1, 4, 'EJECT'], [1, 3, 'REW'], [1, 2, 'F.FWD'], [1, 1, 'REC'], [1, 0, 'PLAY'],
+  [2, 7, 'SERVO LOCK'], [2, 5, 'SHUTTLE'], [2, 4, 'JOG'], [2, 3, 'VAR'], [2, 2, 'DIRECTION REV'], [2, 1, 'STILL'], [2, 0, 'CUE UP COMPLETE'],
+  [3, 7, 'AUTO MODE'], [3, 1, 'OUT'], [3, 0, 'IN'],
+  [4, 7, 'SELECT EE ON'], [4, 6, 'FULL EE ON'], [4, 5, 'FREEZE ON'], [4, 4, 'EDIT'], [4, 3, 'REVIEW'],
+  [4, 2, 'AUTO EDIT'], [4, 1, 'PREVIEW'], [4, 0, 'PREROLL OR CUE UP'],
+  [5, 6, 'INSERT'], [5, 5, 'ASSEMBLE'], [5, 4, 'VIDEO'], [5, 1, 'AUDIO CH-2'], [5, 0, 'AUDIO CH-1'],
+  [7, 0, 'IN-OUT STATUS'],
+  [8, 4, 'END OF TAPE'], [8, 3, 'COLOR FRAME LOCK'], [8, 0, 'REC INHIBIT'],
+];
+const STATUS_NAME = new Map(STATUS_BITS.map(([n, b, name]) => [n * 8 + b, name]));
+const BITS = [7, 6, 5, 4, 3, 2, 1, 0];
+
+// Status bytes 0..3 carry the transport state, so their unnamed set bits are worth a glance in the
+// short line; later bytes only add their named flags there. Every bit is in info.
+const DETAIL_RAW_BYTES = 4;
+
+// What the last valid 61 20 Status Sense asked for. One link is one controller/deck pair, so one
+// slot is enough; it is used by the next 7x 20 reply only.
+type Sense = { start: number; count: number };
+
+function statusData(data: number[], sense: Sense | null): { detail: string; info: string } {
+  const start = sense?.start ?? 0, end = start + data.length - 1;
+  const notes = [
+    ...(sense ? [] : ['start assumed 0']),
+    ...(sense && sense.count !== data.length ? [`asked ${sense.count}, got ${data.length}`] : []),
+  ];
+  if (!data.length) return { detail: ['no status bytes', ...notes].join(' · '), info: 'no status bytes' };
+  const flags: string[] = [], bytes: string[] = [];
+  data.forEach((v, i) => {
+    const n = start + i;
+    const label = (b: number) => STATUS_NAME.get(n * 8 + b) ?? `byte ${n} bit ${b}`;
+    for (const b of BITS) {
+      if (v >> b & 1 && (n < DETAIL_RAW_BYTES || STATUS_NAME.has(n * 8 + b))) flags.push(label(b));
+    }
+    const named = BITS.filter((b) => STATUS_NAME.has(n * 8 + b)).map((b) => `${label(b)}=${v >> b & 1}`);
+    const raw = BITS.filter((b) => !STATUS_NAME.has(n * 8 + b) && v >> b & 1).map((b) => `${label(b)}=1`);
+    bytes.push(`byte ${n}: ${[...named, ...raw].join(' ') || 'no named bits'}`);
+  });
+  const none = data.some((v) => v) ? 'no named flags set' : 'no flags set';
+  const head = flags.length ? flags.join(' · ') : `${none} (bytes ${start}..${end})`;
+  return { detail: [head, ...notes].join(' · '), info: `${bytes.join('; ')}; raw ${hexOf(data)}` };
+}
+
 const bcd = (b: number) => (b >> 4) * 10 + (b & 0x0F);
 const two = (n: number) => String(n).padStart(2, '0');
 const sonyTime = ([ff, ss, mm, hh]: number[]) =>
@@ -64,18 +116,27 @@ function detailOf(group: number, cmd2: number, data: number[]): string {
 
 const nameOf = (group: number, cmd2: number) => NAMES.get(key(group, cmd2)) ?? `Group ${group} cmd 0x${hx(cmd2)}`;
 
-function draftsOf(tel: SerialByte[]): Draft[] {
+function draftsOf(tel: SerialByte[], sense: { last: Sense | null }): Draft[] {
   const v = tel.map((b) => b.value);
   const size = (i: number) => 3 + (v[i] & 0x0F);
   return resync(v.length, size, (i, n) => sum8(v.slice(i, i + n - 1)) === v[i + n - 1]).map(({ from, to, ok }) => {
     const group = v[from] >> 4, cmd2 = v[from + 1];
     if (cmd2 === undefined) return { from, to, kind: 'unknown', name: 'Unknown', detail: '', check: 'bad', err: whyBad(1, 3) };
     const base = { from, to, kind: kindOf(group, cmd2), name: nameOf(group, cmd2) };
-    if (ok) return { ...base, detail: detailOf(group, cmd2, v.slice(from + 2, to - 1)), check: 'ok' };
-    return { ...base, detail: '', check: 'bad', err: whyBad(to - from, size(from)) };
+    if (!ok) return { ...base, detail: '', check: 'bad', err: whyBad(to - from, size(from)) };
+    const data = v.slice(from + 2, to - 1), k = key(group, cmd2);
+    if (k === key(6, 0x20) && data.length) sense.last = { start: data[0] >> 4, count: data[0] & 0x0F };
+    if (k === key(7, 0x20)) {
+      const s = statusData(data, sense.last);
+      sense.last = null;
+      return { ...base, ...s, check: 'ok' };
+    }
+    return { ...base, detail: detailOf(group, cmd2, data), check: 'ok' };
   });
 }
 
+// Telegrams in time order across lines, so a Status Data reply reads the sense that came before it.
 export function parseSony9(bytes: SerialByte[], baud: number = SONY9_LINE.baud): Packet[] {
-  return telegrams(bytes, byteTime(baud, SONY9_LINE.frame)).flatMap((tel) => toPackets('sony9', tel, draftsOf(tel)));
+  const sense = { last: null as Sense | null };
+  return telegrams(bytes, byteTime(baud, SONY9_LINE.frame)).flatMap((tel) => toPackets('sony9', tel, draftsOf(tel, sense)));
 }

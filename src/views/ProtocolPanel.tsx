@@ -118,7 +118,7 @@ function PacketTable({ shown }: { shown: Packet[] }) {
               <td className="px-2 py-1 whitespace-nowrap text-muted">{p.line}</td>
               <td className="px-2 py-1 font-mono break-all text-fg">{hexOf(p.bytes)}</td>
               <td className="px-2 py-1 whitespace-nowrap text-fg">{p.name}<span className="ml-1 text-[10px] text-muted">{p.kind}</span></td>
-              <td className="px-2 py-1 text-fg">{p.detail}</td>
+              <td className="px-2 py-1 text-fg" title={p.info ?? p.detail}>{p.detail}</td>
               <td className="px-2 py-1">
                 <span title={p.err} className={clsx('rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold', CHECK_BADGE[p.check].cls)}>{CHECK_BADGE[p.check].text}</span>
                 {p.err && <div className="mt-0.5 text-[10px] text-danger">{p.err}</div>}
