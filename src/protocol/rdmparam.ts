@@ -144,7 +144,12 @@ export function rdmResponders(packets: Packet[]): RdmResponder[] {
     row.lastSeen = p.t;
     // A sub-device has its own start address and footprint; the row is the root device's.
     const d = u16(v, 18) === 0 ? decode(v) : null;
-    if (d?.set && !d.err) Object.assign(row, d.set);
+    if (d?.set && !d.err) {
+      // The footprint belongs to a personality (clause 10.6.1): a new one from DMX_PERSONALITY
+      // without a footprint leaves the old footprint stale, and a stale range marks false clashes.
+      if (d.set.personality && d.set.footprint === undefined && row.personality && row.personality[0] !== d.set.personality[0]) delete row.footprint;
+      Object.assign(row, d.set);
+    }
     rows.set(uid, row);
   }
   const all = [...rows.values()];

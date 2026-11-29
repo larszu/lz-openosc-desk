@@ -2138,7 +2138,14 @@ for (const [s, want, what] of [
     ['4C5A:0000000C', '4C5A', undefined, 20, 4, '2 of 5', 0.5, []],
   ], 'rdm responders: fields, latest start, overlap marked, bad checksum ignored');
   assert.deepEqual(rdmResponders(parseDmx(sb(`BRK ${h2(req)} BRK 00 01 02`))), [], 'rdm responders: none without a response');
-  checks += 2;
+  // DMX_PERSONALITY switches A to personality 3: its footprint (of personality 2) is unknown now,
+  // so no clash with B is claimed; the same personality again keeps it.
+  const pers = (p: number[], t: number) => at(resp(0x00E0, p, { src: A }), t);
+  const swap = rdmResponders([...at(resp(0x0060, devInfo(12, 1), { src: A }), 0.1), ...at(resp(0x0060, devInfo(4, 10, [1, 1]), { src: B }), 0.2), ...pers([3, 5], 0.3)]);
+  assert.deepEqual(swap.map((r) => [r.footprint, r.personality, r.overlap.length]), [[undefined, '3 of 5', 0], [4, '1 of 1', 0]], 'rdm responders: new personality drops the stale footprint');
+  const same = rdmResponders([...at(resp(0x0060, devInfo(12, 1), { src: A }), 0.1), ...pers([2, 5], 0.2)]);
+  assert.equal(same[0].footprint, 12, 'rdm responders: same personality keeps the footprint');
+  checks += 4;
 }
 
 // --- connect with no device: only the desktop shell (no picker) reports it ----------------------
