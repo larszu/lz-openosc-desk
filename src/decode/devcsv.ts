@@ -33,7 +33,7 @@ export type DecodeCsv = {
   events: DecodeEvent[];
 };
 
-const FORMAT = 'openosc-decode-events-csv-v';
+export const DECODE_CSV_FORMAT = 'openosc-decode-events-csv-v';
 
 // RFC 4180: a quoted field may hold commas, CR/LF and "" for a quote. One cell and what ends it.
 const CELL = /(?:"((?:[^"]|"")*)"|([^,\r\n"]*))(,|\r\n|\n|\r|$)/y;
@@ -86,9 +86,9 @@ export function parseDecodeCsv(text: string): DecodeCsv {
     if (eq > 0) meta[kv.slice(0, eq)] = kv.slice(eq + 1);
   }
   const fmt = meta.format ?? '';
-  if (!fmt.startsWith(FORMAT)) throw new Error(`Not an OpenOSC decoder CSV: expected "# format=${FORMAT}2" or v3 on the first line`);
-  const version = Number(fmt.slice(FORMAT.length));
-  if (version !== 2 && version !== 3) throw new Error(`Unsupported OpenOSC decoder CSV format ${fmt}: this panel reads ${FORMAT}2 and v3`);
+  if (!fmt.startsWith(DECODE_CSV_FORMAT)) throw new Error(`Not an OpenOSC decoder CSV: expected "# format=${DECODE_CSV_FORMAT}2" or v3 on the first line`);
+  const version = Number(fmt.slice(DECODE_CSV_FORMAT.length));
+  if (version !== 2 && version !== 3) throw new Error(`Unsupported OpenOSC decoder CSV format ${fmt}: this panel reads ${DECODE_CSV_FORMAT}2 and v3`);
   const [head = [], ...body] = csvRows(lines.slice(at).join('\n'));
   const col = new Map(head.map((name, i) => [name, i]));
   const events = body.map((r) => event((name) => { const i = col.get(name); return i === undefined ? undefined : r[i]; }));
