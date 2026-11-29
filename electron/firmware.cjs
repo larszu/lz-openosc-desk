@@ -156,4 +156,4 @@ function register() {
   ipcMain.handle('fw:stageRecovery', (e, a) => stageRecovery(e, a));
 }
 
-module.exports = { register };
+module.exports = { register, get, volumes, listDir };

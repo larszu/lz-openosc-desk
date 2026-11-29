@@ -26,3 +26,14 @@ contextBridge.exposeInMainWorld('openoscFirmware', {
     return () => ipcRenderer.removeListener('fw:progress', fn);
   },
 });
+
+// Games mode (issue #89; electron/games.cjs, src/io/games.ts): the Retro-Go library on the Recovery drive.
+contextBridge.exposeInMainWorld('openoscGames', {
+  release: () => ipcRenderer.invoke('games:release'),
+  download: (name) => ipcRenderer.invoke('games:download', name),
+  drive: () => ipcRenderer.invoke('games:drive'),
+  addFiles: (kind) => ipcRenderer.invoke('games:addFiles', kind),
+  installCore: (name, bytes) => ipcRenderer.invoke('games:installCore', name, bytes),
+  backup: () => ipcRenderer.invoke('games:backup'),
+  restore: () => ipcRenderer.invoke('games:restore'),
+});

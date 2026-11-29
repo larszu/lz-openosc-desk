@@ -48,6 +48,7 @@ export type State = {
   consoleLog: string[];
   shot: boolean;
   fwUpdate: boolean; // the firmware update dialog (views/FirmwareUpdate.tsx)
+  games: boolean; // the Retro-Go library dialog (views/Games.tsx), open in every shell like fwUpdate
   stats: string;
   theme: Theme; // set through theme.ts, which also applies and saves it
   // View-only flags: kept out of the dmm/scope slices so toggling them sends no SCPI.
@@ -126,6 +127,7 @@ export const useDev = create<State>((set) => ({
   consoleLog: [],
   shot: false,
   fwUpdate: false,
+  games: false,
   update: false,
   offline: false,
   stats: '',

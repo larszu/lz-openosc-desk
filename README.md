@@ -233,6 +233,26 @@ it installed on which device and shows it as *Device runs: 0.22.7 (LZ f471b83)*.
 the LZ Recovery. On a device without keyless update, the LZ channel shows the steps to install
 its `.ZTK` by hand and links the release page for the download.
 
+## Games (Retro-Go)
+
+The [OpenOSC-RetroGo](https://github.com/bve/OpenOSC-RetroGo) build adds Retro-Go emulators to
+OpenOSC 0.21.19. It replaces a 0.22.x firmware and its features (AWG, wireless) until you install a
+regular release again. In the desktop app, **⋮ → Games (Retro-Go)…** (also on the connect screen and
+in the offline view) manages its library on the Recovery USB drive (`openosc/games`):
+
+- Install emulator cores (`.rgc`) from the latest release; each is checked against the release's
+  `SHA256SUMS` and GitHub's checksum before it is copied and read back.
+- Add your own ROM and BIOS files. The app checks extensions, names and the exact BIOS sizes; it
+  never downloads or links ROMs or BIOS images.
+- Back up and restore saves and button mappings.
+- **Download and install…** fetches the combined firmware (`openosc-retro-go-<model>.osc`), checks it
+  against `SHA256SUMS` and hands it to the firmware dialog; a local copy goes through **Open local .OSC**.
+
+Start games by holding **F4** at power-on (F2 opens Recovery and wins when both are held). SCPI
+cannot tell whether the Retro-Go build is installed; the app only sees the folder on the drive.
+Starting a game from the app would need a firmware change: a one-shot boot flag like the
+`recovery_request` behind `SYST:REC:INST` (bve/OpenOSC PR #148).
+
 ## Good to know
 
 - Scope and multimeter can't run at the same time: they are separate USB profiles on the

@@ -51,6 +51,7 @@ import { CHANNEL_KEY, CHANNELS, channelReleases, defaultFor, installedBuild, ins
 import { REPOS, repoOf } from '../electron/firmware-repos.cjs';
 import { catQuery, dataQuery, delCmd, fileKind, fmtBytes, nextStart, parseCatalog, parseDeviceScopeCsv, parseSessionCsv, skippedName, type Catalog } from '../src/files.ts';
 import { tcCelsius, tcEmf } from '../src/thermocouple.ts';
+import { BIOS, biosCheck, CORE_MAX, CORES, coresFor, destPath, expectedCoreSha, libraryStatus, parseShaSums, romProblems, ROM_MAX, safeGameName } from '../src/games/library.ts';
 
 let checks = 0;
 const near = (got: number, want: number, tol: number, what: string) => {
@@ -3351,6 +3352,92 @@ for (const [type, volts, junction, what] of [
   assert.equal(loadInstall('x'), null, 'blocked storage: nothing remembered, nothing thrown');
   if (prior) Object.defineProperty(globalThis, 'localStorage', prior); else delete (globalThis as { localStorage?: unknown }).localStorage;
   checks += 7;
+// Games mode (issue #89): the Retro-Go library rules (src/games/library.ts, electron/games-library.json).
+{
+  assert.equal(CORES.length, 15, 'CORES: the 15 cores of retrogo-v0.3.0');
+  assert.deepEqual(coresFor('.gb'), ['gb', 'tgbdual'], 'coresFor: .gb has two cores');
+  assert.deepEqual(coresFor('Tetris.GBC'), ['gb', 'tgbdual'], 'coresFor: extension case is ignored');
+  assert.deepEqual(coresFor('disk.dsk'), ['cpc', 'msx'], 'coresFor: .dsk is CPC and MSX');
+  assert.deepEqual(coresFor('x.nes'), ['fceumm', 'nes'], 'coresFor: .nes has two cores');
+  assert.deepEqual(coresFor('Sonic.Gen'), ['md'], 'coresFor: .gen');
+  assert.deepEqual(coresFor('readme.txt'), [], 'coresFor: unknown extension');
+  assert.deepEqual(coresFor('noext'), [], 'coresFor: no extension');
+  checks += 7;
+
+  assert.ok(safeGameName('Tetris (World) [!].gb'), 'safeGameName: a plain ROM name');
+  for (const bad of ['../x.nes', 'a/b.nes', 'a\\b.nes', '._x.nes', '.hidden.nes', 'x..nes', 'x.nes.', 'x.nes ', 'a:b.nes', 'a"b.nes', '', 'x'.repeat(252) + '.nes']) {
+    assert.ok(!safeGameName(bad), `safeGameName refuses ${JSON.stringify(bad.slice(0, 20))}`);
+  }
+  assert.ok(safeGameName('x'.repeat(251) + '.nes'), 'safeGameName: 255 characters (FAT long name)');
+  checks += 14;
+
+  assert.deepEqual(romProblems('Zelda.gb', 32768), [], 'romProblems: fine');
+  assert.equal(romProblems('Zelda.txt', 1).length, 1, 'romProblems: no core');
+  assert.equal(romProblems('._Zelda.gb', 4096).length, 1, 'romProblems: AppleDouble');
+  assert.equal(romProblems('Zelda.gb', 0).length, 1, 'romProblems: empty');
+  assert.equal(romProblems('Zelda.gb', ROM_MAX + 1).length, 1, 'romProblems: too large');
+  assert.equal(CORE_MAX, 16 << 20, 'CORE_MAX: the 16 MB ceiling');
+  checks += 6;
+
+  assert.deepEqual(biosCheck('msx.rom', 32768), { ok: true, systems: ['MSX'] }, 'biosCheck: MSX');
+  assert.deepEqual(biosCheck('ODYSSEY2.ROM', 1024), { ok: true, systems: ['Videopac and Odyssey²', 'Philips Videopac+'] }, 'biosCheck: case ignored, shared by Videopac+');
+  assert.deepEqual(biosCheck('videopac-vpp.bin', 2560), { ok: true, systems: ['Philips Videopac+'] }, 'biosCheck: 2.5 KiB');
+  assert.ok(!biosCheck('msx.rom', 16384).ok, 'biosCheck: wrong size refused');
+  assert.ok(!biosCheck('odyssey2-vdc.bin', 1024).ok, 'biosCheck: 512 B file refused at 1 KiB');
+  assert.ok(!biosCheck('bios.bin', 8192).ok, 'biosCheck: unknown name refused');
+  assert.equal(BIOS.flatMap((b) => b.files).filter((f) => f.name === 'colecovision.rom')[0].size, 8192, 'BIOS: ColecoVision 8 KiB');
+  checks += 7;
+
+  assert.equal(destPath('roms', 'Zelda.gb'), 'openosc/games/roms/Zelda.gb', 'destPath: roms');
+  assert.equal(destPath('cores', 'gb.rgc'), 'openosc/games/cores/gb.rgc', 'destPath: cores');
+  assert.equal(destPath('bios', 'msx.rom'), 'openosc/games/bios/msx.rom', 'destPath: bios');
+  assert.equal(destPath('saves', 'x.sav'), null, 'destPath: saves are Retro-Go\'s');
+  assert.equal(destPath('controls', 'gb.cfg'), null, 'destPath: controls are Retro-Go\'s');
+  assert.equal(destPath('roms', '../x.nes'), null, 'destPath: unsafe name');
+  assert.equal(destPath('../roms', 'x.nes'), null, 'destPath: unknown kind');
+  checks += 7;
+
+  // From the SHA256SUMS asset of openosc-v0.21.19-retrogo-v0.3.0.
+  const SUMS = [
+    'e4ed9691054b61b4a4521038bd462a1f1439071b5eeb68c206628aa426ae20df  a2600.rgc',
+    'ddb6cee3d52e30a5d14c4538c9c9dfd604b40e2af5a247d0fb4342a836826fb1  gb.rgc',
+    '6455abb8fc8ec5dcf7f4f907553db4cb64b9505ef58b3f24b409c517da80efdf  openosc-retro-go-zt703s.osc',
+    '66d0ea9ad3360e18e2420baf8ea1d694be255492d4f04075baccd309ce5a355e *tgbdual.rgc',
+    '278b87d792cadb403c344d996a35bc7a72368d2ff0dcca856da761f31e70b806  build.json',
+    '',
+  ].join('\n');
+  const sums = parseShaSums(SUMS + 'not a checksum line\r\n');
+  assert.equal(sums.size, 5, 'parseShaSums: five lines, junk skipped');
+  assert.equal(sums.get('gb.rgc'), 'ddb6cee3d52e30a5d14c4538c9c9dfd604b40e2af5a247d0fb4342a836826fb1', 'parseShaSums: gb.rgc');
+  assert.equal(sums.get('tgbdual.rgc'), '66d0ea9ad3360e18e2420baf8ea1d694be255492d4f04075baccd309ce5a355e', 'parseShaSums: binary-mode star');
+  assert.equal(parseShaSums('E4ED9691054B61B4A4521038BD462A1F1439071B5EEB68C206628AA426AE20DF  A.rgc\r\n').get('A.rgc'), 'e4ed9691054b61b4a4521038bd462a1f1439071b5eeb68c206628aa426ae20df', 'parseShaSums: CRLF, upper-case hex');
+  checks += 4;
+
+  const gb = { name: 'gb.rgc', size: 39792, digest: 'sha256:ddb6cee3d52e30a5d14c4538c9c9dfd604b40e2af5a247d0fb4342a836826fb1', browser_download_url: 'https://github.com/x' };
+  assert.deepEqual(expectedCoreSha(sums, gb), { sha: 'ddb6cee3d52e30a5d14c4538c9c9dfd604b40e2af5a247d0fb4342a836826fb1' }, 'expectedCoreSha: sums and digest agree');
+  assert.ok('error' in expectedCoreSha(sums, { ...gb, digest: `sha256:${'0'.repeat(64)}` }), 'expectedCoreSha: sums and digest disagree');
+  assert.deepEqual(expectedCoreSha(sums, { ...gb, digest: null }), { sha: sums.get('gb.rgc') }, 'expectedCoreSha: sums only');
+  assert.deepEqual(expectedCoreSha(new Map(), gb), { sha: 'ddb6cee3d52e30a5d14c4538c9c9dfd604b40e2af5a247d0fb4342a836826fb1' }, 'expectedCoreSha: digest only');
+  assert.ok('error' in expectedCoreSha(new Map(), { ...gb, digest: null }), 'expectedCoreSha: none');
+  checks += 5;
+
+  const empty = libraryStatus({ cores: [], roms: [], bios: [] });
+  assert.equal(empty.systems.filter((s) => s.installed).length, 0, 'libraryStatus: nothing installed');
+  assert.deepEqual([empty.missingBios, empty.orphanRoms], [[], []], 'libraryStatus: no core, no BIOS needed');
+  const st = libraryStatus({
+    cores: [{ name: 'GB.RGC', size: 39792 }, { name: 'msx.rgc', size: 47952 }],
+    roms: [{ name: 'Zelda.gbc', size: 1 << 20 }, { name: 'Sonic.md', size: 1 << 20 }, { name: 'Game.dsk', size: 368640 }],
+    bios: [{ name: 'msx.rom', size: 32768 }, { name: 'msx2.rom', size: 16384 }],
+  });
+  const sys = (id: string) => st.systems.find((s) => s.core.id === id)!;
+  assert.deepEqual([!!sys('gb').installed, sys('gb').roms, !!sys('tgbdual').installed, sys('tgbdual').roms], [true, 1, false, 1], 'libraryStatus: core and ROM counts');
+  assert.deepEqual([sys('cpc').roms, sys('msx').roms], [1, 1], 'libraryStatus: .dsk counts for both');
+  assert.deepEqual(st.orphanRoms, ['Sonic.md'], 'libraryStatus: no Mega Drive core');
+  assert.deepEqual(st.bios.filter((b) => b.needed).map((b) => [b.set.system, b.complete]), [['MSX', true], ['MSX2', false], ['MSX2+', false]], 'libraryStatus: only the installed cores\' BIOS');
+  assert.ok(st.missingBios.includes('msx2.rom (MSX2)'), 'libraryStatus: wrong size counts as missing');
+  assert.equal(st.bios.find((b) => b.set.system === 'MSX2')!.files[0].state, 'wrong size', 'libraryStatus: wrong size');
+  assert.ok(!st.missingBios.some((m) => m.includes('cpc6128')), 'libraryStatus: no CPC core, no CPC BIOS');
+  checks += 9;
 }
 
 console.log(`check-logic: ${checks} checks passed`);
