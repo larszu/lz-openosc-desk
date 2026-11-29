@@ -63,7 +63,7 @@ install, no backend. Your data never leaves your machine.
   Export the result as the same CSV the device writes, or save it on the device.
 - **Decode both directions of an RS-422 link at once**: CH1 and CH2 as two lines, or CH1−CH2 as
   a pair, with automatic levels and baud rate, parity, stop bits, breaks and framing errors.
-- **Read the bytes as studio protocols**: Sony 9-pin, VISCA, Pelco-D, TSL UMD 3.1/4.0/5.0 and
+- **Read the bytes as studio protocols**: Sony 9-pin, VISCA, Pelco-D, Pelco-P, TSL UMD 3.1/4.0/5.0 and
   DMX512/RDM, with named commands, checksum OK/bad and a 512-slot DMX grid that marks changed
   slots. Sony 9-pin Status Data replies read as deck state (play, record, servo lock, ...).
   Paste hex to try it without a device.

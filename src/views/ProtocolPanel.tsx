@@ -4,9 +4,10 @@ import type { SerialByte } from '../decode/bytes';
 import { dmxSlots } from '../protocol/dmx';
 import { hexOf } from '../protocol/frame';
 import { parseHex } from '../protocol/hex';
+import { pelcoPHint } from '../protocol/pelcop';
 import { interpret, PROTOCOLS } from '../protocol';
 import type { Packet, PacketKind } from '../protocol/types';
-import { Panel, Select } from '../ui';
+import { Btn, Panel, Select } from '../ui';
 import { ExploreSection } from './ExploreSection';
 
 // 'unknown' is the reverse-engineering workbench, not a decoder: it stays out of PROTOCOLS/interpret.
@@ -49,6 +50,7 @@ export const ProtocolPanel = memo(function ProtocolPanel({ streams, baud }: { st
   const want = kinds.includes(kind as PacketKind) ? kind : 'all';
   const shown = useMemo(() => packets.filter((p) => want === 'all' || p.kind === want).slice(-MAX_ROWS), [packets, want]);
   const info = PROTOCOLS.find((p) => p.id === proto);
+  const looksP = useMemo(() => proto === 'pelcod' && pelcoPHint(bytes, baud), [proto, bytes, baud]);
 
   return (
     <Panel
@@ -78,6 +80,12 @@ export const ProtocolPanel = memo(function ProtocolPanel({ streams, baud }: { st
           <Status pasted={!!pasted} bytes={bytes.length} lines={streams.length} info={info} baud={baud} packets={packets} />
         </div>
         {pasted && 'error' in pasted && <p className="text-xs text-danger">{pasted.error}</p>}
+        {looksP && (
+          <p className="flex flex-wrap items-center gap-2 text-xs text-amber">
+            This looks like Pelco-P (A0 … AF frames), not Pelco-D.
+            <Btn onClick={() => setProto('pelcop')}>Switch to Pelco-P</Btn>
+          </p>
+        )}
 
         {!info && <ExploreSection bytes={bytes} baud={baud ?? pickBaud} />}
         {info && <PacketTable shown={shown} />}
