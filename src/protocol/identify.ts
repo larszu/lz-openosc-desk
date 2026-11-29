@@ -30,16 +30,18 @@ const isNeutral = (p: Packet) => p.check === 'none' && (p.kind === 'ack' || p.ki
 // check 'none' is a pass only for a packet the decoder recognised (TSL 3.1, DMX with a named START
 // code); an 'unknown' packet with nothing to check is still bytes it could not place. A checksum
 // telegram of only 0x00 bytes passes by arithmetic (Sony 9-pin: 00 00 00), not by evidence: a
-// stuck-low or idle line would otherwise read as confident Sony 9-pin.
+// stuck-low or idle line would otherwise read as confident Sony 9-pin. An untimed LANC frame (pasted
+// hex) is only eight bytes, which any protocol has: LANC counts by its timing alone.
 const isGood = (p: Packet) =>
   p.check === 'ok' ? p.bytes.some((b) => b !== 0)
-    : p.check === 'none' && p.kind !== 'unknown' && !isNeutral(p) && (p.proto !== 'dmx' || dmxKnownStart(p.bytes[0]));
+    : p.check === 'none' && p.kind !== 'unknown' && !isNeutral(p) && p.proto !== 'lanc' && (p.proto !== 'dmx' || dmxKnownStart(p.bytes[0]));
 
 // Line errors from the UART: a few are noise, many say the baud or frame setting is off.
 const lineErrors = (bytes: SerialByte[]) => bytes.filter((b) => b.err === 'parity' || b.err === 'framing').length;
 
-// What check 'ok' tested: VISCA has only its FF terminator, TSL 5.0 its byte count; the others a checksum.
-const OK_WORD: Partial<Record<Proto['id'], string>> = { visca: 'terminated', tsl5: 'length-checked' };
+// What check 'ok' tested: VISCA has only its FF terminator, TSL 5.0 its byte count, LANC its 8 bytes
+// between sync gaps; the others a checksum.
+const OK_WORD: Partial<Record<Proto['id'], string>> = { visca: 'terminated', tsl5: 'length-checked', lanc: 'frame-synced' };
 
 function goodWord(id: Proto['id'], good: Packet[]): string {
   if (good.every((p) => p.check === 'ok')) return OK_WORD[id] ?? 'checksum-OK';

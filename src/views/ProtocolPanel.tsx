@@ -27,6 +27,7 @@ import { ExploreSection } from './ExploreSection';
 import { RdmTable } from './RdmTable';
 import { PelcoTable } from './PelcoTable';
 import { ProbelTable } from './ProbelTable';
+import { LancTable } from './LancTable';
 import { ViscaTable } from './ViscaTable';
 import { PanaPtzTable } from './PanaPtzTable';
 import { IdentifyBar } from './IdentifyBar';
@@ -153,6 +154,7 @@ export const ProtocolPanel = memo(function ProtocolPanel(live: { streams: Stream
         {proto === 'panaptz' && <PanaPtzTable packets={packets} />}
         {(proto === 'pelcod' || proto === 'pelcop') && <PelcoTable packets={packets} />}
         {proto === 'probel' && <ProbelTable packets={packets} />}
+        {proto === 'lanc' && <LancTable packets={packets} />}
       </div>
     </Panel>
   );

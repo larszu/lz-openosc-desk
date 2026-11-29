@@ -141,3 +141,18 @@ function write(name: string, protocol: string, baud: number, frame: LineFrame, w
   packet(0.030, [0x00, ...Array.from({ length: 16 }, (_, i) => i * 16)]);
   write('rdm-device-info.json', 'dmx', 250000, '8N2', [line], ['CH1']);
 }
+
+// LANC (Control-L), 9600 8N1 on one wire (CH1), 50 Hz: a frame every 20 ms, start bits 1.3 ms
+// apart. The UART reads every byte bit-complemented (LANC data bits are low = 1, src/protocol/lanc.ts).
+// The camera stands by (cam standby, real-time counter in guide 3 / guide 4 frames), the controller
+// zooms tele at speed 4 for 6 frames, then sends Start/stop for 6 frames and the camera records.
+{
+  const out: SerialByte[] = [];
+  const status = (b4: number, k: number) => (k % 2 ? [b4, 0x40, 0x01, 0x12] : [b4, 0x30, 0x50 + (k % 10), 0x03]);
+  const cmds: (number[] | null)[] = [null, null, null, null, ...Array(6).fill([0x28, 0x08]), null, null, null, ...Array(6).fill([0x18, 0x33]), null, null, null, null, null];
+  cmds.forEach((cmd, k) => {
+    const v = [...(cmd ?? [0, 0]), 0, 0, ...status(k < 17 ? 0xB4 : 0xA4, k)];
+    v.forEach((x, i) => out.push({ t: 0.001 + 0.020 * k + 0.0013 * i, value: x ^ 0xFF, line: 'CH1' }));
+  });
+  write('lanc-zoom-rec.json', 'lanc', 9600, '8N1', [{ out }], ['CH1']);
+}
