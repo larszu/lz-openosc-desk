@@ -35,6 +35,15 @@ export function toCapture(bytes: SerialByte[], meta: CaptureMeta): string {
   return `${JSON.stringify(head, null, 1).slice(0, -2)},\n "bytes": [\n${rows.map((r) => `  ${JSON.stringify(r)}`).join(',\n')}\n ]\n}\n`;
 }
 
+// The lines a save names, and only what is known about them. Pasted hex is not on the live lines and
+// has no line rate: naming the live lines (with their baud) would give it a rate on reopening. A rate
+// the panel only assumed (a protocol's default, no rate known) is left out: the decoders fall back to
+// the same default on reopening, and the file does not claim a rate nobody measured.
+export function captureLines(o: { pasted: boolean; lines: string[]; baud?: number; frame?: string }): CaptureLine[] {
+  if (o.pasted) return [];
+  return o.lines.map((name) => ({ name, ...(o.baud !== undefined && { baud: o.baud, ...(o.frame && { frame: o.frame }) }) }));
+}
+
 const isObj = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
 
 // The header: the right format and version, and a bytes array to read.

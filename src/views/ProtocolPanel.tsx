@@ -3,7 +3,7 @@ import { Download, FolderOpen, X } from 'lucide-react';
 import { memo, useMemo, useRef, useState } from 'react';
 import type { SerialByte } from '../decode/bytes';
 import * as io from '../io';
-import { openCapture, toCapture } from '../protocol/capture';
+import { captureLines, openCapture, toCapture } from '../protocol/capture';
 import { dmxSlots } from '../protocol/dmx';
 import { hexOf } from '../protocol/frame';
 import { parseHex } from '../protocol/hex';
@@ -101,7 +101,7 @@ export const ProtocolPanel = memo(function ProtocolPanel(live: { streams: Stream
           />
           <Status pasted={!!pasted} offline={!!offline} bytes={bytes.length} lines={streams.length} info={info} baud={baud} packets={packets} />
           <CaptureBar
-            bytes={bytes} streams={streams} baud={baud} pickBaud={pickBaud} proto={proto} offline={offline} onOpen={open} onClose={close}
+            bytes={bytes} pasted={!!pasted && 'bytes' in pasted} streams={streams} baud={baud} pickBaud={pickBaud} proto={proto} offline={offline} onOpen={open} onClose={close}
           />
         </div>
         {pasted && 'error' in pasted && <p className="text-xs text-danger">{pasted.error}</p>}
@@ -142,18 +142,18 @@ function Status({ pasted, offline, bytes, lines, info, baud, packets }: {
 // Save the bytes on screen with their times, or open a saved capture (or a device decoder CSV) in
 // place of the live lines: the timing checks then run offline. Firmware goes into the file as a
 // note on where it came from.
-function CaptureBar({ bytes, streams, baud, pickBaud, proto, offline, onOpen, onClose }: {
-  bytes: SerialByte[]; streams: Stream[]; baud?: number; pickBaud: number; proto: ProtoChoice; offline: Offline | null;
+function CaptureBar({ bytes, pasted, streams, baud, pickBaud, proto, offline, onOpen, onClose }: {
+  bytes: SerialByte[]; pasted: boolean; streams: Stream[]; baud?: number; pickBaud: number; proto: ProtoChoice; offline: Offline | null;
   onOpen: (c: Offline) => void; onClose: () => void;
 }) {
   const firmware = useDev((s) => s.idn?.fw);
   const pick = useRef<HTMLInputElement>(null);
   const [error, setError] = useState('');
   const save = () => {
-    // The rate the decoders used: the lines' own, else the protocol's default, else the workbench pick.
+    // The rate the lines are known to run at: their own, or the workbench pick it split telegrams by.
     const info = PROTOCOLS.find((p) => p.id === proto);
-    const line = { baud: baud ?? info?.defaultBaud ?? pickBaud, frame: info?.frame };
-    const meta = { created: new Date().toISOString(), firmware, protocol: proto, lines: streams.map((s) => ({ name: s.line, ...line })) };
+    const lines = captureLines({ pasted, lines: streams.map((s) => s.line), baud: baud ?? (info ? undefined : pickBaud), frame: info?.frame });
+    const meta = { created: new Date().toISOString(), firmware, protocol: proto, lines };
     io.download(`bytes-${proto}-${Date.now()}.json`, new Blob([toCapture(bytes, meta)], { type: 'application/json' }));
   };
   const open = async (file: File | undefined) => {
