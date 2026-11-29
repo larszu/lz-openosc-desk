@@ -121,6 +121,9 @@ install, no backend. Your data never leaves your machine.
 - The panel switches the device between its scope and multimeter modes for you, in about a
   second.
 - For advanced users: a console to send the firmware's text commands (SCPI) directly.
+- **Update the firmware from the desktop app:** pick an OpenOSC release (or a local `.OSC`), the
+  app checks its SHA-256, header CRC and board, then installs it over USB or through the Recovery
+  drive and reconnects.
 - **Four colour themes**, two dark and two light, for the whole app. Pick one with the palette
   button; it is remembered.
 - Install it as an app from the browser's address bar: no installer, and it works offline once
