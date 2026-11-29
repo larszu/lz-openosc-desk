@@ -47,7 +47,7 @@ export function autoLevels(v: ArrayLike<number>): { threshold: number; hysteresi
 }
 // Below this swing Auto has found no traffic, only noise around the idle level: its threshold would
 // sit inside the noise and every crossing would read as a character.
-const MIN_SWING = 0.2;
+export const MIN_SWING = 0.2;
 
 // A differential pair measured as two single-ended channels. Both must be the same record and
 // sample interval, or the difference would subtract samples taken at different times.

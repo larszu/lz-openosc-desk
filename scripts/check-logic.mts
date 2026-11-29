@@ -11,6 +11,7 @@ import { genDiff } from '../src/io/gen.ts';
 import { initialTheme, THEMES, unsavedData, useDev } from '../src/store.ts';
 import { decimate, flushPlan, Recording, REC_MAX } from '../src/recording.ts';
 import { csvBaud, eventBytes, lineRoles, parseDecodeCsv, parseDecodeResult, saveState } from '../src/decode/devcsv.ts';
+import { dmxTiming, pairLevels, phyCheck, phyValue, serialLine, type PhyRow } from '../src/decode/phy.ts';
 import { autoBaud, autoLevels, decodeLine, decodeUart, differential, fmtByte, levels, lineSources, samplesPerBit, slowNote, type UartCfg } from '../src/decode/uart.ts';
 import type { SerialByte } from '../src/decode/bytes.ts';
 import { dmxSlots, parseDmx } from '../src/protocol/dmx.ts';
@@ -1581,6 +1582,128 @@ for (const [s, want, what] of [
   assert.deepEqual([open.finished, open.summary, open.rows.length, open.skipped], [false, null, 3, 1], 'session: unfinished, a cut last line skipped');
   assert.throws(() => parseSessionCsv('# OpenOSC CSV 1\r\n'), 'session: not a session');
   checks += 4;
+}
+
+// --- Line check (decode/phy.ts): E1.11 timing, bit rate and pair levels on synthetic lines ------
+{
+  type Seg = [mark: boolean, seconds: number];
+  const dtP = 0.1e-6; // 10 MSa/s
+  // One 8N2 (or 8N1) character, LSB first, for a sender whose bit lasts T.
+  const charSegs = (v: number, T: number, stop = 2): Seg[] => [[false, T], ...Array.from({ length: 8 }, (_, k): Seg => [((v >> k) & 1) === 1, T]), [true, stop * T]];
+  type Dmx = { brk?: number; mab?: number; bit?: number; start?: number; slots?: number; packets?: number; mbb?: number };
+  const dmxSegs = ({ brk = 100e-6, mab = 12e-6, bit = 4e-6, start = 0, slots = 24, packets = 2, mbb = 40e-6 }: Dmx = {}): Seg[] => [
+    [true, 20e-6],
+    ...Array.from({ length: packets }, (): Seg[] => [
+      [false, brk], [true, mab], ...charSegs(start, bit), ...Array.from({ length: slots }, (_, k) => charSegs((k * 37 + 5) & 0xff, bit)).flat(), [true, mbb],
+    ]).flat(),
+  ];
+  // MARK/SPACE as 1/0 at dt; the levels below scale it to volts, with seeded LCG noise.
+  const bitsOf = (segs: Seg[], dt: number) => {
+    const total = segs.reduce((t, [, d]) => t + d, 0), out = new Uint8Array(Math.floor(total / dt));
+    let k = 0, end = segs[0][1];
+    for (let n = 0; n < out.length; n++) {
+      while (n * dt >= end && k < segs.length - 1) end += segs[++k][1];
+      out[n] = segs[k][0] ? 1 : 0;
+    }
+    return out;
+  };
+  const volts = (lv: Uint8Array, mark: number, space: number, noise = 0, seed0 = 99) => {
+    let seed = seed0;
+    return Float32Array.from(lv, (b) => {
+      seed = (seed * 1103515245 + 12345) >>> 0;
+      return (b ? mark : space) + noise * (2 * (seed / 2 ** 32) - 1);
+    });
+  };
+  const byId = (rows: PhyRow[], id: string) => {
+    const r = rows.find((x) => x.id === id);
+    assert.ok(r, `row ${id} present`);
+    return r!;
+  };
+  const grades = (rows: PhyRow[]) => Object.fromEntries(rows.map((r) => [r.id, r.grade]));
+
+  // 1. A good line: every row passes; refresh as built (BREAK + MAB + 25 frames + MBB per packet).
+  const good = dmxTiming(bitsOf(dmxSegs(), dtP), dtP);
+  assert.equal(good.packets, 2, 'dmx: two packets');
+  assert.deepEqual(good.rows.filter((r) => r.grade !== 'pass').map((r) => r.id), [], 'dmx: a good line passes every row');
+  assert.deepEqual([byId(good.rows, 'start').value, byId(good.rows, 'slots').value, byId(good.rows, 'slots').note], [0, 24, 'min 24, max 24'], 'dmx: start code 0x00, 24 slots');
+  near(byId(good.rows, 'refresh').value!, 1 / (100e-6 + 12e-6 + 25 * 44e-6 + 40e-6), 1, 'dmx: refresh rate as built');
+  near(byId(good.rows, 'break').value!, 100, 0.2, 'dmx: BREAK µs');
+  near(byId(good.rows, 'mab').value!, 12, 0.2, 'dmx: MAB µs');
+  near(byId(good.rows, 'bit').value!, 4, 0.02, 'dmx: bit time µs');
+  near(byId(good.rows, 'mbb').value!, 40, 0.5, 'dmx: mark before break µs');
+  near(byId(good.rows, 'interslot').value!, 0, 0.5, 'dmx: back-to-back slots');
+  assert.equal(phyValue(byId(good.rows, 'start')), '0x00', 'phyValue: hex');
+  assert.equal(byId(dmxTiming(bitsOf(dmxSegs({ start: 0xcc }), dtP), dtP).rows, 'start').note, 'RDM', 'dmx: 0xCC is RDM');
+  const alt = byId(dmxTiming(bitsOf(dmxSegs({ start: 0x17 }), dtP), dtP).rows, 'start');
+  assert.deepEqual([alt.grade, alt.note], ['warn', 'alternate START code 0x17'], 'dmx: other START code warns');
+  checks += 5;
+
+  // 2./3. Short BREAK fails; a 6 µs MAB fails, 10 µs only warns (receivers accept it, a TX should send 12).
+  assert.equal(grades(dmxTiming(bitsOf(dmxSegs({ brk: 80e-6 }), dtP), dtP).rows).break, 'fail', 'dmx: 80 µs BREAK fails');
+  assert.equal(grades(dmxTiming(bitsOf(dmxSegs({ brk: 90e-6 }), dtP), dtP).rows).break, 'warn', 'dmx: 90 µs BREAK warns (TX)');
+  assert.equal(grades(dmxTiming(bitsOf(dmxSegs({ mab: 6e-6 }), dtP), dtP).rows).mab, 'fail', 'dmx: 6 µs MAB fails');
+  assert.equal(grades(dmxTiming(bitsOf(dmxSegs({ mab: 10e-6 }), dtP), dtP).rows).mab, 'warn', 'dmx: 10 µs MAB warns, not fails');
+  checks += 4;
+
+  // 4. Bit time fitted over whole slots: 3 % slow fails, 1 % passes.
+  const slow3 = byId(dmxTiming(bitsOf(dmxSegs({ bit: 4.12e-6 }), dtP), dtP).rows, 'bit');
+  assert.equal(slow3.grade, 'fail', 'dmx: 4.12 µs bit fails');
+  near(slow3.value!, 4.12, 0.02, 'dmx: 4.12 µs bit measured');
+  assert.equal(byId(dmxTiming(bitsOf(dmxSegs({ bit: 4.04e-6 }), dtP), dtP).rows, 'bit').grade, 'pass', 'dmx: 1 % slow passes');
+  // At 2.5 MSa/s (10 samples per bit, one edge = 2.5 % of a bit) the fit still grades 1 %.
+  assert.equal(byId(dmxTiming(bitsOf(dmxSegs({ bit: 4.04e-6 }), 0.4e-6), 0.4e-6).rows, 'bit').grade, 'pass', 'dmx: 1 % slow at 10 samples/bit');
+  checks += 3;
+
+  // 5. Serial line at 38400 8N1: 3.3 % fast (just past the 3 % limit) fails, 2.5 % warns, 0.5 % passes.
+  const serial = (err: number) => {
+    const T = 1 / (38400 * (1 + err)), text = [...'Line check 0x55 U?'].map((c) => c.charCodeAt(0));
+    return byId(serialLine(bitsOf([[true, 5 * T], ...text.flatMap((c) => charSegs(c, T, 1)), [true, 5 * T]], dtP), dtP, 38400), 'baud');
+  };
+  assert.deepEqual([serial(0.033).grade, serial(0.025).grade, serial(0.005).grade, serial(-0.033).grade], ['fail', 'warn', 'pass', 'fail'], 'serial: baud error grades');
+  near(serial(0.005).value!, 38400 * 1.005, 40, 'serial: measured baud');
+  checks++;
+
+  // 6. Pair levels: ±0.15 V fails at the receiver, ±2 V passes, ±1 V warns; 15 V common mode fails.
+  const dmxLv = bitsOf(dmxSegs(), dtP);
+  const pair = (diff: number, cm: number) => pairLevels(volts(dmxLv, cm + diff / 2, cm - diff / 2, 0.02, 1), volts(dmxLv, cm - diff / 2, cm + diff / 2, 0.02, 2), dtP, 4e-6);
+  const weak = grades(pair(0.15, 2.5)), strong = grades(pair(2, 2.5)), mid = grades(pair(1, 2.5));
+  assert.deepEqual([weak.vmark, weak.vspace, strong.vmark, strong.vspace, mid.vmark, strong.cm, grades(pair(2, 15)).cm], ['fail', 'fail', 'pass', 'pass', 'warn', 'pass', 'fail'], 'pair: swing and common mode');
+  near(byId(pair(2, 2.5), 'vmark').value!, 2, 0.01, 'pair: MARK |Vdiff|');
+  near(byId(pair(2, 2.5), 'cm').value!, 2.5, 0.01, 'pair: common mode');
+  // Ideal steps: faster than the sample rate. A 10-sample moving average makes a 0.8 µs 10–90 % ramp.
+  assert.deepEqual([strong.rise, byId(pair(2, 2.5), 'rise').note], ['na', 'edge faster than the sample rate'], 'pair: step edge is na');
+  const box = (v: Float32Array) => Float32Array.from(v, (_, i) => { let s = 0; for (let k = 0; k < 10; k++) s += v[Math.max(0, i - k)]; return s / 10; });
+  const ramp = pairLevels(box(volts(dmxLv, 1, -1)), box(volts(dmxLv, -1, 1)), dtP, 4e-6);
+  near(byId(ramp, 'rise').value!, 800, 15, 'pair: rise time ns');
+  near(byId(ramp, 'fall').value!, 800, 15, 'pair: fall time ns');
+  assert.equal(byId(ramp, 'rise').grade, 'pass', 'pair: 0.8 µs edge within 30 % of 4 µs');
+  const single = pairLevels(volts(dmxLv, 3.3, 0), null, dtP);
+  assert.deepEqual([byId(single, 'high').grade, byId(single, 'high').note?.includes('CH1 = Data+/A and CH2 = Data−/B')], ['na', true], 'pair: single wire reports the level only');
+  near(byId(single, 'high').value!, 3.3, 1e-6, 'pair: single wire high level');
+  checks += 4;
+
+  // 7. Too slow a record: one row only.
+  const tooSlow = dmxTiming(bitsOf(dmxSegs(), 2e-6), 2e-6);
+  assert.deepEqual([tooSlow.rows.length, tooSlow.rows[0].label, tooSlow.rows[0].grade], [1, 'Record too slow', 'fail'], 'dmx: record too slow');
+  checks++;
+
+  // 8. A single BREAK: refresh na with its note; slot count needs a packet that a next BREAK closes.
+  const one = dmxTiming(bitsOf(dmxSegs({ packets: 1 }), dtP), dtP);
+  const ref = byId(one.rows, 'refresh');
+  assert.deepEqual([one.packets, ref.grade, ref.note, byId(one.rows, 'slots').grade, byId(one.rows, 'break').grade], [1, 'na', 'record holds fewer than two packets: use a slower timebase', 'na', 'pass'], 'dmx: single BREAK');
+  assert.equal(dmxTiming(new Uint8Array(5000).fill(1), dtP).rows[0].grade, 'na', 'dmx: no BREAK is na');
+  checks += 2;
+
+  // phyCheck: both channels -> the pair; one -> that wire; CH2 alone is B, read inverted.
+  const fr = (ch: 0 | 1, v: Float32Array): Frame => ({ ch, seq: 3, xinc: dtP, xorig: 0, volts: v });
+  const both = phyCheck([fr(0, volts(dmxLv, 4.5, 0.5)), fr(1, volts(dmxLv, 0.5, 4.5))], 'dmx');
+  assert.deepEqual([both.line, both.rows.filter((r) => r.grade !== 'pass' && r.id !== 'rise' && r.id !== 'fall').map((r) => r.id)], ['CH1−CH2', []], 'phyCheck: pair passes');
+  const bOnly = phyCheck([fr(1, volts(dmxLv, 0.5, 4.5))], 'dmx');
+  assert.deepEqual([bOnly.line, byId(bOnly.rows, 'break').grade, byId(bOnly.rows, 'slots').value], ['CH2 (B only, inverted)', 'pass', 24], 'phyCheck: B alone decodes inverted');
+  assert.equal(phyCheck([fr(0, volts(new Uint8Array(4000).fill(1), 3.3, 0, 0.01))], 'rs422').rows[0].id, 'idle', 'phyCheck: idle line');
+  assert.throws(() => phyCheck([fr(0, volts(dmxLv, 1, 0)), { ...fr(1, volts(dmxLv, 0, 1)), seq: 4 }], 'dmx'), /records differ/, 'phyCheck: mismatched records throw');
+  assert.equal(phyCheck([fr(0, volts(dmxLv, 1, 0))], 'dmx', undefined).rows.length > 1, true, 'phyCheck: single wire gives timing and levels');
+  checks += 5;
 }
 
 console.log(`check-logic: ${checks} checks passed`);
