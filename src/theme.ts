@@ -1,8 +1,9 @@
 // The browser side of the colour themes (list in store.ts, colours in index.css): applies the choice,
 // remembers it, and hands canvas and uPlot code the active colours.
-import { initialTheme, useDev, type Theme } from './store';
+import { initialTheme, resolveTheme, useDev, type ThemeChoice } from './store';
 
 const KEY = 'openosc-panel.theme'; // also read by the inline script in index.html
+const osDark = matchMedia('(prefers-color-scheme: dark)');
 
 function read() {
   const css = getComputedStyle(document.documentElement);
@@ -26,21 +27,25 @@ let cache: ReturnType<typeof read> | null = null;
 export const colors = () => (cache ??= read());
 
 // The DOM first, then the store: whatever redraws on `theme` must already read the new colours.
-function apply(theme: Theme) {
+function apply(themeChoice: ThemeChoice) {
+  const theme = resolveTheme(themeChoice, osDark.matches);
   document.documentElement.dataset.theme = theme;
   cache = null;
   document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')!.content = colors().canvas;
-  useDev.getState().set({ theme });
+  useDev.getState().set({ theme, themeChoice });
 }
 
 // Storage can be blocked: then the choice lasts until the page is reloaded.
-export function setTheme(theme: Theme) {
-  apply(theme);
-  try { localStorage.setItem(KEY, theme); } catch { /* not remembered */ }
+export function setTheme(choice: ThemeChoice) {
+  apply(choice);
+  try { localStorage.setItem(KEY, choice); } catch { /* not remembered */ }
 }
 
 export function loadTheme() {
   let saved: string | null = null;
   try { saved = localStorage.getItem(KEY); } catch { /* default theme */ }
   apply(initialTheme(saved));
+  osDark.addEventListener('change', () => {
+    if (useDev.getState().themeChoice === 'system') apply('system');
+  });
 }

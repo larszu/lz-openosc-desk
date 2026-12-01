@@ -6,9 +6,9 @@ import LIB from '../../electron/games-library.json' with { type: 'json' };
 import type { Model } from '../device';
 import type { Asset } from '../firmware/image';
 
-export type Core = { id: string; systems: string; exts: string[] };
-export type BiosFile = { name: string; size: number };
-export type BiosSet = { system: string; core: string; note?: string; files: BiosFile[] };
+type Core = { id: string; systems: string; exts: string[] };
+type BiosFile = { name: string; size: number };
+type BiosSet = { system: string; core: string; note?: string; files: BiosFile[] };
 export type Entry = { name: string; size: number; dir?: boolean };
 
 export const CORES: readonly Core[] = LIB.cores;
@@ -78,9 +78,9 @@ export function expectedCoreSha(sums: Map<string, string>, asset: Asset): { sha:
   return { sha: (listed ?? page)! };
 }
 
-export type Listing = { cores: Entry[]; roms: Entry[]; bios: Entry[] };
-export type FileState = 'ok' | 'missing' | 'wrong size';
-export type BiosStatus = { set: BiosSet; needed: boolean; files: (BiosFile & { state: FileState })[]; complete: boolean };
+type Listing = { cores: Entry[]; roms: Entry[]; bios: Entry[] };
+type FileState = 'ok' | 'missing' | 'wrong size';
+type BiosStatus = { set: BiosSet; needed: boolean; files: (BiosFile & { state: FileState })[]; complete: boolean };
 export type LibraryStatus = {
   systems: { core: Core; installed: Entry | null; roms: number }[];
   bios: BiosStatus[];

@@ -34,7 +34,8 @@ async function checkForUpdate() {
 }
 
 // Dev server stays uncached and never offers updates; offline/failed checks keep the current copy.
-if (import.meta.env.PROD && 'serviceWorker' in navigator && location.protocol !== 'app:') {
+// The single-file download (file://) can't register a SW or fetch './'; the desktop shell (app://) needs none.
+if (import.meta.env.PROD && 'serviceWorker' in navigator && location.protocol !== 'file:' && location.protocol !== 'app:') {
   addEventListener('load', () => void syncOfflineCache().catch(() => {}));
   const check = () => void checkForUpdate().catch(() => {});
   setInterval(check, 30 * 60_000);

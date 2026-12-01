@@ -1,11 +1,11 @@
 // The DMM recording's copy in IndexedDB: the only module that touches it. Storage mirrors `dmmRec`
 // (an empty recording clears it), so no other code calls in here except Restore and Discard. One tab
 // owns it (Web Lock); a failure only changes `saveState`, the recording in memory never depends on it.
+import { dmmRec, recChanged } from '../dmmlog';
 import type { DmmStats } from '../dsp';
 import { flushPlan, type SavedChunk } from '../recording';
 import { useDev, type SaveOff, type State } from '../store';
 import { errText, fail, get, set } from './core';
-import { dmmRec, recChanged } from './dmm';
 
 const DB = 'openosc-panel', SCHEMA = 1, FLUSH_MS = 5000, LOCK = 'openosc-panel:dmm-recording';
 type Meta = { schema: number; recorded: NonNullable<State['recorded']>; dstats: DmmStats; length: number; valid: number; last: number };

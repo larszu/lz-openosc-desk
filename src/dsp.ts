@@ -6,7 +6,7 @@
 // `win` and `scale` say where a device frame sits in its record (samples first…end − 1, `interval`
 // seconds apart) and how its bytes became volts: enough to read the same window again.
 export type RecordWindow = { first: number; end: number; interval: number };
-export type Scale = { yinc: number; zero: number; yref: number }; // volts = (byte − yref − zero) · yinc
+type Scale = { yinc: number; zero: number; yref: number }; // volts = (byte − yref − zero) · yinc
 export type Frame = {
   ch: 0 | 1; seq: number; xinc: number; xorig: number; volts: Float32Array; lo?: Float32Array; hi?: Float32Array;
   win?: RecordWindow; scale?: Scale;
@@ -167,11 +167,30 @@ export function bodeResults(pts: BodePt[]): BodeResults {
 }
 
 // The device's readout set (WAV:MEAS? order, SCPI_DESKTOP.md) plus rise time, which only the
-// browser computes. NaN = not measured. src: EDGE/SPEC/CNT from the device, HOST when computed here.
+// browser computes. NaN = not measured. src: EDGE/SPEC/CNT/CNT? from the device, HOST when computed here.
 export type Meas = {
   freq: number; period: number; vpp: number; amp: number; top: number; base: number; max: number; min: number;
   mean: number; rms: number; acRms: number; duty: number; edges: number; rise: number; clipped: boolean; src: string;
 };
+
+// SPEC: estimated from the spectrum; CNT?: an approximate hardware count (0.22.0, upstream #171). CNT is exact.
+export const approxFreq = (src: string) => src === 'SPEC' || src === 'CNT?';
+
+export const MEAS_KEYS = ['freq', 'period', 'vpp', 'max', 'min', 'amp', 'top', 'base', 'mean', 'rms', 'acRms', 'duty', 'edges', 'rise'] as const;
+export type MeasKey = (typeof MEAS_KEYS)[number];
+
+// Statistics per `${ch}:${key}`. `skipped`: readings left out, not measured (NaN) or read while the ADC
+// clipped; frequency, period, duty and edges stand through a clip, as the device marks them.
+export type MeasStat = { run: Run; skipped: number };
+const CLIP_SAFE: ReadonlySet<MeasKey> = new Set(['freq', 'period', 'duty', 'edges']);
+
+export function addMeas(stats: Map<string, MeasStat>, ch: 0 | 1, m: Meas) {
+  for (const k of MEAS_KEYS) {
+    const id = `${ch}:${k}`, s = stats.get(id) ?? { run: emptyRun(), skipped: 0 }, v = m[k];
+    const ok = Number.isFinite(v) && (!m.clipped || CLIP_SAFE.has(k));
+    stats.set(id, ok ? { run: addRun(s.run, v), skipped: s.skipped } : { run: s.run, skipped: s.skipped + 1 });
+  }
+}
 
 // Rising crossings of `mid`, with hysteresis so noise on a slow edge counts once.
 function risingEdges(v: Float32Array, mid: number, hyst: number): number[] {
@@ -184,12 +203,15 @@ function risingEdges(v: Float32Array, mid: number, hyst: number): number[] {
   return rises;
 }
 
-// Samples from `lo` to `hi` around the edge at index a (10–90 % rise).
+// Samples from `lo` to `hi` around the edge at index a (10–90 % rise), both crossings interpolated
+// (whole samples read about one sample long). NaN when the window cuts the edge.
 function riseSamples(v: Float32Array, a: number, lo: number, hi: number): number {
   let i0 = a, i1 = a;
   while (i0 > 0 && v[i0] > lo) i0--;
   while (i1 < v.length - 1 && v[i1] < hi) i1++;
-  return i1 - i0;
+  if (v[i0] > lo || v[i1] < hi) return NaN;
+  const at = (i: number, level: number) => i + (level - v[i]) / (v[i + 1] - v[i]);
+  return at(i1 - 1, hi) - at(i0, lo);
 }
 
 export function measure(f: Frame): Meas {
@@ -313,7 +335,7 @@ export const fftSpanHz = (s: Spectrum, span: FftSpan) => (span === 'FULL' ? s.to
 
 // The strongest component and how far to trust it. Thresholds come from simulation: under 5 periods
 // the level is rough, under 2 or within 2 resolutions of half the sample rate both values are.
-export type Peak = {
+type Peak = {
   hz: number; amp: number; withheld: 'none' | 'low' | 'limit' | null;
   fewPeriods: boolean; approxHz: boolean; approxLevel: boolean;
 };
@@ -332,10 +354,10 @@ export function findPeak(s: Spectrum, vdiv: number, win: FftWindow): Peak {
 // Why the spectrum may mislead, as ids in the order the panel lists them; FFT_NOTE holds their text.
 // samples: analysed; screen: samples across the screen; swing and vdiv in volts.
 export const MIN_FFT_SAMPLES = 64;
-export type FftState = {
+type FftState = {
   samples: number; screen: number; clipped: boolean; swing: number; vdiv: number; peak: Peak | null; spanHz: number;
 };
-export type FftNote = 'partial' | 'clipped' | 'small' | 'few' | 'low' | 'limit' | 'periods' | 'rect' | 'beyond';
+type FftNote = 'partial' | 'clipped' | 'small' | 'few' | 'low' | 'limit' | 'periods' | 'rect' | 'beyond';
 
 // What each note tells the person at the scope (the FFT panel and the agent's fft tool). {n}: the
 // percentage of the screen analysed.
@@ -396,21 +418,30 @@ function fftInPlace(re: Float64Array, im: Float64Array) {
 
 // --- DMM: running statistics and the value histogram, O(1) per reading (never a rescan) -----
 
-// `lsd` is the coarsest resolution seen (auto-range can change it); counts are keyed by the
-// LSD-snapped value, so the map is bounded by distinct displayed values, not by session length.
-export type DmmStats = { n: number; mean: number; m2: number; min: number; max: number; lsd: number; counts: Map<number, number> };
-export const emptyStats = (): DmmStats => ({ n: 0, mean: 0, m2: 0, min: Infinity, max: -Infinity, lsd: 0, counts: new Map() });
+// Welford. A new object, so store identity moves.
+type Run = { n: number; mean: number; m2: number; min: number; max: number };
+const emptyRun = (): Run => ({ n: 0, mean: 0, m2: 0, min: Infinity, max: -Infinity });
 
-// Welford. Returns a new object (store identity moves) sharing the same counts Map.
-export function addStat(s: DmmStats, v: number, lsd: number): DmmStats {
-  const n = s.n + 1, d = v - s.mean, mean = s.mean + d / n, k = Math.round(v / lsd) * lsd;
-  s.counts.set(k, (s.counts.get(k) ?? 0) + 1);
-  return { n, mean, m2: s.m2 + d * (v - mean), min: Math.min(s.min, v), max: Math.max(s.max, v), lsd: Math.max(s.lsd, lsd), counts: s.counts };
+function addRun(s: Run, v: number): Run {
+  const n = s.n + 1, d = v - s.mean, mean = s.mean + d / n;
+  return { n, mean, m2: s.m2 + d * (v - mean), min: Math.min(s.min, v), max: Math.max(s.max, v) };
 }
 
-export const stdDev = (s: DmmStats) => (s.n ? Math.sqrt(s.m2 / s.n) : 0); // population σ
+export const stdDev = (s: Run) => (s.n ? Math.sqrt(s.m2 / s.n) : 0); // population σ
 
-export type Bin = { value: number; count: number; kind: 'under' | 'in' | 'over' };
+// `lsd` is the coarsest resolution seen (auto-range can change it); counts are keyed by the
+// LSD-snapped value, so the map is bounded by distinct displayed values, not by session length.
+export type DmmStats = Run & { lsd: number; counts: Map<number, number> };
+export const emptyStats = (): DmmStats => ({ ...emptyRun(), lsd: 0, counts: new Map() });
+
+// Shares the same counts Map.
+export function addStat(s: DmmStats, v: number, lsd: number): DmmStats {
+  const k = Math.round(v / lsd) * lsd;
+  s.counts.set(k, (s.counts.get(k) ?? 0) + 1);
+  return { ...addRun(s, v), lsd: Math.max(s.lsd, lsd), counts: s.counts };
+}
+
+type Bin = { value: number; count: number; kind: 'under' | 'in' | 'over' };
 
 // One bin per displayable value, centred on the most-counted one (or `center` when empty).
 // Shows ±10 bins at least, grows to include data within ±100 bins; anything further collects
@@ -474,4 +505,16 @@ export function heldIdx(t: ArrayLike<number>, near: number, x: number): number |
   while (i >= 0 && t[i] > x) i--;
   while (t[i + 1] <= x) i++;
   return i < 0 ? null : i;
+}
+
+// X-Y (the meter's ui/scope/xy.cpp): CH1 on x over 10 divisions, CH2 on y over 8, each 0 V offsetDiv from the
+// centre. Position along `px` pixels = at + volts · perV (y counts up from the bottom).
+export const xyAxis = (vdiv: number, offsetDiv: number, px: number, divs: number) =>
+  ({ at: px / 2 + (offsetDiv * px) / divs, perV: px / divs / vdiv });
+
+// CH1 and CH2 of one acquisition, sample for sample. Frames of two records never pair, nor PEAK frames (a
+// bucket's midpoint is no sample: the frame read before X-Y was switched on).
+export function xyPair(frames: Frame[]): [Frame, Frame] | null {
+  const x = frames.find((f) => f.ch === 0), y = frames.find((f) => f.ch === 1);
+  return x && y && !x.lo && !y.lo && x.seq === y.seq && x.volts.length === y.volts.length ? [x, y] : null;
 }

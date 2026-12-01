@@ -154,7 +154,7 @@ function column(rows: string[][], i: number): Float32Array | null {
   return any ? out : null;
 }
 
-export type SessionRow = {
+type SessionRow = {
   index: number; startS: number; endS: number; status: string; trigger: string; readings: number;
   first: number | null; last: number | null; min: number | null; max: number | null; avg: number | null; overloads: number;
 };

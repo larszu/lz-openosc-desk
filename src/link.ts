@@ -11,16 +11,52 @@ const IN_FLIGHT = 4; // the firmware parser's queue (scpi/parser.cpp)
 export const VID = 0x0483;
 const PID = 0x572a;
 
-export type Reply = { text?: string; bin?: Uint8Array };
+// Nothing typed or scripted reaches firmware (Fyfar's owner rule): no MMEMory:UPLoad (image upload) or
+// SYSTem:RECovery (restart into Recovery, install) from the console, a script or an AI agent. The desktop
+// app's own firmware update (src/io/firmware.ts) is the one exception and goes through Link.firmwareTx. Headers resolve as the firmware parser builds them
+// (scpi/parser.cpp decode): after `;`, a header without a leading ':' continues the previous one's path.
+const BLOCKED = [['MMEMory', 'UPLoad'], ['SYSTem', 'RECovery']];
+
+// One SCPI word (scpi/header.cpp): any length from the short form (the capitals) to the long one, any case.
+function isWord(actual: string, pattern: string) {
+  const short = pattern.replace(/[a-z]+$/, '').length;
+  return actual.length >= short && actual.length <= pattern.length && pattern.toUpperCase().startsWith(actual.toUpperCase());
+}
+
+// ponytail: an unterminated quote splits as if closed, so it can only over-block, never let one through.
+const commandsOf = (line: string) => line.match(/(?:"[^"]*"|'[^']*'|[^;"'])+/g) ?? [];
+
+// The parser drops every \r outside quotes (scpi/parser.cpp feed): `SYST:\rREC` runs SYST:REC.
+export function blockedHeader(line: string): boolean {
+  for (const text of line.replace(/\r/g, '').split('\n')) {
+    let path = '';
+    for (const part of commandsOf(text)) {
+      const command = part.trim();
+      const root = command.startsWith(':');
+      const own = command.slice(root ? 1 : 0).split(/[ \t]/, 1)[0].replace(/\?$/, '');
+      if (own.startsWith('*')) continue; // common commands neither use nor set the path
+      const header = (root ? '' : path) + own;
+      path = header.slice(0, header.lastIndexOf(':') + 1);
+      const [a = '', b = ''] = header.split(':');
+      if (BLOCKED.some(([p, q]) => isWord(a, p) && isWord(b, q))) return true;
+    }
+  }
+  return false;
+}
+
+type Reply = { text?: string; bin?: Uint8Array };
 // A text command, or a binary line (an IEEE block command such as MMEM:UPL:DATA) that is written
 // verbatim, already newline-terminated, and never counts as a query: its bytes may hold any '?'.
-export type Line = string | Uint8Array;
+type Line = string | Uint8Array;
 export type Run = (lines: Line[], timeout?: number) => Promise<Reply[]>;
+// A binary line is only ever an MMEM:UPL:DATA block, so it is guarded like its header.
+const guarded = (l: Line) => (typeof l === 'string' ? blockedHeader(l) : true);
 const isQuery = (l: Line) => typeof l === 'string' && l.includes('?');
 
 export class Link {
   port: SerialPort | null = null;
   closed = true;
+  opens = 0; // one per open: a long operation tells its own connection from a later one
   private buf = new Uint8Array(1 << 20);
   private head = 0;
   private tail = 0;
@@ -38,6 +74,7 @@ export class Link {
     this.writer = port.writable!.getWriter();
     this.head = this.tail = 0;
     this.closed = false;
+    this.opens++;
     this.pumpDone = this.pump();
   }
 
@@ -116,13 +153,18 @@ export class Link {
   // Holds the FIFO chain for the whole of `fn`, so a multi-batch exchange (preamble, then data)
   // can't be interleaved by another caller. Inside `fn` use the `run` it is given: calling
   // link.run/q/texts there would wait for `fn` itself and deadlock.
-  tx<T>(fn: (run: Run) => Promise<T>): Promise<T> {
+  tx<T>(fn: (run: Run) => Promise<T>, firmware = false): Promise<T> {
     const job = this.chain.then(() => {
       if (this.closed) throw new Error('not connected');
-      return fn((lines, timeout) => this.batch(lines, timeout));
+      return fn((lines, timeout) => this.batch(lines, timeout, firmware));
     });
     this.chain = job.catch(() => {});
     return job;
+  }
+
+  // The firmware update's own exchange (src/io/firmware.ts): the only path past the firmware guard.
+  firmwareTx<T>(fn: (run: Run) => Promise<T>): Promise<T> {
+    return this.tx(fn, true);
   }
 
   // Every line containing '?' gets one reply, in order.
@@ -134,7 +176,8 @@ export class Link {
   // only once the last reply has gone out, so answers stay in order (scpi/engine.cpp poll). At most
   // IN_FLIGHT lines go out past the last answered query: they all fit its 4-command parser queue, so no
   // line is ever left half-received behind a blocking command (3 s of that resets the parser: -102).
-  private async batch(lines: Line[], timeout = 3000): Promise<Reply[]> {
+  private async batch(lines: Line[], timeout = 3000, firmware = false): Promise<Reply[]> {
+    if (!firmware && lines.some(guarded)) throw new Error('blocked: firmware commands are disabled here; use Firmware update');
     const out: Reply[] = [], queries: number[] = [];
     let answered = -1, chunk: Line[] = [];
     const answer = async () => {

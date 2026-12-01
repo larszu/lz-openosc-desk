@@ -2,7 +2,7 @@
 // docs/SCPI_DESKTOP.md "Protocol decoder setup"). Pure: the field table mirrors the firmware's Node
 // table (src/scpi/decode_settings.cpp) so a value it would refuse (-222) is caught before it is sent.
 // Firmware 0.21.19 has no setter (every DEC: setting is -113): io/decode.ts probes which one runs.
-import { parseSI } from '../device';
+import { parseSI } from '../format';
 
 export const DEC_PROTOCOLS = ['UART', 'RS232', 'RS485', 'DMX512', 'I2C', 'SPI', 'LIN', 'CAN'] as const;
 export type DecProtocol = (typeof DEC_PROTOCOLS)[number];
@@ -38,7 +38,7 @@ export type DecSettings = {
   canSource: Of<typeof CAN_SOURCES>; canBitrate: number; canSample: number; fdBitrate: number; fdSample: number; canThr: number;
   thr1: number; thr2: number; hystMode: Of<typeof HYST_MODES>; hyst: number;
 };
-export type FieldKey = Exclude<keyof DecSettings, 'protocol' | 'on'>;
+type FieldKey = Exclude<keyof DecSettings, 'protocol' | 'on'>;
 export type DecEdits = Partial<DecSettings>;
 
 // The firmware's defaults (the decoder starts off, with no protocol).

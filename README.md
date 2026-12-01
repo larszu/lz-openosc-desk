@@ -12,12 +12,29 @@ install, no backend. Your data never leaves your machine.
 
 ![OpenOSC Panel: oscilloscope, generator, Bode and multimeter for the ZOYI ZT703S on OpenOSC firmware, shown as the multimeter, oscilloscope and generator views](./images/hero.jpg)
 
-### **[Open the app →](https://fyfar.github.io/openosc-panel/)**
+### **[Open the app →](https://fyfar.github.io/openosc-panel/)** · [User guide →](https://github.com/Fyfar/openosc-panel/wiki)
 
 > [!IMPORTANT]
 > This panel works **only with the [OpenOSC](https://github.com/bve/OpenOSC) firmware**. The
 > stock ZOYI firmware has no remote control over USB. Still on stock firmware? See
 > [below](#stock-firmware).
+
+## How to run it
+
+Use the **desktop app** (macOS, Windows, Linux) from the
+[releases](https://github.com/larszu/lz-openosc-desk/releases/latest), or **Chrome, Edge, Opera or
+Firefox 151+** on a desktop. Plug the device in over USB, then pick one:
+
+1. **Open the [live app](https://fyfar.github.io/openosc-panel/).** Nothing to install. Optional:
+   install it from the address bar and it gets its own window and icon, works offline, and
+   offers updates when you're online.
+2. **Download one file:**
+   [`openosc-panel.html`](https://github.com/larszu/lz-openosc-desk/releases/latest/download/openosc-panel.html)
+   from the latest release and open it in Chrome or Edge. It needs no internet and no server,
+   and works from a USB stick too. It doesn't update itself: download it again for a newer
+   version.
+
+Then click **Connect device** and choose the meter's serial port.
 
 ## Features
 
@@ -46,14 +63,26 @@ install, no backend. Your data never leaves your machine.
   notes on the panel when a spectrum can't be trusted.
 - **Catch glitches and bad pulses** with Pulse width, Runt and Rise/fall triggers: set the
   polarity, the levels and a time limit like `50us` (OpenOSC 0.21.19 or newer).
+- **Decoded serial data in a table:** turn on the meter's decoder (Analyze → Decoder: UART, RS-232,
+  RS-485, DMX512, I2C, SPI, LIN or CAN), then **Decode** in the panel lists every decoded event with its time,
+  hex, ASCII and error flags. Off by default; while off the panel doesn't ask the meter for anything extra.
 - Export the full capture record as CSV, not just what's on screen.
 - **Analyses on the full record:** harmonics with THD, SINAD and ENOB, supply ripple (mean, rms,
   peak-to-peak) and LTC timecode, drop-frame included.
+- **XY mode:** plot CH2 against CH1 for Lissajous figures, component curves or vector art. Anything with
+  two analog outputs can draw on it, like a clock face from an ESP32 driving its two DACs into CH1 and CH2.
+  Dots or lines; needs both channels on and OpenOSC 0.21.9 or newer.
+- **Keyboard shortcuts**, so your hands can stay on the probes: Space Run/Stop, S Single, ←/→ time/div,
+  ↑/↓ volts/div, 1/2 pick the channel the arrows change. The keyboard icon on the scope lists them.
 
 ### Bode plot
 
-- **One click sweeps the generator** and re-ranges each channel as the gain changes, then reads off
-  the −3 dB corner and roll-off.
+- **One click sweeps the generator** and re-ranges each channel as the gain changes, so small signals
+  in a filter's stopband are still measured properly.
+- **The same results as the device's own Bode:** peak or notch, both −3 dB corners and the
+  bandwidth, gain and phase margin, and the roll-off in dB per decade.
+- **A and B cursors** that snap to measured points and read frequency, gain and phase at each, plus
+  the difference between them. Hover for any point, drag to zoom, export every point as CSV.
 - Sets the scope up for the sweep itself, whatever you left it at, and puts your scope and
   generator settings back when it's done, trigger included.
 
@@ -145,13 +174,18 @@ install, no backend. Your data never leaves your machine.
 - Lock the device's buttons while you work from the computer, and save a picture of the device's
   own screen.
 - The panel switches the device between its scope and multimeter modes for you, in about a
-  second.
+  second. Switched with the MODE key on the device instead? The panel reconnects by itself and
+  opens the matching view. After you click Disconnect it stays disconnected.
 - For advanced users: a console to send the firmware's text commands (SCPI) directly.
 - **Update the firmware from the desktop app:** pick an OpenOSC release (or a local `.OSC`), the
   app checks its SHA-256, header CRC and board, then installs it over USB or through the Recovery
   drive and reconnects.
-- **Four colour themes**, two dark and two light, for the whole app. Pick one with the palette
-  button; it is remembered.
+- **No accidental firmware commands.** Outside that dialog the panel refuses firmware upload and
+  restart-into-Recovery commands in any spelling, from the console or from a script or AI agent
+  driving the panel, so nobody can brick a device by accident.
+- **Four colour themes** for the whole app, charts included: Dark and Carbon, Datasheet and
+  Front Panel. By default the panel follows your system's dark/light setting (Dark or Datasheet)
+  and switches when the system does; pick a theme with the palette button to override it.
 - Install it as an app from the browser's address bar: no installer, and it works offline once
   you've opened it online.
 
@@ -346,25 +380,31 @@ Starting a game from the app would need a firmware change: a one-shot boot flag 
   device. The generator keeps running across the switch.
 - The multimeter recording is kept until you press **Clear data**. At 1.8 million readings
   logging stops: export the CSV, then clear to start a new one.
-- Apart from your colour theme and the multimeter recording, nothing is saved between visits:
-  panel settings, scope captures and Bode results start fresh.
+- The panel remembers its own view settings between visits: colour theme, scope cursors and open
+  sidebar sections, FFT window/scale/span, the Bode range and points, and the multimeter chart's time
+  window and manual Y range. The device's settings stay on the device. The multimeter recording is
+  saved too; scope captures and Bode results start fresh.
 - Each online launch loads the latest version. If a new one comes out while the panel is open,
   it asks first (**Update** / **Later**) and never reloads on its own, so an unsaved log is safe.
 - One device, one tab: the serial port is exclusive.
 
+Every view, its limits, what to expect from its speed and how to fix common problems are in the
+[user guide](https://github.com/Fyfar/openosc-panel/wiki).
+
 > Independent project, not affiliated with ZOYI or ZOTEK, and separate from the OpenOSC
 > firmware project. Product names are used only to identify the hardware.
 
-## Run it yourself
+## Development
 
-The quickest way is the [live app](https://fyfar.github.io/openosc-panel/). To run it locally:
+Needs Node 22.18+.
 
 ```sh
+git clone https://github.com/Fyfar/openosc-panel.git && cd openosc-panel
 npm install
 npm run dev
 ```
 
-Open [http://localhost:5173](http://localhost:5173) and click **Connect device**.
+Then open [http://localhost:5173](http://localhost:5173).
 
 To host your own copy, run `npm run build` and serve `dist/` from any static host with HTTPS.
 On GitHub: fork the repo, set *Settings → Pages → Source* to **GitHub Actions**, then run
@@ -374,6 +414,14 @@ On GitHub: fork the repo, set *Settings → Pages → Source* to **GitHub Action
 
 Issues and pull requests are welcome, ZT706S reports most of all. Before sending code, run
 `npm run build`, `npm run check` and `npx fallow`.
+
+## Support
+
+OpenOSC Panel is free and will stay free. I build it in my spare time, on my own meter. If it
+saved you some time at the bench, or you just want to say thanks, you can buy me a coffee on
+Ko-fi. It's entirely optional and unlocks nothing; a bug report or a ZT706S test helps too.
+
+[![Support me on Ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/fyfar)
 
 ## License
 

@@ -8,7 +8,7 @@ import { expectedCoreSha, parseShaSums, retroGoImageName, type Entry } from '../
 import type { FwPreset } from '../store';
 
 export type GamesRelease = { tag: string; name: string; published_at: string; html_url: string; assets: Asset[] };
-export type DriveEntry = Entry & { dir: boolean };
+type DriveEntry = Entry & { dir: boolean };
 export type Drive = {
   volume: string;
   games: boolean; // openosc/games exists: Retro-Go ran once, or the app or the user made it

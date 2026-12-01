@@ -189,7 +189,7 @@ export function asciiPlausible(bytes: SerialByte[], baud: number = ASCII_LINE.ba
 // within tens of ms, projectors within a few hundred (a lamp-on can take longer, the user sets it).
 export const ASCII_REPLY_S = 1;
 
-export type AsciiPair = { cmd: Packet; reply: Packet | null; replyS: number | null; state: 'answered' | 'unanswered' | 'pending' };
+type AsciiPair = { cmd: Packet; reply: Packet | null; replyS: number | null; state: 'answered' | 'unanswered' | 'pending' };
 export type AsciiTiming = { packets: Packet[]; pairs: AsciiPair[] };
 
 // Each command with the next line from the device: replies answer the oldest waiting command, as a
@@ -231,7 +231,7 @@ function markPair(marks: Map<Packet, Mark>, pr: AsciiPair, replyS: number) {
 // the row.
 export const REPLIES_MAX = 5;
 
-export type AsciiRow = { pattern: string; count: number; replies: string[]; minReplyMs: number | null; maxReplyMs: number | null; unanswered: number };
+type AsciiRow = { pattern: string; count: number; replies: string[]; minReplyMs: number | null; maxReplyMs: number | null; unanswered: number };
 
 // One row per command shape, most frequent first.
 export function asciiCommandTable(pairs: AsciiPair[]): AsciiRow[] {

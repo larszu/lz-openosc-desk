@@ -99,7 +99,7 @@ export function exportDecodeCsv() {
 // BUSY until the file is done, then names it (or the writer's error).
 const SAVE_MS = 10000;
 export async function saveDecodeOnDevice(): Promise<string> {
-  if (!(await ctl(['DEC:SAVE'], SAVE_MS))) return '';
+  if (await ctl(['DEC:SAVE'], SAVE_MS)) return '';
   try {
     for (const end = performance.now() + SAVE_MS; ;) {
       const s = saveState(await link.q('DEC:SAVE?'));

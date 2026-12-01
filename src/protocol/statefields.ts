@@ -3,7 +3,7 @@
 
 // changedAt: t of the last change of any field (null: nothing known yet); at: the state update
 // number of each field's last change.
-export type Tracked<F extends string> = { changedAt: number | null; at: Partial<Record<F, number>> };
+type Tracked<F extends string> = { changedAt: number | null; at: Partial<Record<F, number>> };
 
 // A field changes when its value differs from the stored one, first value included: a row exists
 // before anything is known about it. n: the number this update gets if it changes anything.

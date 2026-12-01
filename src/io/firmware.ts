@@ -10,7 +10,7 @@ import { connect, enterRecovery, resumeLoop } from './index';
 
 export type StageResult = { volume: string; ejected: boolean; note?: string };
 // What electron/preload.cjs exposes; absent in the browser / PWA build.
-export type FirmwareBridge = {
+type FirmwareBridge = {
   releases(channel: Channel): Promise<Release[]>;
   download(url: string): Promise<Uint8Array>;
   openLocal(): Promise<{ name: string; bytes: Uint8Array } | null>;
@@ -23,13 +23,13 @@ declare global {
 }
 export const bridge = (): FirmwareBridge | undefined => globalThis.window?.openoscFirmware;
 
-export type Progress = (step: string, done?: number, total?: number) => void;
+type Progress = (step: string, done?: number, total?: number) => void;
 
 // MMEM:UPL:END? answers -113 "Undefined header" where the firmware has no upload (0.21.19): path B.
 // Elsewhere it answers some other error (no upload open), harmlessly.
 export async function probePath(): Promise<'A' | 'B'> {
-  const [, err] = await link.texts(['*CLS', 'MMEM:UPL:END?', 'SYST:ERR?']);
-  return updatePath(err);
+  const [, err] = await link.firmwareTx((run) => run(['*CLS', 'MMEM:UPL:END?', 'SYST:ERR?']));
+  return updatePath(err.text ?? '');
 }
 
 const RETRY_MS = 50; // -200: both transfer buffers busy, the block is sent again
@@ -74,7 +74,7 @@ async function closeUpload(run: Run, bytes: Uint8Array) {
 export async function uploadImage(name: string, bytes: Uint8Array, progress: Progress) {
   await stopLoop();
   try {
-    await link.tx(async (run) => {
+    await link.firmwareTx(async (run) => {
       await run(['*CLS']);
       await sendBlocks(run, name, bytes, progress);
       progress('Checking on the device');

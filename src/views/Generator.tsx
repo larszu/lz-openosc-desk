@@ -1,7 +1,8 @@
 import { clsx } from 'clsx';
 import { Info, Power } from 'lucide-react';
 import { useEffect, useRef, useState, type RefObject } from 'react';
-import { ampLimit, fmtHz, genHalvesScope, genMaxHz, HALVED_NOTE, MODELS, parseHz, SHAPES, startsFreqEntry, type Model, type Shape } from '../device';
+import { ampLimit, genHalvesScope, genMaxHz, HALVED_NOTE, MODELS, SHAPES, type Model, type Shape } from '../device';
+import { fmtHz, fmtStable, parseHz, startsFreqEntry } from '../format';
 import { useDev, type State } from '../store';
 import { Panel, Row, Seg, SiField, Toggle } from '../ui';
 
@@ -77,7 +78,7 @@ export function Generator() {
   const commitFreq = (text: string) => {
     const f = parseHz(text);
     if (f === null) setNote(`"${text.trim()}" is not a frequency: try 1k, 2.5 MHz or 500 mHz.`);
-    else if (f < spec.minHz) setNote(`${fmtHz(f)} is below the ${fmtHz(spec.minHz)} minimum.`);
+    else if (f < spec.minHz) setNote(`"${text.trim()}" is below the generator's ${fmtStable(spec.minHz, 'Hz', 1).text} minimum.`);
     else { setNote(f > max ? `${shape.label} is limited to ${fmtHz(max)}.` : null); set({ freq: clampFreq(f) }); }
   };
 
@@ -207,7 +208,8 @@ function SquarePanel({ g, model, set }: { g: Gen; model: Model; set: SetGen }) {
   );
 }
 
-// ZT703S: DAC level profiles and raw codes.
+// ZT703S: DAC level profiles and raw codes. Low above High is refused (-222, generator Settings::valid),
+// so each slider stops at the other.
 function LevelPanel({ g, set }: { g: Gen; set: SetGen }) {
   return (
     <Panel title="Level">
@@ -216,7 +218,7 @@ function LevelPanel({ g, set }: { g: Gen; set: SetGen }) {
         {(['low', 'high'] as const).map((k) => (
           <label key={k} className="block text-xs">
             <div className="mb-1 flex justify-between"><span className="text-muted">{k === 'low' ? 'Low code' : 'High code'}</span><span className="font-mono">{g[k]}</span></div>
-            <input type="range" min={0} max={4095} value={g[k]} onChange={(e) => set({ [k]: +e.target.value, prof: 'CUST' })} className="w-full accent-accent" />
+            <input type="range" min={0} max={4095} value={g[k]} onChange={(e) => set({ [k]: k === 'low' ? Math.min(+e.target.value, g.high) : Math.max(+e.target.value, g.low), prof: 'CUST' })} className="w-full accent-accent" />
           </label>
         ))}
         <p className="flex gap-1.5 text-[11px] text-muted">

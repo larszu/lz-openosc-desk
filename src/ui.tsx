@@ -102,7 +102,7 @@ export function Seg<T extends string | number>({ value, options, onChange, size 
           disabled={o.disabled}
           onClick={() => onChange(o.id)}
           className={clsx(
-            'flex-1 rounded-[5px] font-medium whitespace-nowrap transition-colors disabled:opacity-35',
+            'flex-1 rounded-sm font-medium whitespace-nowrap transition-colors disabled:opacity-35',
             size === 'sm' ? 'px-3 py-1 text-xs' : 'px-2 py-0.5 text-[11px]',
             o.id === value ? 'bg-accent text-on-accent' : 'text-muted hover:text-fg',
           )}
@@ -126,7 +126,7 @@ export function Toggle({ on, onChange, label, disabled }: { on: boolean; onChang
         onClick={() => onChange(!on)}
         className={clsx('relative h-5 w-9 shrink-0 rounded-full transition-colors', on ? 'bg-accent' : 'bg-surface border border-border')}
       >
-        <span className={clsx('absolute top-0.5 h-4 w-4 rounded-full transition-all', on ? 'left-[18px] bg-knob' : 'left-0.5 bg-knob-off')} />
+        <span className={clsx('absolute top-0.5 h-4 w-4 rounded-full transition-all', on ? 'left-4.5 bg-knob' : 'left-0.5 bg-knob-off')} />
       </button>
     </label>
   );
@@ -143,7 +143,7 @@ export function Stepper({ label, value, display, count, onChange, color }: {
         <button aria-label={`${label} down`} disabled={value <= 0} onClick={() => onChange(value - 1)} className="px-1.5 py-1 text-muted hover:text-fg disabled:opacity-30">
           <ChevronLeft size={13} />
         </button>
-        <span className="min-w-[78px] text-center font-mono font-semibold tabular-nums" style={{ color }}>{display}</span>
+        <span className="min-w-19.5 text-center font-mono font-semibold tabular-nums" style={{ color }}>{display}</span>
         <button aria-label={`${label} up`} disabled={value >= count - 1} onClick={() => onChange(value + 1)} className="px-1.5 py-1 text-muted hover:text-fg disabled:opacity-30">
           <ChevronRight size={13} />
         </button>

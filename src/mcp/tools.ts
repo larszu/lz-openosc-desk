@@ -18,7 +18,7 @@ type Prop = {
   maximum?: number;
   maxLength?: number;
 };
-export type InputSchema = { type: 'object'; properties: Record<string, Prop>; required?: string[]; additionalProperties: false };
+type InputSchema = { type: 'object'; properties: Record<string, Prop>; required?: string[]; additionalProperties: false };
 export type Tool = {
   name: string;
   description: string;
@@ -71,7 +71,7 @@ export const CATALOG: readonly Tool[] = [
     channel_on: { type: 'boolean', description: 'Show the channel' },
     vdiv_v: { type: 'number', description: 'Volts per division at the probe tip', minimum: 0 },
     coupling: { type: 'string', description: 'Input coupling', enum: ['DC', 'AC'] },
-    probe: { type: 'number', description: 'Probe ratio (1, 10, 50, 100, 500, 1000, 10000)', enum: [1, 10, 50, 100, 500, 1000, 10000] },
+    probe: { type: 'number', description: 'Probe ratio (1, 10, 50, 100, 500, 1000, 10000; 20 and 200 on OpenOSC 0.22.12+)', enum: [1, 10, 20, 50, 100, 200, 500, 1000, 10000] },
     offset_div: { type: 'number', description: 'Vertical offset in divisions', minimum: -10, maximum: 10 },
     sweep: { type: 'string', description: 'Trigger sweep', enum: ['AUTO', 'NORM'] },
     trigger_type: { type: 'string', description: 'Trigger type (all but EDGE need OpenOSC 0.21.19)', enum: TRIG_TYPES.map((t) => t.id) },

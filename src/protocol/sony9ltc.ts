@@ -13,11 +13,11 @@ export type LtcRef = { t: number; tc: string; drop: boolean; ok: boolean };
 // What SerialDecode hands the protocol panel: the frames, the rate they count at, why none were read.
 export type HouseLtc = { frames: LtcRef[]; fps: TcFps; df: boolean; note: LtcNote | null };
 
-export type LtcRow = { t: number; deck: string; ltc: string; offset: number | null; note?: string };
-export type LtcKind = 'constant' | 'drifting' | 'frozen' | 'no-ltc' | 'no-replies' | 'mixed';
+type LtcRow = { t: number; deck: string; ltc: string; offset: number | null; note?: string };
+type LtcKind = 'constant' | 'drifting' | 'frozen' | 'no-ltc' | 'no-replies' | 'mixed';
 // offset: the constant one; from/to: the first and last offset (drifting) or the range (mixed);
 // unmatched: replies with no offset (LTC dropout or an unreadable deck time).
-export type LtcSummary = {
+type LtcSummary = {
   kind: LtcKind; offset?: number; replies: number; matched: number; unmatched: number;
   from?: number; to?: number; frozenAt?: string; frozenFor?: number;
 };

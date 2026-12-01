@@ -19,7 +19,7 @@ const FEW_PERIODS = 10;
 // ADC's own errors cost about one bit, so a reading above 7 measures the scope, not the signal.
 const ADC_ENOB = 7;
 
-export type HarmonicNote = 'few-periods' | 'clipped' | 'aliased' | 'adc-floor';
+type HarmonicNote = 'few-periods' | 'clipped' | 'aliased' | 'adc-floor';
 // What each note tells the person at the scope (the Analyses panel and the agent's analyses tool).
 export const HARMONIC_NOTE: Record<HarmonicNote, string> = {
   'few-periods': 'Fewer than 10 periods in the record: neighbouring harmonics share bins. Use a slower timebase.',
@@ -27,7 +27,7 @@ export const HARMONIC_NOTE: Record<HarmonicNote, string> = {
   aliased: 'Harmonics above half the sample rate are left out. Use a faster timebase to see them.',
   'adc-floor': 'ENOB above 7 bits measures the scope, not the signal: an ideal 8-bit ADC reaches 49.9 dB SINAD.',
 };
-export type HarmonicRow = { k: number; hz: number; amp: number; dBc: number };
+type HarmonicRow = { k: number; hz: number; amp: number; dBc: number };
 export type Harmonics = {
   f0: number; a1: number; rows: HarmonicRow[];
   thdPct: number; thdDb: number; thdnPct: number; sinadDb: number; enob: number;

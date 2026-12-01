@@ -1,0 +1,46 @@
+name: Fallow comment
+
+# Posts the fallow report CI built for a pull request as one comment, updated on every push.
+# Runs from main with a write token and never checks out or runs PR code, so fork PRs are safe.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  actions: read
+  pull-requests: write
+
+jobs:
+  comment:
+    if: github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Download report
+        uses: actions/download-artifact@v8
+        with:
+          name: fallow-report
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - name: Post or update comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          pr=$(cat pr)
+          [[ "$pr" =~ ^[0-9]+$ ]] || { echo "bad PR number"; exit 1; }
+          # The artifact was written by PR code: trust its PR number only if that PR's head is the
+          # commit CI ran on. A newer push makes this run stale; its own run will post.
+          head=$(gh pr view "$pr" --json headRefOid -q .headRefOid)
+          [ "$head" = "$SHA" ] || { echo "PR #$pr moved on from $SHA, skipping"; exit 0; }
+          head -c 65000 comment.md > body.md # GitHub rejects comments over 65536 chars
+          id=$(gh api "repos/$GH_REPO/issues/$pr/comments" --paginate \
+            -q '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- fallow-id: fallow-results -->"))) | .id' | head -1)
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/$GH_REPO/issues/comments/$id" -F body=@body.md > /dev/null
+          else
+            gh pr comment "$pr" --body-file body.md
+          fi

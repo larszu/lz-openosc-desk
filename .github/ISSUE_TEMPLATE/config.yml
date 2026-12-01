@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: OpenOSC firmware bug
+    url: https://github.com/bve/OpenOSC/issues
+    about: The device misbehaves on its own, without the panel connected.
+  - name: Still on stock ZOYI firmware
+    url: https://github.com/Fyfar/multimeter-live
+    about: The panel needs OpenOSC. Multimeter·Live works with the stock firmware.

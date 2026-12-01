@@ -21,7 +21,7 @@ const TIMING_NOTE = {
 
 // latency: the reply statistics (null with no pair). late: over SONY9_REPLY_S. missing: a command
 // with no deck packet before the next command. gapsOver: pauses inside a telegram over the limit.
-export type SonySummary = { pairs: number; latency: Latency | null; late: number; missing: number; gapsOver: number };
+type SonySummary = { pairs: number; latency: Latency | null; late: number; missing: number; gapsOver: number };
 // pairs: each command and the deck packet taken as its reply, as indices into packets (the same
 // positions in the input and the marked list, so a later check can judge them without pairing again).
 export type SonyPair = { cmd: number; reply: number };

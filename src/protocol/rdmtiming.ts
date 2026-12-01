@@ -53,14 +53,14 @@ const NOTE = {
 // collision: a DISC_UNIQUE_BRANCH answered by several responders at once (that is how discovery
 // splits a range, not a fault). none: nothing was due (a broadcast, or a DISC_UNIQUE_BRANCH no
 // responder in the range answered).
-export type RdmVerdict = 'ok' | 'early' | 'late' | 'missing' | 'pending' | 'collision' | 'none';
-export type RdmRequest = { t: number; uid: string; pid: number; turnaroundS: number | null; verdict: RdmVerdict };
+type RdmVerdict = 'ok' | 'early' | 'late' | 'missing' | 'pending' | 'collision' | 'none';
+type RdmRequest = { t: number; uid: string; pid: number; turnaroundS: number | null; verdict: RdmVerdict };
 export type RdmResponderTiming = { uid: string; responses: number; missing: number; late: number; early: number; worstTurnaroundS: number | null };
 // The BREAK and MAB of a response as phy.ts measures them on the scope record.
 export type RdmBreak = { t: number; breakS: number; mabS: number };
 // gaps: responses whose longest inter-slot MARK is over the limit; breakBad: responses whose BREAK
 // or MAB is out of range; spacing: controller packets sent too soon after the one before.
-export type RdmSummary = {
+type RdmSummary = {
   requests: number; responses: number; missing: number; late: number; early: number; pending: number; collisions: number;
   spacing: number; gaps: number; breakBad: number; interslotMaxS: number | null; turnaround: Latency | null;
   worst: { uid: string; s: number } | null;

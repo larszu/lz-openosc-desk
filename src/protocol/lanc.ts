@@ -152,7 +152,7 @@ const lancStatus = (b4: number) => STATUS_ROWS[b4 >> 4][b4 & 0x0F] || `status 0x
 // Which status codes mean the tape or card is recording, or paused in record. From [L]'s names:
 // rec, timer-rec, cam rec; rec/pause, timer-rec standby, cam standby.
 const RECORDING = new Set([0x04, 0x24, 0xA4]), REC_PAUSE = new Set([0x14, 0x34, 0xB4]);
-export type LancRecord = 'recording' | 'rec pause / standby' | 'not recording';
+type LancRecord = 'recording' | 'rec pause / standby' | 'not recording';
 const lancRecord = (b4: number): LancRecord => (RECORDING.has(b4) ? 'recording' : REC_PAUSE.has(b4) ? 'rec pause / standby' : 'not recording');
 
 // [L] Byte 5: bit 0 invalid transmitted code, bit 1 rec protection (old models: tape pre-end),
@@ -167,7 +167,7 @@ const two = (hi: number, lo: number) => `${dig(hi)}${dig(lo)}`;
 // [L] Byte 6/7 by the guide code of byte 5: 2 decimal counter, 3 real-time counter mm:ss (or
 // picture counter), 4 real-time counter hours and frames, 5 remain time. Other guides carry
 // tape/video status, data code and photo status, kept raw here. lo/hi: the nibbles.
-export type LancData = { guide: number; text: string; mmss?: string; hh?: string; ff?: string; sign?: boolean };
+type LancData = { guide: number; text: string; mmss?: string; hh?: string; ff?: string; sign?: boolean };
 export function lancData(b5: number, b6: number, b7: number): LancData {
   const g = b5 >> 4, l6 = b6 & 15, h6 = b6 >> 4, l7 = b7 & 15, h7 = b7 >> 4;
   switch (g) {
@@ -274,9 +274,9 @@ export function parseLanc(bytes: SerialByte[]): Packet[] {
 
 // One command held over consecutive frames. cut: the run touches the record's start or end, or a
 // frame that failed its check, so its true length is unknown and it is no finding.
-export type LancRun = { name: string; t: number; frames: number; cut: boolean };
+type LancRun = { name: string; t: number; frames: number; cut: boolean };
 
-export type LancState = {
+type LancState = {
   line: string; frames: number; okFrames: number;
   lastCommand: string | null; zoom: string; lastZoom: string | null;
   status: string | null; record: LancRecord | null; counter: string | null;
@@ -353,7 +353,7 @@ export function lancState(packets: Packet[]): LancState[] {
 const msText = (s: number) => `${(s * 1000).toFixed(1)} ms`;
 
 // The rows the table shows: field, value, and whether the value is a finding (shown red).
-export type LancRow = { field: string; value: string; finding: boolean };
+type LancRow = { field: string; value: string; finding: boolean };
 export function lancRows(s: LancState): LancRow[] {
   const row = (field: string, value: string | null, finding = false): LancRow => ({ field, value: value ?? '–', finding });
   const p = s.period;

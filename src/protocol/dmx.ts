@@ -178,7 +178,7 @@ export function parseDmx(bytes: SerialByte[]): Packet[] {
 // changed slots. changed: slot numbers (1-based) whose value differs from the good NULL packet
 // before, or that only one of the two has. rate: packets per second of any START code, from the
 // BREAK times (null below two packets).
-export type DmxUniverse = { slots: number[]; changed: Set<number>; count: number; rate: number | null };
+type DmxUniverse = { slots: number[]; changed: Set<number>; count: number; rate: number | null };
 
 export function dmxSlots(packets: Packet[]): DmxUniverse | null {
   const dmx = packets.filter((p) => p.proto === 'dmx' && p.kind === 'data');

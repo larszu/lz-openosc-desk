@@ -51,7 +51,7 @@ export function saveChannel(channel: FirmwareChannel) {
 
 // What this app installed on a device. An LZ build reports the same *IDN? version as the official one
 // (both read the VERSION file), so only this record tells the two apart.
-export type InstallRecord = { serial: string; version: string; channel: FirmwareChannel; tag: string; sha7: string | null };
+type InstallRecord = { serial: string; version: string; channel: FirmwareChannel; tag: string; sha7: string | null };
 
 export function installRecord(channel: FirmwareChannel, tag: string, serial: string, version: string): InstallRecord {
   return { serial, version, channel, tag, sha7: channel === 'lz' ? parseLzTag(tag)?.sha7 ?? null : null };

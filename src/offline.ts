@@ -4,7 +4,7 @@
 import type { Mode } from './device';
 import type { LinkState } from './store';
 
-export type Shell = 'connect' | 'offline' | 'live';
+type Shell = 'connect' | 'offline' | 'live';
 
 // A link that is up always wins: connecting from offline mode lands in the normal shell, and a
 // later disconnect goes back to the connect screen (the caller clears `offline` on connect).

@@ -12,7 +12,7 @@ import type { Packet } from './types';
 
 // name: model and, where the ID tells it, the line standard. unsupported: commands (by their
 // sony9.ts names) the source says this model does not take. unsupportedPer: that source, short.
-export type SonyDevice = {
+type SonyDevice = {
   id: number; name: string; family?: string; unsupported?: string[]; unsupportedPer?: string; source: string;
 };
 
@@ -97,7 +97,7 @@ const BY_ID = new Map(SONY9_DEVICES.map((d) => [d.id, d]));
 const hex4 = (id: number) => `0x${id.toString(16).toUpperCase().padStart(4, '0')}`;
 
 // text: the deck's name with its ID, "unknown (0x....)", or why the reply cannot name one.
-export type SonyDeviceName = { text: string; known: boolean; short: boolean; id?: number; entry?: SonyDevice };
+type SonyDeviceName = { text: string; known: boolean; short: boolean; id?: number; entry?: SonyDevice };
 
 // The device from 12 11 DATA-1, DATA-2. A reply with more than two bytes is named from the first
 // two; its wrong length is the reply check's to report.

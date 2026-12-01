@@ -7,7 +7,7 @@ import { RIPPLE_AC_HINT, type Ripple } from '../analysis/ripple';
 import type { SerialByte } from '../decode/bytes';
 import { diagnoseWiring, needsDiagnosis, type Fix } from '../decode/diagnose';
 import { autoBaud, autoLevels, fmtByte, levels, type Level, type LineResult, type LineSource, type UartCfg } from '../decode/uart';
-import { FW, fwHas, PROBES, TIMEBASES, VDIV_MV, type FwFeature } from '../device';
+import { FW, fwHas, probesFor, TIMEBASES, VDIV_MV, type FwFeature } from '../device';
 import {
   extent, fftNotes, fftNoteText, fftSpanHz, findPeak, MIN_FFT_SAMPLES, peakIn, spectrumOf,
   type FftSpan, type FftWindow, type Frame, type Meas, type Spectrum,
@@ -39,11 +39,11 @@ type ScopeEdit = { scope: Scope; notes: string[] } | { error: string };
 
 // The channel part of a scope_settings set: V/div snaps to the firmware's steps at the input (mV,
 // before the probe), so the note says what was applied.
-function channelEdit(s: Scope, a: Args, notes: string[]): Scope['ch'] {
+function channelEdit(s: Scope, a: Args, notes: string[], fw: string | undefined): Scope['ch'] {
   const i = ((a.channel as number | undefined) ?? 1) - 1, c = { ...s.ch[i] };
   if (a.channel_on !== undefined) c.on = a.channel_on as boolean;
   if (a.coupling !== undefined) c.coup = a.coupling as 'DC' | 'AC';
-  if (a.probe !== undefined) c.probe = PROBES[nearestIdx(PROBES, a.probe as number)];
+  if (a.probe !== undefined) { const probes = probesFor(fw); c.probe = probes[nearestIdx(probes, a.probe as number)]; }
   if (a.offset_div !== undefined) c.offsetDiv = a.offset_div as number;
   if (a.vdiv_v !== undefined) {
     const want = ((a.vdiv_v as number) * 1000) / c.probe;
@@ -68,7 +68,7 @@ export function scopeEdit(s: Scope, a: Args, fw: string | undefined): ScopeEdit 
     tb = nearestIdx(TIMEBASES, a.timebase_s as number);
     if (TIMEBASES[tb] !== a.timebase_s) notes.push(`timebase ${a.timebase_s} s snapped to ${TIMEBASES[tb]} s`);
   }
-  const ch = CHANNEL_ARGS.some((k) => a[k] !== undefined) ? channelEdit(s, a, notes) : s.ch;
+  const ch = CHANNEL_ARGS.some((k) => a[k] !== undefined) ? channelEdit(s, a, notes, fw) : s.ch;
   const trig = { ...s.trig };
   if (a.trigger_type !== undefined) trig.type = a.trigger_type as Scope['trig']['type'];
   if (a.trigger_source !== undefined) trig.src = a.trigger_source as 1 | 2;

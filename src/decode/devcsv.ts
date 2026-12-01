@@ -124,7 +124,7 @@ export const isTerminal = (status: string) => status !== 'idle' && status !== 'd
 
 // DEC:SAVE? while the file is written says BUSY; then the path it wrote, the writer's error text, or
 // nothing (no save this session). Only a path under /openosc is a saved file (application/decode_save.cpp).
-export type SaveState = { state: 'busy' } | { state: 'saved'; path: string } | { state: 'failed'; error: string };
+type SaveState = { state: 'busy' } | { state: 'saved'; path: string } | { state: 'failed'; error: string };
 export function saveState(reply: string): SaveState {
   const text = reply.trim().replace(/^"|"$/g, '');
   if (text === 'BUSY') return { state: 'busy' };

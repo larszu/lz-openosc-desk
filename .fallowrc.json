@@ -1,6 +1,6 @@
 {
   "$schema": "https://raw.githubusercontent.com/fallow-rs/fallow/main/schema.json",
-  "minimumVersion": "3.39.0",
+  "minimumVersion": "3.51.0",
   // Loaded by the browser (serviceWorker.register in src/pwa.ts), never imported. Owner-approved 2026-11-24.
   // electron/preload.cjs: loaded by Electron from webPreferences.preload (electron/main.cjs), never imported.
   // scripts/mcp/mock-device.mjs: loaded by node --import from scripts/check-mcp-stdio.mjs (the fake device for the stdio server).
@@ -40,8 +40,8 @@
   "boundaries": {
     "zones": [
       { "name": "io", "patterns": ["src/io/**", "src/link.ts"] },
-      { "name": "core", "patterns": ["src/device.ts", "src/store.ts", "src/dsp.ts", "src/thermocouple.ts"] },
-      { "name": "ui", "patterns": ["src/**/*.tsx"] }
+      { "name": "core", "patterns": ["src/device.ts", "src/store.ts", "src/dsp.ts", "src/thermocouple.ts", "src/dmmlog.ts", "src/recording.ts", "src/format.ts"] },
+      { "name": "ui", "patterns": ["src/**/*.tsx", "src/views/**"] }
     ],
     "rules": [
       { "from": "ui", "allow": ["ui", "io", "core"] },

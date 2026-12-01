@@ -1,0 +1,30 @@
+name: Feature request
+description: Suggest a new feature or a change to an existing one
+labels: [enhancement]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      multiple: true
+      options: [Connection, Multimeter, Oscilloscope, Generator, Bode, Recording / export, Other]
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What do you want to do
+      description: The measurement or workflow, and what gets in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How it could work
+      description: Optional. Screenshots of other instruments or software doing it are welcome.
+  - type: checkboxes
+    id: firmware
+    attributes:
+      label: Firmware
+      options:
+        - label: The device already does this on its own screen (so the panel can likely control it over SCPI)

@@ -2,21 +2,24 @@
 // SCPI sync subscription, and system commands. Instruments live in ./dmm ./scope ./gen ./bode,
 // shared plumbing (link, ctl, remote, loop control) in ./core. Timings measured on a real ZT703S
 // are cited inline.
-import { fwHas, PROFILE_OF, type Mode, type Profile } from '../device';
+import { fwHas, PROFILE_OF, RECONNECT_MS, type Mode, type Profile } from '../device';
+import { stopDmmLog } from '../dmmlog';
 import { matches, noPortText, sleep, VID } from '../link';
 import { useDev, type State } from '../store';
-import { applying, ctl, current, errText, fail, get, type Key, lastSent, link, localAt, now, on, runLoop, set, stopLoop } from './core';
+import { applying, ctl, current, errText, fail, get, type Key, lastSent, link, localAt, now, on, onOff, runLoop, serves, set, stopLoop } from './core';
 import { decodeLoop } from './decode';
-import { dmmLoop, flushDmm, stopDmmLog } from './dmm';
+import { dmmLoop, flushDmm } from './dmm';
+import { filesIdle } from './files';
 import { flushGen, readGen } from './gen';
 import { readScreen } from './panel';
 import { flushScope, forgetWav, scopeLoop } from './scope';
 
 export { download } from './core';
-export { atLimit, clearDmmData, dmmRec, exportDmmLog, liveReading, liveTrig, logMatches, setDmmFunc, setThermocouple, setTrig, shownFunc, startDmmLog, stopDmmLog } from './dmm';
+export { atLimit, dmmRec, liveReading, liveTrig, logMatches, setDmmFunc, setThermocouple, setTrig, shownFunc, startDmmLog, stopDmmLog } from '../dmmlog';
+export { clearDmmData, exportDmmLog } from './dmm';
 export { applyPreset, applySetup, decodeData, ensureSetupProbe, exportDecodeCsv, readSetup, saveDecodeOnDevice, type SetupReport } from './decode';
 export { discardSaved, restoreSaved } from './saved';
-export { exportScopeCsv, fetchRecord, scopeAuto, scopeData, scopeForce, scopeRun, scopeSingle, scopeStop } from './scope';
+export { exportScopeCsv, fetchRecord, resetMeasStats, scopeAuto, scopeData, scopeForce, scopeRun, scopeSingle, scopeStop } from './scope';
 export { bodeStop, bodeSweep } from './bode';
 export { deleteFile, gunzip, listFolder, readFile } from './files';
 export { mirrorFrame, pressKey } from './panel';
@@ -57,12 +60,21 @@ async function flush<K extends Key>(k: K) {
 }
 
 // Nothing reads the meter once the link leaves 'connected' (profile switch, disconnect, lost cable):
-// a log stops there and keeps its data.
-useDev.subscribe((s, prev) => { if (prev.link === 'connected' && s.link !== 'connected') stopDmmLog(); });
+// a log stops there and keeps its data. A lease belongs to its connection: left set, it would keep the
+// next session's loop from starting (startLoop); a Bode sweep then leaves the new session alone.
+useDev.subscribe((s, prev) => {
+  if (prev.link === 'connected' && s.link !== 'connected') {
+    stopDmmLog();
+    if (s.lease) set({ lease: null });
+  }
+});
 
 // ---------------------------------------------------------------- connection + profile switch
 let switching = false;
 let expectClose = false;
+// Bumped by Disconnect. A reconnect or profile switch in progress checks it after each wait and gives up
+// quietly: the panel never brings back a device the user disconnected.
+let session = 0;
 let skipGranted = false;
 
 // probe: a profile switch keeps the board, so it skips the board probe.
@@ -73,7 +85,8 @@ async function openPort(port: SerialPort, probe = true) {
   if (!idn) { await link.close(); throw new Error('No OpenOSC reply to *IDN?'); }
   link.onClose = onLinkClosed;
   const [, model, serial, fw] = idn.split(',');
-  set({ idn: { model, serial, fw }, profile: model === 'XDM1041' ? 'XDM1041' : 'DS1052' });
+  // par: read again before a switch that needs it (SYST:PAR?), never at connect.
+  set({ idn: { model, serial, fw }, profile: model === 'XDM1041' ? 'XDM1041' : 'DS1052', par: false });
   if (probe) await probeBoard();
 }
 
@@ -102,6 +115,7 @@ export function answerFw(ok: boolean) {
 function onLinkClosed() {
   answerFw(false); // a cable pulled while the firmware dialog is open: that connect never starts
   if (switching) return;
+  if (!expectClose && get().link === 'connected') return void reconnect();
   void stopLoop();
   set({ link: 'disconnected' });
   if (!expectClose) fail('Device disconnected (cable, hub or reboot).');
@@ -130,14 +144,7 @@ export async function connect() {
     await pickPort();
     skipGranted = false;
     if (!(await askFw(get().idn?.fw))) return await closeUnused();
-    const remoteOn = on(await link.q('SYST:REM?').catch(() => '0'));
-    const { profile, mode } = get();
-    const fits = PROFILE_OF[mode] === null || PROFILE_OF[mode] === profile;
-    set({ remote: remoteOn, link: 'connected', mode: fits ? mode : profile === 'XDM1041' ? 'dmm' : 'scope' });
-    // After the loop's first batch, where the scope holds a frame: its 9 queries took 4 ms there, ~380 ms
-    // before it (ZT703S, 0.21.19). The view shows the defaults meanwhile.
-    startLoop();
-    void readGen(true);
+    await afterOpen();
   } catch (e) {
     set({ link: 'disconnected' });
     const m = errText(e);
@@ -149,6 +156,83 @@ export async function connect() {
   }
 }
 
+// The port answered *IDN?: connect() and a reconnect go on alike. The view follows the profile unless it
+// works in both (Generator).
+async function afterOpen() {
+  const remoteOn = on(await link.q('SYST:REM?').catch(() => '0'));
+  const { profile, mode } = get();
+  const fits = PROFILE_OF[mode] === null || PROFILE_OF[mode] === profile;
+  set({ remote: remoteOn, link: 'connected', mode: fits ? mode : profile === 'XDM1041' ? 'dmm' : 'scope' });
+  // After the loop's first batch, where the scope holds a frame: its 9 queries took 4 ms there, ~380 ms
+  // before it (ZT703S, 0.21.19). The view shows the defaults meanwhile.
+  startLoop();
+  void readGen(true);
+}
+
+// Closed by the device while connected (a mode switch on its keys, a reboot): wait for the same device
+// (same serial) to come back. Another granted meter is never taken over.
+async function reconnect() {
+  const mine = session, gone = () => session !== mine;
+  switching = true; // closes on the way are this function's to handle
+  set({ link: 'reconnecting' });
+  const old = link.port, serial = get().idn?.serial;
+  try {
+    await stopLoop();
+    await link.close();
+    await reopen(old, RECONNECT_MS, true, gone, () => get().idn?.serial === serial);
+    if (gone()) return await link.close();
+    // A reboot may bring other firmware: the same check as connect(), its dialog on the connect screen.
+    if (!fwHas(get().idn?.fw, 'min')) {
+      set({ link: 'connecting' });
+      if (!(await askFw(get().idn?.fw)) || gone()) {
+        await link.close();
+        set({ link: 'disconnected' });
+        return;
+      }
+    }
+    await afterOpen();
+  } catch {
+    if (gone()) return;
+    set({ link: 'disconnected' });
+    fail('Device disconnected (cable, hub or reboot).');
+  } finally {
+    switching = false;
+  }
+}
+
+// A profile change re-enumerates USB: the old port goes and the device returns. Chrome hands out a new
+// SerialPort; Firefox hands back the same object once the device is there again. A new port wins; the
+// old one is tried only while none is listed, one open per pass, so a stale port left in the list never
+// holds up the new one. `fits`: the opened port is the device wanted; one that isn't is closed and skipped.
+async function reopen(old: SerialPort | null, ms: number, probe: boolean, gone: () => boolean, fits = () => true) {
+  const skip = new Set<SerialPort>();
+  for (const end = now() + ms; now() < end && !gone();) {
+    const ports = (await navigator.serial!.getPorts()).filter((x) => matches(x) && !skip.has(x));
+    const p = ports.find((x) => x !== old) ?? ports.find((x) => x === old);
+    if (!p) { await sleep(30); continue; }
+    if (p !== old) skip.add(p);
+    if (!(await openRetrying(p, probe, p === old ? 0 : ms, gone))) { await sleep(30); continue; }
+    if (fits()) return;
+    skip.add(p);
+    await link.close();
+  }
+  throw new Error(gone() ? 'disconnected' : 'device did not come back');
+}
+
+// A port that has just appeared can refuse to open for a moment: retry it until `ms` has passed.
+async function openRetrying(p: SerialPort, probe: boolean, ms: number, gone: () => boolean) {
+  for (const end = now() + ms; !gone();) {
+    try {
+      await openPort(p, probe);
+      return true;
+    } catch {
+      if (now() > end) return false;
+      await sleep(50);
+    }
+  }
+  return false;
+}
+
 // Declined at the firmware dialog. A lost cable already closed the link (and toasted): setting
 // expectClose then would swallow the next real disconnect's toast.
 async function closeUnused() {
@@ -157,32 +241,31 @@ async function closeUnused() {
 }
 
 export async function disconnect() {
+  session++;
   await stopLoop();
   expectClose = true;
   await link.close();
+  // Its onLinkClosed has run by now (close waits for the read loop); during a switch or reconnect it
+  // returned early, so this flag would swallow the next real cable pull's toast.
+  expectClose = false;
   set({ link: 'disconnected' });
 }
 
 async function switchProfile(want: Profile) {
+  const mine = session, gone = () => session !== mine;
   switching = true;
   set({ link: 'switching' });
   const old = link.port;
   try {
-    // The reply is lost: the port drops ~0.12 s later and returns as a new SerialPort ~0.6 s after.
+    // The reply is lost: the port drops ~0.12 s later and the device returns ~0.6 s after.
     await link.run([`SYST:MODE ${want === 'DS1052' ? 'SCOPe' : 'DMM'}`]);
-    for (const end = now() + 5000; !link.closed && now() < end;) await sleep(10);
+    for (const end = now() + 5000; !link.closed && now() < end && !gone();) await sleep(10);
     await link.close();
-    let p: SerialPort | undefined;
-    for (const end = now() + 10000; !p && now() < end;) {
-      p = (await navigator.serial!.getPorts()).find((x) => x !== old && matches(x));
-      if (!p) await sleep(30);
-    }
-    if (!p) throw new Error('device did not come back after the mode switch');
-    for (const end = now() + 10000; ;) {
-      try { await openPort(p, false); break; } catch (e) { if (now() > end) throw e; await sleep(50); }
-    }
+    await reopen(old, 10000, false, gone);
+    if (gone()) return await link.close();
     set({ link: 'connected' });
   } catch (e) {
+    if (gone()) return;
     set({ link: 'disconnected' });
     fail(`Mode switch failed: ${errText(e)}. Reconnect.`);
   } finally {
@@ -191,32 +274,45 @@ async function switchProfile(want: Profile) {
 }
 
 export async function setMode(m: Mode) {
-  if (get().link === 'switching' || get().bode.running) return;
+  if (get().link === 'switching' || get().link === 'reconnecting' || get().lease) return;
   set({ mode: m });
   const id = await stopLoop(); // the scope loop releases its held frame on exit
+  await filesIdle(); // right after Files was closed, a listing may still page
   if (get().link !== 'connected' || !current(id)) return;
   const want = PROFILE_OF[m];
-  if (want && want !== get().profile) await switchProfile(want);
+  if (want) await toProfile(want);
+  // A parallel switch never leaves `connected`, which ends a DMM log on a profile switch: end it here.
+  if (get().par && m !== 'dmm' && m !== 'gen') stopDmmLog();
   if (current(id) && get().link === 'connected') {
     if (m === 'gen') await readGen(true);
     startLoop();
   }
 }
 
-// One loop at a time, chosen by mode + profile (the decoder view polls the device's decoder); the generator view runs one only for a DMM log or an
-// armed trigger (it keeps the meter profile if opened from it), the Bode and Files views none.
+// SYST:PAR (0.22.10, SCPI only, never set by the panel): the session serves both profiles and SYST:MODE
+// changes only the screen, no re-enumeration. Read just before a switch that would need the other profile.
+async function toProfile(want: Profile) {
+  if (fwHas(get().idn?.fw, 'v022') && want !== get().profile) set({ par: on(await link.q('SYST:PAR?').catch(() => '0')) });
+  if (get().par) await ctl([`SYST:MODE ${want === 'DS1052' ? 'SCOPe' : 'DMM'}`]);
+  else if (want !== get().profile) await switchProfile(want);
+}
+
+// One loop at a time, chosen by mode + profile (the decoder view polls the device's decoder); the generator
+// view runs one only for a DMM log or an armed trigger (it keeps the meter profile if opened from it), the
+// Bode and Files views none.
 function startLoop() {
-  const { mode, profile, logging, armed } = get();
-  if ((mode === 'dmm' || (mode === 'gen' && (logging || armed))) && profile === 'XDM1041') runLoop('dmm', dmmLoop);
-  else if (mode === 'scope' && profile === 'DS1052') runLoop('scope', scopeLoop);
+  const { mode, profile, logging, armed, lease } = get();
+  if (lease) return; // a Bode sweep holds the link
+  if ((mode === 'dmm' || (mode === 'gen' && (logging || armed))) && serves('XDM1041')) runLoop('dmm', dmmLoop);
+  else if (mode === 'scope' && serves('DS1052')) runLoop('scope', scopeLoop);
   // No scope loop meanwhile: its held WAV frame would compete with the decoder for the record.
-  else if (mode === 'decode' && profile === 'DS1052') runLoop('decode', decodeLoop);
+  else if (mode === 'decode' && serves('DS1052')) runLoop('decode', decodeLoop);
   else set({ stats: `CDC · ${profile} profile · idle` });
 }
 
 // ---------------------------------------------------------------- system
 export async function setRemote(v: boolean) {
-  if (!(await ctl([`SYST:REM ${v ? 'ON' : 'OFF'}`]))) return;
+  if (await ctl([`SYST:REM ${onOff(v)}`])) return;
   const r = await link.q('SYST:REM?').catch(() => null);
   if (r !== null) set({ remote: on(r) });
 }
@@ -268,7 +364,7 @@ export async function rebootToRecovery() {
 export async function enterRecovery(cmd = 'SYST:REC'): Promise<string> {
   await stopLoop();
   expectClose = true;
-  const [err] = await link.texts([cmd, 'SYST:ERR?'], 5000).catch(() => ['']);
+  const [err] = await link.firmwareTx((run) => run([cmd, 'SYST:ERR?'], 5000)).then(([r]) => r.text ?? '', () => '');
   if (err && !err.startsWith('0,')) resumeLoop();
   return err;
 }
