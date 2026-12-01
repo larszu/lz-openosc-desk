@@ -30,6 +30,7 @@ const PRESETS: { label: string; cfg: Pick<UartCfg, 'baud' | 'bits' | 'parity' | 
   { label: 'Pelco-D 2400 8N1', cfg: { baud: 2400, bits: 8, parity: 'N', stop: 1 } },
   { label: 'Pelco-P 4800 8N1', cfg: { baud: 4800, bits: 8, parity: 'N', stop: 1 } },
   { label: 'TSL UMD 38400 8E1', cfg: { baud: 38400, bits: 8, parity: 'E', stop: 1 } },
+  { label: 'MIDI 31250 8N1', cfg: { baud: 31250, bits: 8, parity: 'N', stop: 1 } },
   { label: 'DMX512 250000 8N2', cfg: { baud: 250000, bits: 8, parity: 'N', stop: 2 } },
   { label: 'ASCII 9600 8N1', cfg: { baud: 9600, bits: 8, parity: 'N', stop: 1 } },
 ];

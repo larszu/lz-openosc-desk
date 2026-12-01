@@ -175,3 +175,43 @@ function write(name: string, protocol: string, baud: number, frame: LineFrame, w
   ask(2.100, '1*2!', 'Out2 In1 All', 0.020);
   write('ascii-switcher.json', 'ascii', 9600, '8N1', [ctl, sw], ['CH1', 'CH2']);
 }
+
+// MIDI, 31250 8N1 on one wire (CH1), the receiver's opto-coupler output. Start, then Timing Clock
+// every 20.833 ms (24 per quarter note at 120 BPM) all through. Channel 1: Program Change 6, Volume
+// 100, Sustain on (running status), a C major chord (running status), one Note On with a clock
+// byte inside it, then C4 and E4 released by Note On velocity 0. An MTC full frame locates to
+// 01:00:00:00 at 25 fps; quarter frames follow every 10 ms (a quarter of a 40 ms frame) for three
+// full times. Last, an MSC GO for cue 12.5 to all lighting devices.
+{
+  const byteS = byteTime(31250, '8N1'), clockS = 60 / (120 * 24);
+  const out: SerialByte[] = [];
+  const at = (t: number, value: number) => out.push({ t, value, line: 'CH1' });
+  const clocks = Array.from({ length: 30 }, (_, k) => 0.002 + k * clockS);
+  const msgs: [number, number[]][] = [
+    [0, [0xFA]],
+    [0.005, [0xC0, 0x05]],
+    [0.010, [0xB0, 0x07, 0x64, 0x40, 0x7F]],
+    [0.030, [0x90, 0x3C, 0x64, 0x40, 0x64, 0x43, 0x64]],
+    // Starts half a character before clock 3, so the clock byte goes out between its first two bytes.
+    [clocks[3] - byteS / 2, [0x90, 0x48, 0x50]],
+    [0.100, [0x90, 0x3C, 0x00, 0x40, 0x00]],
+    [0.150, [0xF0, 0x7F, 0x7F, 0x01, 0x01, 0x20 | 1, 0, 0, 0, 0xF7]],
+  ];
+  // Quarter frames: piece n carries the low or high nibble of frames, seconds, minutes, hours; piece
+  // 7 the hours' bit 4 and the rate code (1 = 25 fps) in bits 1-2. Each time takes two frames.
+  for (let c = 0; c < 3; c++) {
+    const nib = [(2 * c) & 0xF, (2 * c) >> 4, 0, 0, 0, 0, 1, 1 << 1];
+    nib.forEach((d, n) => msgs.push([0.200 + (8 * c + n) * 0.010, [0xF1, (n << 4) | d]]));
+  }
+  msgs.push([0.500, [0xF0, 0x7F, 0x7F, 0x02, 0x01, 0x01, 0x31, 0x32, 0x2E, 0x35, 0xF7]]);
+  // One wire: a clock due goes out at its time, or between two bytes of a message ([M] real time).
+  let cur = 0, k = 0;
+  const clocksUntil = (t: number) => { while (k < clocks.length && clocks[k] <= t) { cur = Math.max(cur, clocks[k++]); at(cur, 0xF8); cur += byteS; } };
+  for (const [t0, v] of msgs) {
+    clocksUntil(t0);
+    cur = Math.max(cur, t0);
+    v.forEach((value) => { clocksUntil(cur); at(cur, value); cur += byteS; });
+  }
+  clocksUntil(Infinity);
+  write('midi-show.json', 'midi', 31250, '8N1', [{ out }], ['CH1']);
+}

@@ -25,6 +25,7 @@ Teardown: [Kerry Wong](http://www.kerrywong.com/2024/05/11/teardown-pictures-of-
 | RS-422 / RS-485, eine Richtung | ja | Decoder „RS-485“, CH1 − CH2, Parität einstellbar |
 | RS-422, beide Richtungen | ja (App) | je eine Leitung pro Richtung gegen Signalmasse, Dekodierung in der App aus den Rohdaten |
 | Sony 9-Pin, VISCA, TSL UMD, Pelco-D, Pelco-P, Probel SW-P-08, Panasonic PTZ (AW-HE/AW-UE), Sony LANC (Control-L) | ja (App) | Protokollschicht auf den UART-Bytes; LANC bei 9600 8N1, normale Polarität, die App invertiert die Bytes |
+| MIDI (Kanalnachrichten, MTC, MSC, Clock-Tempo) | ja (App) | UART 31250 8N1 hinter dem Optokoppler des Empfängers (TTL, Ruhepegel high); nie die DIN-Stromschleife gegen Masse messen |
 | Verdrahtung prüfen (A/B vertauscht, falsche Baudrate oder Parität) | ja (App) | „Diagnose wiring“ dekodiert den Scope-Record neu und nennt die Einstellung, die sauber dekodiert; auch in `decode_uart` |
 | ASCII-Zeilen (Extron SIS, Projektor/Display RS-232) | ja (App) | Terminator automatisch (CR, LF, CRLF, ETX, #, !, ]), Befehl/Antwort-Paare mit Antwortzeit, Befehlstabelle; CH1 = TX der Steuerung, CH2 = TX des Geräts, gemeinsame Masse |
 | Befehle senden (9-Pin, VISCA) | begrenzt | AWG + Treiber, nur als Endlosschleife: gut für Status-Polling, nicht für Einzelbefehle |

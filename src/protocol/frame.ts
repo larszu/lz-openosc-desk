@@ -26,6 +26,18 @@ export function byLine(bytes: SerialByte[]): SerialByte[][] {
   return [...lines.values()].map((l) => l.sort((a, c) => a.t - c.t));
 }
 
+// One protocol's packets per line, each in time order, lines in order of first appearance: what
+// the per-line state tables (LANC, MIDI) read.
+export function packetsByLine(packets: Packet[], proto: ProtoId): [string, Packet[]][] {
+  const lines = new Map<string, Packet[]>();
+  for (const p of [...packets].sort((a, b) => a.t - b.t)) {
+    if (p.proto !== proto) continue;
+    const l = lines.get(p.line);
+    if (l) l.push(p); else lines.set(p.line, [p]);
+  }
+  return [...lines];
+}
+
 // Each packet's byte times, for the reply-time checks (sony9timing.ts, viscatiming.ts). Packets
 // cover every non-BREAK byte of their line in time order (resync leaves no byte out), so walking a
 // line's bytes packet by packet gives each one its own.

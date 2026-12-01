@@ -13,6 +13,7 @@ import { parseVisca, VISCA_LINE } from './visca';
 import { PANAPTZ_LINE, parsePanaPtz } from './panaptz';
 import { LANC_LINE, parseLanc } from './lanc';
 import { ASCII_LINE, parseAscii, type Term } from './asciiline';
+import { MIDI_LINE, parseMidi } from './midi';
 
 // What the panel offers. TSL 3.1 and 4.0 are one entry: the decoder tells them apart per packet
 // (proto 'tsl31' / 'tsl4'). frame: the line settings the protocol document gives.
@@ -28,11 +29,12 @@ export const PROTOCOLS: { id: Exclude<ProtoId, 'tsl4'>; label: string; defaultBa
   { id: 'panaptz', label: 'Panasonic PTZ', defaultBaud: PANAPTZ_LINE.baud, frame: PANAPTZ_LINE.frame },
   { id: 'lanc', label: 'LANC (Control-L)', defaultBaud: LANC_LINE.baud, frame: LANC_LINE.frame },
   { id: 'ascii', label: 'ASCII line (RS-232)', defaultBaud: ASCII_LINE.baud, frame: ASCII_LINE.frame },
+  { id: 'midi', label: 'MIDI (31250)', defaultBaud: MIDI_LINE.baud, frame: MIDI_LINE.frame },
 ];
 
 // baud: the line's rate, for the idle gap that splits telegrams; the protocol's default if left out.
-// DMX512 is split by BREAKs, not gaps; LANC by its own sync gap at its fixed 9600. asciiTerm: the
-// panel's terminator override for ASCII lines (else found per wire).
+// DMX512 is split by BREAKs, not gaps; LANC by its own sync gap at its fixed 9600; MIDI by its status
+// bytes alone. asciiTerm: the panel's terminator override for ASCII lines (else found per wire).
 export function interpret(id: ProtoId, bytes: SerialByte[], baud?: number, opts: { asciiTerm?: Term } = {}): Packet[] {
   switch (id) {
     case 'sony9': return parseSony9(bytes, baud);
@@ -46,5 +48,6 @@ export function interpret(id: ProtoId, bytes: SerialByte[], baud?: number, opts:
     case 'panaptz': return parsePanaPtz(bytes, baud);
     case 'lanc': return parseLanc(bytes);
     case 'ascii': return parseAscii(bytes, baud, opts.asciiTerm);
+    case 'midi': return parseMidi(bytes);
   }
 }
