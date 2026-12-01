@@ -1,5 +1,5 @@
 // What every protocol decoder in src/protocol/ returns: one telegram, explained.
-export type ProtoId = 'sony9' | 'visca' | 'pelcod' | 'pelcop' | 'tsl31' | 'tsl4' | 'tsl5' | 'dmx' | 'probel' | 'panaptz' | 'lanc';
+export type ProtoId = 'sony9' | 'visca' | 'pelcod' | 'pelcop' | 'tsl31' | 'tsl4' | 'tsl5' | 'dmx' | 'probel' | 'panaptz' | 'lanc' | 'ascii';
 
 export type PacketKind = 'command' | 'reply' | 'ack' | 'nak' | 'error' | 'data' | 'unknown';
 

@@ -31,6 +31,7 @@ const PRESETS: { label: string; cfg: Pick<UartCfg, 'baud' | 'bits' | 'parity' | 
   { label: 'Pelco-P 4800 8N1', cfg: { baud: 4800, bits: 8, parity: 'N', stop: 1 } },
   { label: 'TSL UMD 38400 8E1', cfg: { baud: 38400, bits: 8, parity: 'E', stop: 1 } },
   { label: 'DMX512 250000 8N2', cfg: { baud: 250000, bits: 8, parity: 'N', stop: 2 } },
+  { label: 'ASCII 9600 8N1', cfg: { baud: 9600, bits: 8, parity: 'N', stop: 1 } },
 ];
 const MODES: { id: SourceMode; label: string }[] = [
   { id: 'duplex', label: 'CH1 + CH2 (full duplex)' }, { id: 'CH1', label: 'CH1' }, { id: 'CH2', label: 'CH2' }, { id: 'pair', label: 'CH1-CH2 (pair)' },

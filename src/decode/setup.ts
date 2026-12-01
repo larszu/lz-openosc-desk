@@ -142,6 +142,7 @@ export const PRESETS: readonly Preset[] = [
   { id: 'dmx', label: 'DMX512 (RS-485, 250k 8N2)', protocol: 'DMX512', values: RS485_DIFF },
   { id: 'probel', label: 'Probel SW-P-08 (RS-422/485, 38400 8N1)', protocol: 'RS485', values: { ...RS485_DIFF, ...frame(38400, 'NONE') } },
   { id: 'panaptz', label: 'Panasonic PTZ (RS-422, 9600 8N1)', protocol: 'RS485', values: { ...RS485_DIFF, ...frame(9600, 'NONE') } },
+  { id: 'ascii', label: 'ASCII line (RS-232, 9600 8N1)', protocol: 'RS232', values: frame(9600, 'NONE') },
 ];
 
 // The edits a preset makes: its protocol, switched on, with its framing.
