@@ -1,0 +1,57 @@
+name: Bug report
+description: Something in the panel doesn't work or shows wrong values
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. If the device itself misbehaves without the panel connected, report it to [OpenOSC](https://github.com/bve/OpenOSC/issues) instead.
+  - type: dropdown
+    id: model
+    attributes:
+      label: Device
+      options: [ZT703S, ZT706S]
+    validations:
+      required: true
+  - type: input
+    id: firmware
+    attributes:
+      label: OpenOSC firmware version
+      description: Shown in the panel header after connecting, e.g. `OpenOSC 0.21.19`.
+    validations:
+      required: true
+  - type: input
+    id: panel
+    attributes:
+      label: Panel version
+      description: Shown in the footer. Say if you use the hosted site or the downloaded `openosc-panel.html`.
+      placeholder: 0.23.0, hosted
+    validations:
+      required: true
+  - type: input
+    id: browser
+    attributes:
+      label: Browser and OS
+      placeholder: Chrome 142, Windows 11
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      multiple: true
+      options: [Connection, Multimeter, Oscilloscope, Generator, Bode, Recording / export, Other]
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: What happened
+      description: Steps to reproduce, what you expected and what you got. Mention probe, coupling and the signal you measured if it matters.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Console output or screenshots
+      description: Browser console (F12) errors, the SCPI console log or a screenshot of the panel and the device screen.

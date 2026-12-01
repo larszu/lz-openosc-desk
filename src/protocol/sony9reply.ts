@@ -115,7 +115,7 @@ function nakReasons(r: Packet): string[] {
 
 // checked: replies judged (commands in the table, replies that framed). naks: NAK replies to any
 // command, with nak the count per reason (one NAK can carry several).
-export type ReplySummary = { checked: number; wrongType: number; wrongLength: number; naks: number; nak: Record<string, number> };
+type ReplySummary = { checked: number; wrongType: number; wrongLength: number; naks: number; nak: Record<string, number> };
 export type ReplyCheck = { packets: Packet[]; summary: ReplySummary | null };
 
 // One pair into the summary; the verdict when the reply is wrong. A NAK is a valid answer to any

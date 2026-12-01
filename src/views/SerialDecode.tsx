@@ -5,7 +5,7 @@ import { decodeLtc } from '../analysis/ltc';
 import { diagnoseWiring, needsDiagnosis, type Diagnosis, type Fix } from '../decode/diagnose';
 import { dmxBreaks, type DmxBreak } from '../decode/phy';
 import { autoBaud, autoLevels, BAUDS, decodeLine, fmtByte, levels, lineSources, type Level, type LineResult, type SourceMode, type UartCfg } from '../decode/uart';
-import { fmtTime, fmtVolt, parseSI } from '../device';
+import { fmtTime, fmtVolt, parseSI } from '../format';
 import type { Frame } from '../dsp';
 import * as io from '../io';
 import { inSerialTime } from '../protocol/sony9ltc';

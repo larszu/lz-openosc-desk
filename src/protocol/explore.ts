@@ -58,7 +58,7 @@ export function clusters(tels: Tel[]): Map<string, Tel[]> {
 }
 
 export type FieldKind = 'constant' | 'counter' | 'enum' | 'varying';
-export type Field = { offset: number; kind: FieldKind; values: number[] };
+type Field = { offset: number; kind: FieldKind; values: number[] };
 
 // Up to this many distinct values a byte reads as a command/mode/status code, not as a measured
 // value: real control protocols use a handful of codes per position (Pelco-D command 2, Sony 9-pin
@@ -107,7 +107,7 @@ function crcLsb(d: number[], rpoly: number, init: number) {
   return c;
 }
 
-export type Algo = { id: string; label: string; width: 1 | 2; fn: (d: number[]) => number };
+type Algo = { id: string; label: string; width: 1 | 2; fn: (d: number[]) => number };
 
 // The checks small serial protocols use. Exact parameters, as in the CRC catalogue (reveng):
 // - sum8: low byte of the sum (Sony 9-pin, Pelco-D).
@@ -186,7 +186,7 @@ export function huntChecksum(cluster: number[][], minTelegrams = 3): ChecksumHit
 
 // --- Request / reply timing -------------------------------------------------------------------
 
-export type Pair = { req: Tel; reply: Tel; latencyS: number };
+type Pair = { req: Tel; reply: Tel; latencyS: number };
 
 // A reply may start this share of one character before the request's computed end and still count:
 // the decoder's timestamps jitter by a fraction of a bit, and a zero-turnaround slave answers at once.
@@ -332,8 +332,8 @@ const diffJson = (d: ClusterDiff) => {
 // --- Whole analysis and export --------------------------------------------------------------
 
 // hunted: the telegrams the checksum hunt used (count minus those with line errors).
-export type ClusterInfo = { line: string; len: number; count: number; hunted: number; fields: Field[]; checksums: ChecksumHit[] };
-export type Analysis = {
+type ClusterInfo = { line: string; len: number; count: number; hunted: number; fields: Field[]; checksums: ChecksumHit[] };
+type Analysis = {
   baud: number; frame: LineFrame; telegrams: number; lines: number;
   lengths: { len: number; count: number }[]; firstBytes: { value: number; count: number; share: number }[];
   clusters: ClusterInfo[]; latency: Latency | null;

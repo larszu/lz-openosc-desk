@@ -36,7 +36,7 @@ const NOTE = {
 // expect one Completion with data. missing: no ACK (inquiry: no Completion) within the ACK limit,
 // or no Completion more than the completion limit after its ACK. pending: the capture ended before
 // either limit ran out. errors: error replies by name.
-export type ViscaCam = {
+type ViscaCam = {
   cam: number; commands: number; inquiries: number; ack: Latency | null; completion: Latency | null;
   missing: number; errors: Record<string, number>; pending: number;
 };

@@ -59,7 +59,7 @@ export function keyTimeout(ms: number, sweepMs: number): number {
 
 // What a keydown presses: Shift makes it a long press. Keys typed into a field, held-down repeats and
 // chords with Ctrl/Alt/Meta (app and system shortcuts) press nothing.
-export type KeyEventLike = { key: string; code: string; shiftKey: boolean; inInput: boolean; repeat?: boolean; ctrlKey?: boolean; altKey?: boolean; metaKey?: boolean };
+type KeyEventLike = { key: string; code: string; shiftKey: boolean; inInput: boolean; repeat?: boolean; ctrlKey?: boolean; altKey?: boolean; metaKey?: boolean };
 export function keyForEvent(e: KeyEventLike): { key: PanelKeyId; long: boolean } | null {
   if (e.inInput || e.repeat || e.ctrlKey || e.altKey || e.metaKey) return null;
   const hit = PANEL_KEYS.find((k) => k.shortcut !== null && (k.shortcut === e.key || k.shortcut === e.code));

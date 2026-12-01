@@ -18,12 +18,15 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 10 # a hung fake-device check would otherwise run 6 h
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # fallow audit diffs the PR against its base branch
 
       - name: Setup Node
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
@@ -31,8 +34,35 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # Before the build so a failing build still gets a report. Never fails the job: the gate is below.
+      # fallow-comment.yml posts fallow-report/ to the PR (a fork PR's token here is read-only).
+      - name: Fallow PR report
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: origin/${{ github.base_ref }}
+          PR: ${{ github.event.number }}
+        run: |
+          mkdir fallow-report && echo "$PR" > fallow-report/pr
+          npx fallow audit --base "$BASE" --format github-annotations || true
+          npx fallow audit --base "$BASE" --format pr-comment-github > fallow-report/comment.md || true
+          sed -i -e 's/^### Quality gate passed/### ✅ Quality gate passed/' \
+                 -e 's/^### Review needed/### ⚠️ Review needed/' \
+                 -e 's/^### Quality gate failed/### ❌ Quality gate failed/' fallow-report/comment.md
+
+      - name: Upload fallow report
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v7
+        with:
+          name: fallow-report
+          path: fallow-report/
+          retention-days: 1
+
       - name: Build (typecheck + Vite)
         run: npm run build
+
+      # The plugin deletes what it inlined; any other file left would not load from file://.
+      - name: Single-file build
+        run: npm run build:single && test "$(ls dist/single)" = openosc-panel.html
 
       - name: Self-checks
         run: npm run check

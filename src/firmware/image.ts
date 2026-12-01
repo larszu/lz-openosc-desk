@@ -176,7 +176,7 @@ export function parseUplEnd(text: string): { bytes: number; crc: number } | null
 // The code of a SYST:ERR? reply ('-222,"Data out of range"'), NaN when it is none.
 export const errCode = (text: string) => parseInt(text, 10);
 
-export type UplAction = 'ok' | 'retry' | 'retryEnd' | 'restart' | 'abort';
+type UplAction = 'ok' | 'retry' | 'retryEnd' | 'restart' | 'abort';
 // What each error of MMEM:UPL means and what the upload does about it (docs/SCPI_DESKTOP.md, PR #148).
 export function uplError(code: number): { action: UplAction; text: string } {
   switch (code) {
@@ -198,7 +198,7 @@ export function uplError(code: number): { action: UplAction; text: string } {
 export const updatePath = (probeErr: string): 'A' | 'B' => (errCode(probeErr) === -113 ? 'B' : 'A');
 
 // ---------------------------------------------------------------- safety
-export type Assess = {
+type Assess = {
   image: Image;
   model: Model;
   // fwAtLeast(image.version, current fw), passed in: device.ts is the one place that compares versions

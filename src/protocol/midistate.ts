@@ -8,11 +8,11 @@ import { CLOCK, ccName, fullFrameOf, isFullFrame, isRealtime, mscOf, MTC_RATES, 
 import { advance, realRate, type TcFps } from './sony9tc';
 import type { Packet } from './types';
 
-export type MidiChannel = { ch: number; program: number | null; cc: Record<number, number>; notes: number[] };
+type MidiChannel = { ch: number; program: number | null; cc: Record<number, number>; notes: number[] };
 // One step between two assembled times that does not fit the time that passed.
-export type MtcStep = { t: number; from: string; to: string; frames: number; expected: number };
+type MtcStep = { t: number; from: string; to: string; frames: number; expected: number };
 
-export type MidiState = {
+type MidiState = {
   line: string; messages: number; bad: number; errors: string[];
   channels: MidiChannel[];
   mtc: { time: MtcTime; source: 'quarter frames' | 'full frame'; direction: 'forward' | 'backward' | null } | null;
@@ -193,7 +193,7 @@ const timecodeText = ({ mtc: m }: MidiState) =>
   m ? `${mtcText(m.time)} @ ${m.time.rate} fps (${m.source}${m.direction ? `, ${m.direction}` : ''})` : null;
 
 // The rows the table shows: field, value, and whether the value is a finding (shown red).
-export type MidiRow = { field: string; value: string; finding: boolean };
+type MidiRow = { field: string; value: string; finding: boolean };
 export function midiRows(s: MidiState): MidiRow[] {
   const row = (field: string, value: string | null, finding = false): MidiRow => ({ field, value: value ?? '–', finding });
   return [

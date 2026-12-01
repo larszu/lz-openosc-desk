@@ -16,7 +16,7 @@ export type DmxWatchSeries = { slot: number; pair?: boolean; t: number[]; v: (nu
 // t is the packet's BREAK time in seconds, or the packet's index when the packets were pasted
 // (untimed): pasted hex carries part numbers, not times. line: the one decoded line watched;
 // others: how many further lines carried level packets and were left out.
-export type DmxWatch = { t: number[]; untimed: boolean; line?: string; others: number; series: DmxWatchSeries[] };
+type DmxWatch = { t: number[]; untimed: boolean; line?: string; others: number; series: DmxWatchSeries[] };
 
 // Only what a dimmer reads: NULL START (0x00) and not cut short or over 512 slots. Alternate START
 // codes (RDM, text, test, manufacturer) carry no levels, and a receiver discards a bad packet
@@ -63,9 +63,9 @@ export function dmxWatch(packets: Packet[], slots: number[], pairs: Set<number>)
   return { t, untimed, ...(line === undefined ? {} : { line }), others, series };
 }
 
-export type DmxGlitchKind = 'spike' | 'jitter' | 'pairWrap';
+type DmxGlitchKind = 'spike' | 'jitter' | 'pairWrap';
 // i: index into the series' points; t: that point's time (or index when untimed).
-export type DmxGlitch = { slot: number; i: number; t: number; kind: DmxGlitchKind; reason: string };
+type DmxGlitch = { slot: number; i: number; t: number; kind: DmxGlitchKind; reason: string };
 
 const num = (v: number | null | undefined): v is number => typeof v === 'number';
 

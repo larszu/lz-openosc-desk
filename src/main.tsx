@@ -5,6 +5,7 @@ import '@fontsource-variable/geist-mono';
 import './index.css';
 import { App } from './App';
 import './pwa';
+import { loadPrefs } from './prefs';
 import { loadTheme } from './theme';
 
 // A render error would otherwise blank the page while the device keeps running (generator on).
@@ -28,6 +29,7 @@ class Crash extends Component<{ children: ReactNode }, { error: Error | null }> 
 }
 
 loadTheme();
+loadPrefs();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

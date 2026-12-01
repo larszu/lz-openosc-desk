@@ -1,7 +1,7 @@
 import { clsx } from 'clsx';
 import { Download, HardDrive, Info, Loader2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { fmtHz, fmtTime } from '../device';
+import { fmtHz, fmtTime } from '../format';
 import { csvBaud, decodeStreams, lineRoles, resultKey, statusHint, type DecodeCsv, type DecodeEvent, type DecodeResult } from '../decode/devcsv';
 import * as io from '../io';
 import { useDev } from '../store';

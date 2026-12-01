@@ -16,7 +16,7 @@
 import { autoLevels, levels } from '../decode/uart';
 import type { Frame } from '../dsp';
 
-export type LtcFrame = {
+type LtcFrame = {
   t: number; // record time of the frame's bit 0 cell, seconds
   tc: string; // HH:MM:SS:FF, ';' before FF when drop frame
   drop: boolean; color: boolean;

@@ -1,11 +1,12 @@
 import { clsx } from 'clsx';
 import {
-  Activity, AudioWaveform, Binary, Bot, Camera, ChartSpline, Check, Cpu, Download, Gauge, Info, Loader2, Lock, LockOpen, LogOut,
+  Activity, AudioWaveform, Binary, Bot, Camera, ChartSpline, Check, Cpu, Download, Gauge, Heart, Info, Loader2, Lock, LockOpen, LogOut,
   FolderOpen, Gamepad2, Joystick, MoreVertical, Palette, RefreshCw, RotateCcw, ShieldAlert, SquareTerminal, TriangleAlert, Usb, X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { fmtHz, FW, SHAPES, SWITCH_MS, type Mode } from './device';
+import { FW, RECONNECT_MS, SHAPES, SWITCH_MS, type Mode } from './device';
+import { fmtHz } from './format';
 import * as io from './io';
 import { offlineTabs } from './offline';
 import { THEMES, unsavedData, useDev } from './store';
@@ -66,7 +67,7 @@ function Live() {
           {mode === 'bode' && <Bode />}
           {mode === 'decode' && <Decoder />}
           {mode === 'files' && <Files />}
-          {link === 'switching' && <SwitchingOverlay />}
+          {(link === 'switching' || link === 'reconnecting') && <SwitchingOverlay reconnecting={link === 'reconnecting'} />}
         </main>
         {panelOpen && <RemotePanel />}
         {agentOpen && <AgentPanel />}
@@ -79,8 +80,8 @@ function Live() {
 }
 
 function Header() {
-  const { mode, remote, set, link, profile, idn, model, console: con, panel } = useDev(useShallow((s) => ({
-    mode: s.mode, remote: s.remote, set: s.set, link: s.link, profile: s.profile, idn: s.idn, model: s.model, console: s.console, panel: s.panel,
+  const { mode, remote, set, link, profile, idn, model, console: con, panel, lease } = useDev(useShallow((s) => ({
+    mode: s.mode, remote: s.remote, set: s.set, link: s.link, profile: s.par ? `${s.profile} · parallel` : s.profile, idn: s.idn, model: s.model, console: s.console, panel: s.panel, lease: s.lease,
   })));
   const gen = useDev((s) => s.gen);
   const [menu, setMenu] = useState(false);
@@ -99,10 +100,11 @@ function Header() {
           <button
             key={t.id}
             onClick={() => void io.setMode(t.id)}
+            disabled={lease !== null}
             aria-current={mode === t.id}
             aria-label={t.label}
             className={clsx(
-              'flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium transition-colors',
+              'flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40',
               mode === t.id ? 'bg-accent text-on-accent' : 'text-muted hover:text-fg',
             )}
           >
@@ -144,8 +146,8 @@ function Header() {
             <div className="absolute right-0 top-full z-20 mt-1 w-60 rounded-md border border-border bg-panel p-1 text-sm shadow-xl" onMouseLeave={() => setMenu(false)}>
               <MenuItem icon={<Info size={14} />} label="Device info & diagnostics" onClick={item(() => void io.deviceInfo())} />
               {agentAvailable && <MenuItem icon={<Bot size={14} />} label="Agent access (MCP)" onClick={item(() => useAgent.setState((s) => ({ open: !s.open })))} />}
-              <MenuItem icon={<Cpu size={14} />} label="Update firmware…" onClick={item(() => set({ fwUpdate: true }))} />
-              <MenuItem icon={<RotateCcw size={14} />} label="Reboot to Recovery (files)" onClick={item(() => void io.rebootToRecovery())} />
+              <MenuItem icon={<Cpu size={14} />} label="Update firmware…" disabled={lease !== null} onClick={item(() => set({ fwUpdate: true }))} />
+              <MenuItem icon={<RotateCcw size={14} />} label="Reboot to Recovery (files)" disabled={lease !== null} onClick={item(() => void io.rebootToRecovery())} />
               <MenuItem icon={<Joystick size={14} />} label="Games (Retro-Go)…" onClick={item(() => set({ games: true }))} />
               <MenuItem icon={<LogOut size={14} />} label="Disconnect" danger onClick={item(() => void io.disconnect())} />
             </div>
@@ -158,17 +160,18 @@ function Header() {
 
 // A native popover: closes on Escape or a click outside. It stays open on a pick, to compare themes.
 function ThemePicker() {
-  const theme = useDev((s) => s.theme);
+  const choice = useDev((s) => s.themeChoice);
+  const items = [{ id: 'system', label: 'System', kind: 'auto' } as const, ...THEMES];
   return (
     <>
       <Btn popoverTarget="theme-menu" title="Theme" className="[anchor-name:--theme]"><Palette size={14} /></Btn>
       <div id="theme-menu" popover="auto" className="inset-auto mt-1 mr-0 w-56 rounded-md border border-border bg-panel p-1 text-sm font-normal text-fg shadow-xl [position-anchor:--theme] [position-area:bottom_span-left]">
-        {THEMES.map((t) => (
-          <button key={t.id} onClick={() => setTheme(t.id)} aria-pressed={t.id === theme} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-surface">
+        {items.map((t) => (
+          <button key={t.id} onClick={() => setTheme(t.id)} aria-pressed={t.id === choice} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-surface">
             <span data-swatch={t.id} className="h-4 w-4 shrink-0 rounded-full border border-muted" />
             <span className="flex-1">{t.label}</span>
             <span className="text-[11px] text-muted">{t.kind}</span>
-            <Check size={14} className={t.id === theme ? 'text-accent' : 'invisible'} />
+            <Check size={14} className={t.id === choice ? 'text-accent' : 'invisible'} />
           </button>
         ))}
       </div>
@@ -194,23 +197,28 @@ function RecButton() {
   );
 }
 
-function MenuItem({ icon, label, danger, onClick }: { icon: React.ReactNode; label: string; danger?: boolean; onClick?: () => void }) {
+function MenuItem({ icon, label, danger, disabled, onClick }: { icon: React.ReactNode; label: string; danger?: boolean; disabled?: boolean; onClick?: () => void }) {
   return (
-    <button onClick={onClick} className={clsx('flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-surface', danger ? 'text-danger' : 'text-fg')}>
+    <button onClick={onClick} disabled={disabled} className={clsx('flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-surface disabled:opacity-40 disabled:hover:bg-transparent', danger ? 'text-danger' : 'text-fg')}>
       {icon} {label}
     </button>
   );
 }
 
-function SwitchingOverlay() {
+// reconnecting: the device closed the port itself (a mode switch on its keys); the target isn't known.
+function SwitchingOverlay({ reconnecting }: { reconnecting: boolean }) {
   const profile = useDev((s) => s.profile);
   return (
     <div className="absolute inset-0 z-10 flex items-center justify-center bg-canvas/70 backdrop-blur-sm">
       <div className="flex items-center gap-3 rounded-lg border border-border bg-panel px-5 py-4 text-sm">
         <Loader2 size={18} className="animate-spin text-accent" />
         <div>
-          <div className="font-semibold">Switching instrument profile…</div>
-          <div className="text-xs text-muted">{profile} → {profile === 'DS1052' ? 'XDM1041' : 'DS1052'} · USB re-enumerates, ~{(SWITCH_MS / 1000).toFixed(1)} s</div>
+          <div className="font-semibold">{reconnecting ? 'Device re-enumerated, reconnecting…' : 'Switching instrument profile…'}</div>
+          <div className="text-xs text-muted">
+            {reconnecting
+              ? `Mode changed on the device or it restarted · waiting up to ${RECONNECT_MS / 1000} s`
+              : `${profile} → ${profile === 'DS1052' ? 'XDM1041' : 'DS1052'} · USB re-enumerates, ~${(SWITCH_MS / 1000).toFixed(1)} s`}
+          </div>
         </div>
       </div>
     </div>
@@ -224,7 +232,12 @@ function StatusBar() {
   return (
     <footer className="flex items-center justify-between border-t border-border bg-panel px-4 py-1 font-mono text-[11px] text-muted">
       <span>{stats || 'CDC'}</span>
-      <span className="max-sm:hidden">{idn ? `${model} ${idn.serial.slice(-8)}` : ''} · panel v{version.trim()}</span>
+      <span className="flex items-center gap-3">
+        <span className="max-sm:hidden">{idn ? `${model} ${idn.serial.slice(-8)}` : ''} · panel v{version.trim()}</span>
+        <a href="https://ko-fi.com/fyfar" target="_blank" rel="noopener noreferrer" className="flex items-center gap-1 hover:text-fg">
+          <Heart size={11} /> Support
+        </a>
+      </span>
     </footer>
   );
 }
@@ -405,7 +418,7 @@ function ScreenshotDialog() {
           <button aria-label="Close" onClick={close} className="text-muted hover:text-fg"><X size={16} /></button>
         </div>
         {/* Black behind the device screen in every theme; while loading, the spinner needs the theme's plot colour. */}
-        <div className={clsx('flex aspect-[4/3] w-[640px] max-w-full items-center justify-center rounded border border-border', url ? 'bg-black' : 'bg-plot')}>
+        <div className={clsx('flex aspect-4/3 w-160 max-w-full items-center justify-center rounded border border-border', url ? 'bg-black' : 'bg-plot')}>
           {url ? <img ref={img} src={url} alt="Device screen" onLoad={(e) => setSize(`· ${e.currentTarget.naturalWidth}×${e.currentTarget.naturalHeight}`)} className="h-full w-full object-contain [image-rendering:pixelated]" /> : <Loader2 className="animate-spin text-muted" />}
         </div>
         <div className="mt-3 flex justify-end gap-2">

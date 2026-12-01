@@ -4,6 +4,16 @@
 export const TC_TYPES = ['K', 'B', 'E', 'J', 'N', 'R', 'S', 'T'] as const;
 export type TcType = Exclude<(typeof TC_TYPES)[number], 'K'>;
 
+// The cold junction a type converts with on the meter (0.22.12, SCPI_DESKTOP.md: K any, B 0–100 °C, others
+// −40–100 °C); outside it the meter gives no temperature. null: any.
+export const junctionWindow = (t: 'K' | TcType): [number, number] | null => (t === 'K' ? null : t === 'B' ? [0, 100] : [-40, 100]);
+// A SYST:DMM:TEMP:TYPE? reply as the store keeps it: null for K, undefined for anything unknown.
+export function tcOf(reply: string | undefined): TcType | null | undefined {
+  const t = reply?.trim().toUpperCase();
+  if (t === 'K') return null;
+  return TC_TYPES.find((x): x is TcType => x === t && x !== 'K');
+}
+
 // NIST SRD 60 (public domain): EMF in mV against a 0 °C junction, per segment [from °C, to °C, c0, c1, …].
 const NIST: Record<TcType, number[][]> = {
   B: [
@@ -49,11 +59,14 @@ export function tcEmf(type: TcType, celsius: number): number {
   return mv;
 }
 
+// The span a type converts over, °C.
+export const tcRange = (type: TcType): [number, number] => [FROM[type] ?? NIST[type][0][0], NIST[type].at(-1)![1]];
+
 // °C of a thermocouple whose terminals read `volts` with the cold junction at `junctionC`; null outside the
 // type's range. Bisection: the reference functions are monotonic over [from, to].
 export function tcCelsius(type: TcType, volts: number, junctionC: number): number | null {
   const mv = volts * 1000 + tcEmf(type, junctionC);
-  let lo = FROM[type] ?? NIST[type][0][0], hi = NIST[type].at(-1)![1];
+  let [lo, hi] = tcRange(type);
   if (!(mv >= tcEmf(type, lo) && mv <= tcEmf(type, hi))) return null;
   for (let i = 0; i < 40; i++) {
     const mid = (lo + hi) / 2;

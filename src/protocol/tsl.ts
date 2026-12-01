@@ -14,7 +14,7 @@ export const TSL5_LINE = { baud: 38400, frame: '8N1' } as const;
 // literal-colour scan in check-logic quiet).
 const TALLY_COLOUR = 'off red green amber'.split(' ');
 // One display's three lamps (V4.0 XDATA byte, V5.0 CONTROL): bits 4-5 left, 2-3 text, 0-1 right.
-export type TslLamps = { lh: string; text: string; rh: string };
+type TslLamps = { lh: string; text: string; rh: string };
 const lampsOf = (b: number): TslLamps => ({ lh: TALLY_COLOUR[(b >> 4) & 3], text: TALLY_COLOUR[(b >> 2) & 3], rh: TALLY_COLOUR[b & 3] });
 const lampText = (l: TslLamps) => `LH ${l.lh}, text ${l.text}, RH ${l.rh}`;
 const lamps = (b: number) => lampText(lampsOf(b));
@@ -165,7 +165,7 @@ export function parseTsl5(bytes: SerialByte[], baud: number = TSL5_LINE.baud): P
 // dmxSlots.changed compares two whole universes rather than two bytes).
 export const TSL_RECENT = 8;
 
-export type TslRow = {
+type TslRow = {
   key: string; label: string; version: 'tsl31' | 'tsl4' | 'tsl5';
   // V3.1 tally 1-4 (also sent by V4.0); null for V5.0, which has lamps only.
   tally: number[] | null;

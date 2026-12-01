@@ -15,7 +15,7 @@ export const TC_RATES: { id: TcRate; fps: TcFps; df: boolean }[] = [
   { id: '29.97 DF', fps: 30, df: true }, { id: '30', fps: 30, df: false },
 ];
 
-export type TcSummary = { replies: number; jumps: number; frozen: number; moving: number; backwards: number; invalid: number; dfBad: number };
+type TcSummary = { replies: number; jumps: number; frozen: number; moving: number; backwards: number; invalid: number; dfBad: number };
 // untimed: pasted hex, whose times are part numbers; only the per-reply checks ran.
 export type TcTrack = { packets: Packet[]; summary: TcSummary | null; guess?: TcRate; untimed?: boolean };
 

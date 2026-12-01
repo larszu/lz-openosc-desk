@@ -72,7 +72,7 @@ function pieces(v: number[]): Piece[] {
 // the same Crosspoint values from here, so table and packet list cannot disagree.
 
 export type Crosspoint = { matrix: number; level: number; dest: number; src: number | null; badSource?: boolean };
-export type ProbelMsg = {
+type ProbelMsg = {
   cmd: number; name: string; kind: PacketKind; extended: boolean;
   // Interrogate and connect commands and tally / connected replies: one crosspoint (src null for
   // an interrogate). Tally dumps: every crosspoint of the dump. Dump requests: src and dest unset.

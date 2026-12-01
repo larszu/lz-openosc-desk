@@ -137,7 +137,7 @@ export function rdmParam(v: number[]): { text: string; err?: string } | null {
 
 // One row per responder: what its good answers said, the latest winning. overlap: UIDs whose DMX512
 // range [start, start + footprint - 1] shares a slot with this one's.
-export type RdmResponder = {
+type RdmResponder = {
   uid: string; manufacturer: string; label?: string; start?: number; footprint?: number;
   personality?: string; lastSeen: number; overlap: string[];
 };

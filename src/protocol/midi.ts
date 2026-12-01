@@ -136,7 +136,7 @@ export const isFullFrame = (v: number[]) => v.length === 10 && v[1] === 0x7F && 
 export const fullFrameOf = (v: number[]): MtcTime => ({ h: v[5] & 0x1F, m: v[6], s: v[7], f: v[8], rate: MTC_RATES[(v[5] >> 5) & 3] });
 
 // [MSC] the ASCII fields after the command, separated by 00: Q number, Q list, Q path.
-export type MscCue = { number?: string; list?: string; path?: string };
+type MscCue = { number?: string; list?: string; path?: string };
 function cueOf(d: number[], fields: CueField[]): MscCue {
   const parts = String.fromCharCode(...d).split('\0');
   return Object.fromEntries(fields.map((f, i) => [f, parts[i]]).filter(([, v]) => v));
@@ -154,7 +154,7 @@ function mscExtra(cmd: number, d: number[]): string {
 }
 const mscCue = (cmd: number, d: number[]): MscCue => (MSC_CUE[cmd] ? cueOf(d.slice(timeLead(cmd)), MSC_CUE[cmd]) : {});
 
-export type Msc = { device: number; format: string; command: string; cue: MscCue; text: string };
+type Msc = { device: number; format: string; command: string; cue: MscCue; text: string };
 // [MSC] F0 7F <device_ID> 02 <command_format> <command> <data> F7. device_ID 7F is all-call.
 export function mscOf(v: number[]): Msc | null {
   if (v.length < 7 || v[1] !== 0x7F || v[3] !== 0x02 || v.at(-1) !== 0xF7) return null;

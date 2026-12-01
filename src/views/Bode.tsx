@@ -2,13 +2,14 @@ import { Download, Loader2, Play, Square } from 'lucide-react';
 import { clsx } from 'clsx';
 import { useEffect, useMemo, useReducer, useRef, useState, type RefObject } from 'react';
 import uPlot from 'uplot';
-import { bodeEta, bodeMaxHz, bodePlan, bodeSlow, fmtHz } from '../device';
+import { BODE_COUNTS, BODE_PPD, BODE_STARTS, bodeEta, bodeMaxHz, bodeRangeError, bodeSlow, bodeSweepPlan } from '../device';
+import { fmtHz, parseHz } from '../format';
 import { bodeResults, spanAtLeast, unwrapPhase, wrap180, type BodePt, type BodeResults } from '../dsp';
 import * as io from '../io';
 import { axis, Plot, legendIn, legendValue } from '../Plot';
 import { useDev, type Theme } from '../store';
 import { colors } from '../theme';
-import { Btn, Panel, Row, Seg, Select, Stat } from '../ui';
+import { Btn, Panel, Row, Seg, Select, SiField, Stat } from '../ui';
 
 export function Bode() {
   const b = useDev((s) => s.bode);
@@ -18,13 +19,37 @@ export function Bode() {
   const pts = useMemo(() => continuous(b.points), [b.points]);
   const fw = useDev((s) => s.idn?.fw);
   const sineMax = bodeMaxHz(model, amp, fw); // same ceiling as io.bodeSweep
-  const plan = useMemo(() => bodePlan(b.start, Math.min(b.stop, sineMax), b.ppd), [b.start, b.stop, b.ppd, sineMax]);
+  const { start, stop, custom, ppd, count } = b;
+  const plan = useMemo(() => bodeSweepPlan({ start, stop, custom, ppd, count }, sineMax), [start, stop, custom, ppd, count, sineMax]);
 
   const res = useMemo(() => bodeResults(pts), [pts]);
 
   const set = (p: Partial<typeof b>) => patch('bode', p);
-  const startOpts = [1, 10, 100, 1000].map((f) => ({ id: f, label: fmtHz(f, true) }));
+  const startOpts = BODE_STARTS.map((f) => ({ id: f, label: fmtHz(f, true) }));
   const stopOpts = stopList(sineMax);
+  const [note, setNote] = useState<string | null>(null);
+  // Checked live too: on the ZT706S a higher amplitude lowers the ceiling under a custom Stop.
+  const rangeError = bodeRangeError(b.start, Math.min(b.stop, sineMax));
+
+  // A typed end that would break the range is refused (the field shows the old value again); a Stop
+  // over the ceiling is capped to it.
+  const commitEnd = (end: 'start' | 'stop', text: string) => {
+    const typed = parseHz(text);
+    if (typed === null) return setNote(`"${text.trim()}" is not a frequency: try 25, 2.5k or 150 kHz.`);
+    const f = end === 'stop' ? Math.min(typed, sineMax) : typed;
+    const next = { start: b.start, stop: b.stop, [end]: f };
+    const bad = bodeRangeError(next.start, Math.min(next.stop, sineMax));
+    setNote(bad ?? (f < typed ? `Stop is limited to ${fmtHz(sineMax)}, the sine ceiling.` : null));
+    if (!bad) set({ [end]: f });
+  };
+  // Back to presets: the preset at or under Start and the stop at or over Stop, so the span only widens.
+  const pickRange = (custom: boolean) => {
+    setNote(null);
+    if (custom) return set({ custom });
+    const start = startOpts.findLast((o) => o.id <= b.start)?.id ?? startOpts[0].id;
+    set({ custom, start, stop: stopOpts.find((o) => o.id >= b.stop)?.id ?? sineMax });
+  };
+  const field = 'w-28 rounded-md border border-border bg-canvas px-2 py-1 text-right font-mono text-xs tabular-nums outline-none focus:border-accent';
 
   return (
     <div className="grid gap-4 xl:grid-cols-[1fr_320px]">
@@ -38,12 +63,25 @@ export function Bode() {
           <div className="space-y-3">
             {/* A sweep runs the plan it started with: Stop it to change the plan. */}
             <fieldset disabled={b.running} className="space-y-3 disabled:opacity-40">
-              <Row label="Start"><Select label="Start frequency" value={b.start} options={startOpts} onChange={(start) => set({ start })} /></Row>
-              <Row label="Stop"><Select label="Stop frequency" value={b.stop} options={stopOpts} onChange={(stop) => set({ stop })} /></Row>
-              <Row label="Points / decade"><Select label="Points per decade" value={b.ppd} options={[5, 10, 20, 50].map((n) => ({ id: n, label: String(n) }))} onChange={(ppd) => set({ ppd })} /></Row>
+              <Row label="Range"><Seg size="xs" value={b.custom ? 'CUSTOM' : 'PRESET'} options={[{ id: 'PRESET', label: 'Presets' }, { id: 'CUSTOM', label: 'Custom' }]} onChange={(v) => pickRange(v === 'CUSTOM')} /></Row>
+              {b.custom ? (
+                <>
+                  <Row label="Start"><SiField label="Start frequency" value={b.start} fmt={fmtHz} onCommit={(t) => commitEnd('start', t)} className={field} /></Row>
+                  <Row label="Stop"><SiField label="Stop frequency" value={b.stop} fmt={fmtHz} onCommit={(t) => commitEnd('stop', t)} className={field} /></Row>
+                </>
+              ) : (
+                <>
+                  <Row label="Start"><Select label="Start frequency" value={b.start} options={startOpts} onChange={(start) => set({ start })} /></Row>
+                  <Row label="Stop"><Select label="Stop frequency" value={b.stop} options={stopOpts} onChange={(stop) => set({ stop })} /></Row>
+                </>
+              )}
+              {(note ?? rangeError) && <p role="alert" className="text-xs text-danger">{note ?? rangeError}</p>}
+              {b.custom
+                ? <Row label="Points"><Select label="Points in the range" value={b.count} options={BODE_COUNTS.map((n) => ({ id: n, label: String(n) }))} onChange={(count) => set({ count })} /></Row>
+                : <Row label="Points / decade"><Select label="Points per decade" value={b.ppd} options={BODE_PPD.map((n) => ({ id: n, label: String(n) }))} onChange={(ppd) => set({ ppd })} /></Row>}
             </fieldset>
             <Row label="Est. time"><span className="font-mono">~{etaText(bodeEta(plan, model))}</span></Row>
-            <RunButton running={b.running} stopping={b.stopping} />
+            <RunButton running={b.running} stopping={b.stopping} blocked={rangeError !== null} />
             <Btn className="w-full" disabled={!pts.length || b.running} onClick={() => exportCsv(pts)}><Download size={13} /> Export CSV</Btn>
           </div>
         </Panel>
@@ -73,8 +111,8 @@ export function Bode() {
 }
 
 // Stopping takes a moment: the point in progress ends, then the generator and scope are restored.
-function RunButton({ running, stopping }: { running: boolean; stopping: boolean }) {
-  if (!running) return <Btn tone="accent" className="w-full py-2" onClick={() => void io.bodeSweep()}><Play size={13} /> Run sweep</Btn>;
+function RunButton({ running, stopping, blocked }: { running: boolean; stopping: boolean; blocked: boolean }) {
+  if (!running) return <Btn tone="accent" className="w-full py-2" disabled={blocked} onClick={() => void io.bodeSweep()}><Play size={13} /> Run sweep</Btn>;
   return (
     <Btn tone="danger" className="w-full py-2" disabled={stopping} onClick={io.bodeStop}>
       <Square size={13} /> {stopping ? 'Stopping…' : 'Stop sweep'}
@@ -269,9 +307,12 @@ const stopList = (max: number) =>
 const etaText = (s: number) => (s < 90 ? `${Math.ceil(s)} s` : `${Math.ceil(s / 60)} min`);
 
 // Phase continuous across points everywhere it's shown or exported (stored wrapped, as measured).
+// Sorted by measured frequency first: the generator rounds each request to its timer (~0.02 % steps at
+// 40 kHz on a ZT703S), so on a narrow custom span neighbours can swap or coincide, and uPlot needs x in order.
 function continuous(points: Point[]): Point[] {
-  const ph = unwrapPhase(points.map((p) => p.ph));
-  return points.map((p, i) => ({ ...p, ph: ph[i] }));
+  const sorted = points.toSorted((a, b) => a.f - b.f);
+  const ph = unwrapPhase(sorted.map((p) => p.ph));
+  return sorted.map((p, i) => ({ ...p, ph: ph[i] }));
 }
 
 // Measured on a ZT703S (0.21.14) with both probes on the generator and on an RC low-pass.
