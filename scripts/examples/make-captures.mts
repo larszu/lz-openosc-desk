@@ -156,3 +156,22 @@ function write(name: string, protocol: string, baud: number, frame: LineFrame, w
   });
   write('lanc-zoom-rec.json', 'lanc', 9600, '8N1', [{ out }], ['CH1']);
 }
+
+// ASCII line (Extron SIS style), 9600 8N1. CH1 the controller, every command ending in CR; CH2 the
+// switcher, answering with CRLF. Two ties (input 1 to output 2, input 3 to output 4), a version
+// query, a Q the switcher leaves unanswered, then the first tie again 1.5 s later (past the 1 s
+// reply timeout), answered more slowly.
+{
+  const ctl = wire('CH1', 9600, '8N1'), sw = wire('CH2', 9600, '8N1');
+  const line = (s: string, end: string) => [...s, ...end].map((c) => c.charCodeAt(0));
+  const ask = (t0: number, cmd: string, reply?: string, after = 0.005) => {
+    const end = ctl.send(t0, line(cmd, '\r'));
+    if (reply) sw.send(end + after, line(reply, '\r\n'));
+  };
+  ask(0, '1*2!', 'Out2 In1 All');
+  ask(0.200, '3*4!', 'Out4 In3 All');
+  ask(0.400, 'V', 'Ver 1.23.0004', 0.012);
+  ask(0.600, 'Q');
+  ask(2.100, '1*2!', 'Out2 In1 All', 0.020);
+  write('ascii-switcher.json', 'ascii', 9600, '8N1', [ctl, sw], ['CH1', 'CH2']);
+}

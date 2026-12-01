@@ -18,6 +18,7 @@ import { tallyText, tslState } from '../protocol/tsl';
 import { viscaTiming, viscaTimingBad, viscaTimingLine, type ViscaTiming } from '../protocol/viscatiming';
 import { panaPtzTiming, panaTimingBad, panaTimingLine, type PanaTiming } from '../protocol/panaptztiming';
 import { rdmTiming, type RdmBreak } from '../protocol/rdmtiming';
+import { ASCII_REPLY_S, asciiPairing } from '../protocol/asciiline';
 import { interpret, PROTOCOLS } from '../protocol';
 import type { Packet, PacketKind } from '../protocol/types';
 import { useDev } from '../store';
@@ -28,6 +29,7 @@ import { RdmTable } from './RdmTable';
 import { PelcoTable } from './PelcoTable';
 import { ProbelTable } from './ProbelTable';
 import { LancTable } from './LancTable';
+import { AsciiTable, type TermChoice } from './AsciiTable';
 import { ViscaTable } from './ViscaTable';
 import { PanaPtzTable } from './PanaPtzTable';
 import { IdentifyBar } from './IdentifyBar';
@@ -95,9 +97,12 @@ export const ProtocolPanel = memo(function ProtocolPanel(live: { streams: Stream
   const isPasted = hasBytes(pasted);
   const baud = panelBaud(isPasted, offline, live.baud);
   const bytes = useMemo(() => (pasted && 'bytes' in pasted ? pasted.bytes : merge(streams)), [pasted, streams]);
-  const decoded = useMemo(() => (proto === 'unknown' ? [] : interpret(proto, bytes, baud)), [proto, bytes, baud]);
+  // ASCII lines: the terminator override and the reply timeout, read by the parser and the pairing.
+  const [asciiTerm, setAsciiTerm] = useState<TermChoice>('auto');
+  const [asciiReplyMs, setAsciiReplyMs] = useState(ASCII_REPLY_S * 1000);
+  const decoded = useMemo(() => (proto === 'unknown' ? [] : interpret(proto, bytes, baud, { asciiTerm: asciiTerm === 'auto' ? undefined : asciiTerm })), [proto, bytes, baud, asciiTerm]);
   const [tcRate, setTcRate] = useState<TcRate>('25');
-  const { packets, timing, replies, visca, pana, rdm, tc } = useTiming(proto, decoded, bytes, baud, tcRate, isPasted || !!offline ? undefined : live.breaks);
+  const { packets, timing, replies, visca, pana, rdm, tc, ascii } = useTiming(proto, decoded, bytes, baud, tcRate, isPasted || !!offline ? undefined : live.breaks, asciiReplyMs / 1000);
   const vsLtc = useMemo(() => vsHouseLtc(proto, decoded, isPasted || !!offline ? undefined : live.ltc), [proto, decoded, isPasted, offline, live.ltc]);
   const kinds = useMemo(() => [...new Set(packets.map((p) => p.kind))], [packets]);
   // A kind picked for one protocol may not occur in the next one: fall back to all, not to an empty list.
@@ -161,6 +166,7 @@ export const ProtocolPanel = memo(function ProtocolPanel(live: { streams: Stream
         {(proto === 'pelcod' || proto === 'pelcop') && <PelcoTable packets={packets} />}
         {proto === 'probel' && <ProbelTable packets={packets} />}
         {proto === 'lanc' && <LancTable packets={packets} />}
+        {proto === 'ascii' && <AsciiTable bytes={bytes} baud={baud} timing={ascii} term={asciiTerm} onTerm={setAsciiTerm} replyMs={asciiReplyMs} onReplyMs={setAsciiReplyMs} />}
       </div>
     </Panel>
   );
@@ -275,9 +281,9 @@ function PacketTable({ shown }: { shown: Packet[] }) {
 
 // Sony 9-pin: reply time and byte gaps against the protocol's limits, timecode continuity at the
 // chosen rate, then each reply's type and length against its command (last, so timecodeTrack still
-// reads a wrong-type time reply as the time it carries); VISCA: ACK and Completion per camera; RDM: responder turnaround. All marked in the Detail column. Other
+// reads a wrong-type time reply as the time it carries); VISCA: ACK and Completion per camera; RDM: responder turnaround; ASCII: each command's reply within asciiReplyS. All marked in the Detail column. Other
 // protocols pass through with no timing. A hook, so the panel stays one flat list of steps.
-function useTiming(proto: ProtoChoice, decoded: Packet[], bytes: SerialByte[], baud: number | undefined, tcRate: TcRate, breaks?: RdmBreak[]) {
+function useTiming(proto: ProtoChoice, decoded: Packet[], bytes: SerialByte[], baud: number | undefined, tcRate: TcRate, breaks: RdmBreak[] | undefined, asciiReplyS: number) {
   return useMemo(() => {
     const timing = proto === 'sony9' ? sonyTiming(decoded, bytes, baud) : null;
     const rate = TC_RATES.find((r) => r.id === tcRate) ?? TC_RATES[1];
@@ -286,8 +292,9 @@ function useTiming(proto: ProtoChoice, decoded: Packet[], bytes: SerialByte[], b
     const visca = proto === 'visca' ? viscaTiming(decoded, bytes, baud) : null;
     const pana = proto === 'panaptz' ? panaPtzTiming(decoded, bytes, baud) : null;
     const rdm = proto === 'dmx' ? rdmTiming(decoded, bytes, breaks) : null;
-    return { packets: replies?.packets ?? visca?.packets ?? pana?.packets ?? rdm?.packets ?? decoded, timing, replies, visca, pana, rdm, tc };
-  }, [proto, decoded, bytes, baud, tcRate, breaks]);
+    const ascii = proto === 'ascii' ? asciiPairing(decoded, bytes, { replyS: asciiReplyS, baud }) : null;
+    return { packets: replies?.packets ?? visca?.packets ?? pana?.packets ?? rdm?.packets ?? ascii?.packets ?? decoded, timing, replies, visca, pana, rdm, tc, ascii };
+  }, [proto, decoded, bytes, baud, tcRate, breaks, asciiReplyS]);
 }
 
 // The deck's time replies against house LTC, live records only: pasted hex and captures carry no LTC.

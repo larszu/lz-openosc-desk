@@ -43,6 +43,7 @@ import { parsePelcoP } from '../src/protocol/pelcop.ts';
 import { parseProbel, probelFrame, probelPacketData } from '../src/protocol/probel.ts';
 import { PROBEL_CONFIRM_S, probelState, type ProbelRow } from '../src/protocol/probelstate.ts';
 import { identifyProtocol } from '../src/protocol/identify.ts';
+import { ASCII_REPLY_S, asciiCommandTable, asciiPairing, asciiPlausible, collapseDigits, controllerLine, detectTerminator, parseAscii, parseReplyMs, REPLIES_MAX, showBytes } from '../src/protocol/asciiline.ts';
 import { LANC_REPEAT, LANC_SHORT_NOTE, lancCommand, lancData, lancRows, lancState, parseLanc } from '../src/protocol/lanc.ts';
 import { parseSony9, sonyTimeOf } from '../src/protocol/sony9.ts';
 import { SONY9_DEVICES, sonyDeckOf, sonyDeviceName, unsupportedNotes } from '../src/protocol/sony9devices.ts';
@@ -1615,7 +1616,7 @@ for (const [s, want, what] of [
 
   // Dispatch, paste, table
   assert.equal(interpret('tsl4', sb(`81 03 ${text('X')}`))[0].proto, 'tsl31', 'interpret tsl4 uses the 3.1/4.0 decoder');
-  assert.deepEqual(PROTOCOLS.map((q) => q.id), ['sony9', 'visca', 'pelcod', 'pelcop', 'tsl31', 'tsl5', 'dmx', 'probel', 'panaptz', 'lanc'], 'protocol list');
+  assert.deepEqual(PROTOCOLS.map((q) => q.id), ['sony9', 'visca', 'pelcod', 'pelcop', 'tsl31', 'tsl5', 'dmx', 'probel', 'panaptz', 'lanc', 'ascii'], 'protocol list');
   assert.deepEqual(parseHex('0x20,01 2101'), { bytes: [0x20, 0x01, 0x21, 0x01].map((value) => ({ t: 0, value, line: 'paste' })) }, 'paste hex forms');
   assert.deepEqual(parseHex('20 1'), { error: 'not hex bytes: 1' }, 'paste hex: odd digits');
   checks += 4;
@@ -4157,6 +4158,7 @@ for (const [type, volts, junction, what] of [
     dmx: ['DEC:PROT DMX512'],
     probel: ['DEC:UART:BAUD 38400', 'DEC:PROT RS485'],
     panaptz: ['DEC:UART:BAUD 9600', 'DEC:PROT RS485'],
+    ascii: ['DEC:UART:BAUD 9600', 'DEC:PROT RS232'],
   };
   assert.deepEqual(PRESETS.map((p) => p.id), Object.keys(WANT), 'PRESETS: the listed ones');
   for (const p of PRESETS) assert.deepEqual(from(presetEdits(p)), WANT[p.id], `setupCommands: preset ${p.id} from the defaults`);
@@ -4387,6 +4389,13 @@ for (const [type, volts, junction, what] of [
   checks += 10;
 }
 
+// A bundled example's bytes, as the panel opens it.
+function exOf(name: string) {
+  const r = fromCapture(readFileSync(new URL(`../examples/${name}`, import.meta.url), 'utf8'));
+  assert.ok('bytes' in r, name);
+  return r.bytes;
+}
+
 // --- LANC (src/protocol/lanc.ts): frames between sync gaps, bit-complemented bytes, state table ---
 {
   // One LANC frame on the wire as a normal-polarity UART reads it: every value bit-complemented,
@@ -4465,13 +4474,111 @@ for (const [type, volts, junction, what] of [
   checks += 2;
   // The bundled example: identified as LANC, zoom then REC, both held 6 frames; the other examples
   // never read as LANC.
-  const exOf = (name: string) => { const r = fromCapture(readFileSync(new URL(`../examples/${name}`, import.meta.url), 'utf8')); assert.ok('bytes' in r, name); return r.bytes; };
   const lancEx = exOf('lanc-zoom-rec.json'), exSt = lancState(parseLanc(lancEx))[0];
   assert.deepEqual([identifyProtocol(lancEx, 9600).candidates[0].id, exSt.runs.map((r) => [r.name, r.frames]), exSt.short.length, exSt.record, exSt.counter, exSt.standard],
     ['lanc', [['Zoom tele, speed 4', 6], ['Start/stop (REC toggle)', 6]], 0, 'recording', '01:03:52:12', '50 Hz (PAL/625)'], 'lanc example: identify and state');
   for (const name of ['sony9-play-status.json', 'visca-zoom.json', 'dmx-breaks.json', 'probel-connect.json', 'panasonic-ptz.json']) {
     assert.notEqual(identifyProtocol(exOf(name)).candidates[0].id, 'lanc', `lanc identify: ${name} is not LANC`);
   }
+  checks += 6;
+}
+
+// --- ASCII lines (src/protocol/asciiline.ts): terminators, command/reply pairing, command table ---
+{
+  const codes = (s: string) => [...s].map((c) => c.charCodeAt(0));
+  // detectTerminator on bare bytes; idle(i): a pause follows byte i.
+  const after = (...at: number[]) => (i: number) => at.includes(i);
+  assert.deepEqual([
+    detectTerminator(codes('PWR ON\rPWR?\r')),
+    detectTerminator(codes('OK\nERR\n')),
+    detectTerminator(codes('Out2 In1 All\r\nVer 1.23\r\n')),
+    detectTerminator([0x02, ...codes('PON'), 0x03, 0x02, ...codes('QPW'), 0x03]),
+    detectTerminator(codes('O1#P50#'), after(2)),
+    detectTerminator(codes('1*2!3*4!'), after(3)),
+    detectTerminator(codes('[POW1][INP2]'), after(5)),
+    detectTerminator(codes('ABC')),
+  ], ['CR', 'LF', 'CRLF', 'ETX', '#', '!', ']', null], 'ascii: detectTerminator for each kind, none for plain text');
+  // CR not always followed by LF reads as CR; a printable mark without a pause after it is no terminator.
+  assert.deepEqual([detectTerminator(codes('A\r\nB\rC\r')), detectTerminator(codes('1*2!3*4!x')), detectTerminator(codes('O1#P50#'))],
+    ['CR', null, null], 'ascii: CRLF only when every CR has its LF; # and ! only before a pause or the end');
+  checks += 2;
+
+  // Timed lines: each string sent back to back at 9600 8N1 from t0.
+  const BYTE = 10 / 9600;
+  const tx = (line: string, t0: number, s: string): SerialByte[] => codes(s).map((value, i) => ({ t: t0 + i * BYTE, value, line }));
+  const endOf = (t0: number, s: string) => t0 + s.length * BYTE;
+  const join = (...v: SerialByte[][]) => v.flat().sort((a, b) => a.t - b.t);
+
+  // The override beats detection: '!' commands sent back to back with no pause read as one
+  // unterminated line, the user's '!' cuts them.
+  const burst = tx('CH1', 0, '1*2!3*4!');
+  assert.deepEqual([parseAscii(burst).map((p) => [p.name, p.check, p.err]), parseAscii(burst, 9600, '!').map((p) => [p.name, p.check])],
+    [[['1*2!3*4!', 'bad', 'no terminator']], [['1*2!', 'none'], ['3*4!', 'none']]], 'ascii: the terminator override beats detection');
+  // Non-printables shown as <0D>; a control byte mid-line, or a framing error, makes the line bad.
+  const bell = parseAscii(join(tx('CH1', 0, 'A\x07B\r'), tx('CH1', 0.5, 'OK\r')));
+  const fe = tx('CH1', 0, 'PWR\r'); fe[1].err = 'framing';
+  const par = tx('CH1', 0, 'PWR\r'); par[2].err = 'parity';
+  assert.deepEqual([showBytes([0x41, 0x0D, 0x0A, 0x7F]), bell.map((p) => [p.detail, p.check, p.err]), parseAscii(join(fe, tx('CH1', 0.5, 'X\r')))[0].err, parseAscii(par)[0].check],
+    ['A<0D><0A><7F>', [['A<07>B<0D>', 'bad', 'control byte <07> at byte 2'], ['OK<0D>', 'none', undefined]], 'framing error at byte 2', 'bad'], 'ascii: <0D> display, control byte and line errors are bad');
+  checks += 2;
+
+  // Pairing. 'B' is the controller (it speaks after the pauses), 'A' the device: the line name does
+  // not decide. PWR ON answered 5 ms after its end, INPUT 3 never, PWR? answered 30 ms after.
+  const talk = join(
+    tx('B', 0, 'PWR ON\r'), tx('A', endOf(0, 'PWR ON\r') + 0.005, 'PWR=1\r\n'),
+    tx('B', 0.3, 'INPUT 3\r'),
+    tx('B', 2.0, 'PWR?\r'), tx('A', endOf(2.0, 'PWR?\r') + 0.030, 'PWR=1\r\n'),
+  );
+  const ps = parseAscii(talk);
+  assert.deepEqual(ps.map((p) => [p.line, p.kind, p.name, p.check]),
+    [['B', 'command', 'PWR ON', 'none'], ['A', 'reply', 'PWR=1', 'none'], ['B', 'command', 'INPUT 3', 'none'], ['B', 'command', 'PWR?', 'none'], ['A', 'reply', 'PWR=1', 'none']], 'ascii: the controller is the wire that speaks after the pauses');
+  const near = (a: number | null, b: number) => a !== null && Math.abs(a - b) < 1e-9;
+  const tm = asciiPairing(ps, talk);
+  assert.deepEqual(tm.pairs.map((p) => [p.cmd.name, p.reply?.name ?? null, p.state]), [['PWR ON', 'PWR=1', 'answered'], ['INPUT 3', null, 'unanswered'], ['PWR?', 'PWR=1', 'answered']], 'ascii pairing: commands with their replies, past 1 s unanswered');
+  assert.ok(near(tm.pairs[0].replyS, 0.005) && near(tm.pairs[2].replyS, 0.030), 'ascii pairing: reply time from the command end');
+  assert.deepEqual([ASCII_REPLY_S, tm.packets.filter((p) => /no reply within 1000 ms/.test(p.info ?? '')).map((p) => p.name)], [1, ['INPUT 3']], 'ascii pairing: the unanswered command is marked in the packet table');
+  // A custom timeout of 20 ms: the 30 ms reply is late, its command unanswered; the reply pairs with nothing.
+  const tight = asciiPairing(ps, talk, { replyS: 0.020 });
+  assert.deepEqual(tight.pairs.map((p) => p.state), ['answered', 'unanswered', 'unanswered'], 'ascii pairing: a custom reply timeout');
+  // The capture ends 200 ms after a command: pending, not unanswered.
+  const cut = join(talk, tx('B', 3.0, 'MUTE\r'));
+  assert.deepEqual(asciiPairing(parseAscii(cut), cut).pairs.at(-1)!.state, 'pending', 'ascii pairing: a command the capture ended on is pending');
+  // One wire alone has no controller: its lines are data, nothing is paired.
+  assert.deepEqual([controllerLine([{ line: 'A', t: 0, end: 1 }]), parseAscii(tx('CH1', 0, 'X\r'))[0].kind], [null, 'data'], 'ascii: one wire has no controller');
+  checks += 7;
+
+  // The command table: shapes with digits collapsed, distinct reply shapes, min/max reply time.
+  assert.deepEqual([collapseDigits('1*2!'), collapseDigits('3*4!'), collapseDigits('Ver 1.23.0004')], ['#*#!', '#*#!', 'Ver #.#.#'], 'ascii: collapseDigits');
+  const table = asciiCommandTable(tm.pairs);
+  assert.deepEqual(table.map((r) => [r.pattern, r.count, r.replies, r.unanswered]), [['INPUT #', 1, [], 1], ['PWR ON', 1, ['PWR=#'], 0], ['PWR?', 1, ['PWR=#'], 0]], 'ascii table: rows');
+  assert.ok(near(table[1].minReplyMs, 5) && near(table[1].maxReplyMs, 5) && table[0].minReplyMs === null, 'ascii table: reply times in ms');
+  // Many different replies to one poll keep the first REPLIES_MAX shapes.
+  const poll = join(...Array.from({ length: 8 }, (_, k) => [tx('B', k, 'ST\r'), tx('A', endOf(k, 'ST\r') + 0.01 + k * 0.001, `${'x'.repeat(k + 1)}\r`)]).flat());
+  const pollRow = asciiCommandTable(asciiPairing(parseAscii(poll), poll).pairs)[0];
+  assert.deepEqual([pollRow.count, pollRow.replies.length, REPLIES_MAX], [8, 5, 5], 'ascii table: replies capped');
+  assert.ok(near(pollRow.minReplyMs, 10) && near(pollRow.maxReplyMs, 17), 'ascii table: min and max over the pairs');
+  assert.deepEqual([parseReplyMs('250', 1000), parseReplyMs('x', 1000), parseReplyMs('1', 1000), parseReplyMs('', 700)], [250, 1000, 10, 700], 'ascii: reply timeout field');
+  checks += 6;
+
+  // The bundled example: ASCII first; 1*2! three times as one shape, Q unanswered.
+  const ex = exOf('ascii-switcher.json'), exPs = parseAscii(ex);
+  const exId = identifyProtocol(ex, 9600);
+  assert.deepEqual([exId.verdict, exId.candidates[0].id, exId.candidates[0].reason], ['ok', 'ascii', '76 of 76 bytes in 9 terminated ASCII line (RS-232) telegrams'], 'ascii identify: the example ranks ASCII first');
+  const exRows = asciiCommandTable(asciiPairing(exPs, ex).pairs);
+  assert.deepEqual(exRows.map((r) => [r.pattern, r.count, r.replies, r.unanswered]), [['#*#!', 3, ['Out# In# All'], 0], ['Q', 1, [], 1], ['V', 1, ['Ver #.#.#'], 0]], 'ascii example: command table');
+  // ASCII inside a specific protocol never outranks it: Panasonic PTZ ('#' commands, STX/ETX
+  // replies) and TSL 5.0 (DLE/STX framed, binary header around the text).
+  assert.equal(identifyProtocol(exOf('panasonic-ptz.json')).candidates[0].id, 'panaptz', 'ascii identify: Panasonic PTZ stays first');
+  const tsl5 = (index: number, text: string) => {
+    const t = codes(text);
+    return hexOf([0xFE, 0x02, 10 + t.length, 0, 0, 0, 0, 0, index, 0, 0xC9, 0, t.length, 0, ...t]);
+  };
+  const tslHex = [tsl5(1, 'CAM 1 PREVIEW'), tsl5(2, 'CAM 2 PROGRAM'), tsl5(3, 'VT 1'), tsl5(1, 'CAM 1 PREVIEW')].join(' | ');
+  const tslBytes = (() => { const r = parseHex(tslHex); assert.ok('bytes' in r); return r.bytes; })();
+  assert.deepEqual([parseTsl5(tslBytes).every((p) => p.check === 'ok'), identifyProtocol(tslBytes).candidates[0].id, asciiPlausible(tslBytes)], [true, 'tsl5', false], 'ascii identify: TSL 5.0 stays first, its binary header fails the text gate');
+  // Binary with a stray 0D reads as no text; packets survive JSON.
+  assert.equal(asciiPlausible(tx('CH1', 0, '\x81\x01\x04\x00\x02\xFF\r')), false, 'ascii: binary is not plausible text');
+  assert.deepEqual(JSON.parse(JSON.stringify(exPs)), exPs, 'ascii: packets are JSON-serialisable');
   checks += 6;
 }
 

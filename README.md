@@ -77,7 +77,7 @@ install, no backend. Your data never leaves your machine.
   A/B swapped, the measured and neighbouring baud rates and the usual framings, and says what to
   change ("Baud is 38400, not 9600"), with Apply. Saved captures hold bytes, not volts, so they cannot be re-decoded.
 - **Read the bytes as studio protocols**: Sony 9-pin, VISCA, Pelco-D, Pelco-P, TSL UMD 3.1/4.0/5.0,
-  Probel SW-P-08, Panasonic PTZ (AW-HE/AW-UE, RS-422), Sony LANC (Control-L) and DMX512/RDM, with named commands, checksum OK/bad and a 512-slot DMX grid that marks changed
+  Probel SW-P-08, Panasonic PTZ (AW-HE/AW-UE, RS-422), Sony LANC (Control-L), ASCII lines (RS-232) and DMX512/RDM, with named commands, checksum OK/bad and a 512-slot DMX grid that marks changed
   slots; click up to 8 slots (or 16-bit coarse/fine pairs) to plot them over time with spikes, ±1
   jitter and split 16-bit values flagged. Sony 9-pin Status Data replies read as deck state (play, record, servo lock, ...), and
   reply times and byte gaps are checked against the 9 ms / 10 ms protocol limits. Each reply is
@@ -107,12 +107,16 @@ install, no backend. Your data never leaves your machine.
   frames are cut at the sync gap and read bit-complemented (the bus inverts its data bits): commands
   (zoom tele/wide with speed, focus, iris, REC start/stop, transport) and camera status (tape/record
   state, counter, real-time counter) fill a table with the field rate measured from the frame period
-  and a finding for any command held for fewer than 5 frames. A Pelco-P
+  and a finding for any command held for fewer than 5 frames. ASCII lines (Extron SIS, projector and
+  display RS-232) are cut at the terminator found per wire (CR, LF, CRLF, ETX, `#`, `!`, `]`, or one
+  you pick), each command is paired with its reply and its reply time, and a command table groups
+  them by shape (`1*2!` and `3*4!` are `#*#!`) with unanswered commands in red. A Pelco-P
   stream opened as Pelco-D gets a hint and a one-click switch. **Identify** scores every decoder
   on the captured bytes and ranks the likely protocols, with a note when the line rate looks wrong.
   Paste hex to try it without a device, or **save a capture** with its byte times and open it
   again later: every timing check runs offline. **Work offline** on the connect screen opens the
-  Protocol panel, saved captures and the [`examples/`](examples/) without a device.
+  Protocol panel, saved captures and the [`examples/`](examples/) without a device
+  (`ascii-switcher.json`: Extron-style ties, a version query and one unanswered command).
 - **A workbench for undocumented links:** telegram lengths, a field map per shape, a checksum
   hunter (sums, XOR, CRCs) and request/reply latency, exported as JSON or CSV. An A/B diff of two
   captures shows which telegram a button press adds or changes.
