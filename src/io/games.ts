@@ -4,10 +4,13 @@
 import type { Asset } from '../firmware/image';
 import { sha256Hex } from '../firmware/image';
 import type { Model } from '../device';
-import { expectedCoreSha, parseShaSums, retroGoImageName, type Entry } from '../games/library';
+import { expectedCoreSha, parseShaSums, retroGoImageName, type Build, type Entry, type RetroGoSource } from '../games/library';
 import type { FwPreset } from '../store';
 
-export type GamesRelease = { tag: string; name: string; published_at: string; html_url: string; assets: Asset[] };
+type GamesRelease = { source: RetroGoSource; tag: string; name: string; published_at: string; html_url: string; prerelease: boolean; assets: Asset[] };
+export type GamesBuild = Build<GamesRelease>;
+// Both sources' releases; errors: a source whose list failed, with why (an empty list is no error).
+type Listing = { releases: GamesRelease[]; errors: Partial<Record<RetroGoSource, string>> };
 type DriveEntry = Entry & { dir: boolean };
 export type Drive = {
   volume: string;
@@ -19,11 +22,11 @@ type CopyResult = { dir: string; files: number; bytes: number };
 
 // What electron/preload.cjs exposes; absent in the browser / PWA build.
 type GamesBridge = {
-  release(): Promise<GamesRelease>;
-  download(name: string): Promise<Uint8Array>;
+  releases(): Promise<Listing>;
+  download(source: RetroGoSource, tag: string, name: string): Promise<Uint8Array>;
   drive(): Promise<Drive | null>;
   addFiles(kind: 'roms' | 'bios'): Promise<AddResult>;
-  installCore(name: string, bytes: Uint8Array): Promise<{ name: string; size: number }>;
+  installCore(source: RetroGoSource, tag: string, name: string, bytes: Uint8Array): Promise<{ name: string; size: number }>;
   backup(): Promise<CopyResult | null>;
   restore(): Promise<CopyResult | null>;
 };
@@ -32,12 +35,13 @@ declare global {
 }
 export const gamesBridge = (): GamesBridge | undefined => globalThis.window?.openoscGames;
 
-let sums: { tag: string; map: Map<string, string> } | null = null; // SHA256SUMS of the release, once
+let sums: { key: string; map: Map<string, string> } | null = null; // SHA256SUMS of the release, once
 
 async function shaSums(rel: GamesRelease) {
-  if (sums?.tag !== rel.tag) {
-    const bytes = await gamesBridge()!.download('SHA256SUMS');
-    sums = { tag: rel.tag, map: parseShaSums(new TextDecoder().decode(bytes)) };
+  const key = `${rel.source} ${rel.tag}`;
+  if (sums?.key !== key) {
+    const bytes = await gamesBridge()!.download(rel.source, rel.tag, 'SHA256SUMS');
+    sums = { key, map: parseShaSums(new TextDecoder().decode(bytes)) };
   }
   return sums.map;
 }
@@ -49,17 +53,21 @@ export async function installCore(rel: GamesRelease, id: string) {
   if (!asset) throw new Error(`${rel.tag} has no ${id}.rgc`);
   const want = expectedCoreSha(await shaSums(rel), asset);
   if ('error' in want) throw new Error(want.error);
-  const bytes = new Uint8Array(await gamesBridge()!.download(asset.name));
+  const bytes = new Uint8Array(await gamesBridge()!.download(rel.source, rel.tag, asset.name));
   if ((await sha256Hex(bytes)) !== want.sha) throw new Error(`SHA-256 of ${asset.name} does not match the release`);
-  return gamesBridge()!.installCore(asset.name, bytes);
+  return gamesBridge()!.installCore(rel.source, rel.tag, asset.name, bytes);
 }
 
 // The combined image for `model`, checked against SHA256SUMS and GitHub's digest like a core. A mismatch
 // is not thrown but handed on: the firmware dialog shows it as a blocker next to the image's own checks.
-export async function downloadImage(rel: GamesRelease, model: Model): Promise<FwPreset> {
+// The preset names the build, so the firmware dialog can remember it for the device once installed.
+export async function downloadImage(rel: GamesBuild, model: Model): Promise<FwPreset> {
   const name = retroGoImageName(model), asset = rel.assets.find((a) => a.name === name);
   if (!asset) throw new Error(`${rel.tag} has no ${name}`);
   const want = expectedCoreSha(await shaSums(rel), asset);
-  const bytes = new Uint8Array(await gamesBridge()!.download(name));
-  return { name, bytes, sha: { want: 'sha' in want ? want.sha : null, got: await sha256Hex(bytes) }, error: 'error' in want ? want.error : undefined, origin: rel.name };
+  const bytes = new Uint8Array(await gamesBridge()!.download(rel.source, rel.tag, name));
+  return {
+    name, bytes, sha: { want: 'sha' in want ? want.sha : null, got: await sha256Hex(bytes) }, error: 'error' in want ? want.error : undefined,
+    origin: rel.name, retroGo: { source: rel.source, tag: rel.tag, openosc: rel.openosc },
+  };
 }

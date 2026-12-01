@@ -70,10 +70,10 @@ import { HARMONIC_NOTE, harmonics, minPeriods } from '../src/analysis/harmonics.
 import { decodeLtc, LTC_NOTE } from '../src/analysis/ltc.ts';
 import { ripple, RIPPLE_AC_HINT } from '../src/analysis/ripple.ts';
 import { assess, BOARD_IDS, crc32, defaultRelease, deviceName, errCode, expectedSha, parseImage, parseShaBlock, parseUplEnd, pickAsset, runsImage, sha256Hex, updatePath, uploadLine, uploadPlan, uplError, type Release } from '../src/firmware/image.ts';
-import { CHANNEL_KEY, CHANNELS, channelReleases, defaultFor, installedBuild, installRecord, loadChannel, loadInstall, parseLzTag, recoveryAsset, saveChannel, saveInstall } from '../src/firmware/channels.ts';
-import { REPOS, repoOf } from '../electron/firmware-repos.cjs';
+import { CHANNEL_KEY, CHANNELS, channelReleases, defaultFor, installedBuild, installRecord, KEYLESS_SINCE, keylessRelease, loadChannel, loadInstall, parseLzTag, recoveryAsset, saveChannel, saveInstall } from '../src/firmware/channels.ts';
+import { allowedUrl, REPOS, repoOf, RETROGO_REPOS, retroGoRepoOf } from '../electron/firmware-repos.cjs';
 import { catQuery, dataQuery, delCmd, fileKind, fmtBytes, nextStart, parseCatalog, parseDeviceScopeCsv, parseSessionCsv, skippedName, type Catalog } from '../src/files.ts';
-import { BIOS, biosCheck, CORE_MAX, CORES, coresFor, destPath, expectedCoreSha, libraryStatus, parseShaSums, retroGoImageName, romFiles, romProblems, ROM_MAX, safeGameName } from '../src/games/library.ts';
+import { BIOS, biosCheck, CORE_MAX, CORES, coresFor, destPath, expectedCoreSha, libraryStatus, parseShaSums, retroGoImageName, romFiles, romProblems, ROM_MAX, safeGameName, loadRetroGo, parseRetroGoTag, pickBuild, retroGoBuilds, retroGoState, saveRetroGo } from '../src/games/library.ts';
 import { argText, asProtocol, choiceEdits, choiceOf, choiceProtocol, DEC_CHOICES, DEC_DEFAULTS, FIELDS, RS422_HINT, parseFieldInput, parseSetupReplies, PRESETS, presetEdits, presetForProtocol, probeSupports, SETUP_ARGS, setupCommands, setupError, setupFromArgs, setupQueries, shownFields, validateSetup, type DecSettings } from '../src/decode/setup.ts';
 import { junctionWindow, tcCelsius, tcEmf, tcOf } from '../src/thermocouple.ts';
 import { measuredAs } from '../src/dmmlog.ts';
@@ -4960,6 +4960,71 @@ function exOf(name: string) {
   assert.match(fixText(cfg, { inverted: true }, undefined, false), /^The probe is on the B \(−\) wire, or the line is inverted: .*RS-422: probe A \(\+\) against ground/, 'fixText single-ended');
   assert.match(fixText(cfg, { inverted: true }), /^Data\+ and Data− are swapped/, 'fixText pair (default)');
   checks += 21;
+}
+
+// --- Retro-Go builds from both sources (issue #89): bve's and the user's fork, the one for the device's
+// firmware offered first; the download allowlist names exactly the four repos ---
+{
+  assert.deepEqual(Object.values(RETROGO_REPOS), ['bve/OpenOSC-RetroGo', 'larszu/OpenOSC-RetroGo'], 'RETROGO_REPOS');
+  assert.equal(retroGoRepoOf('lz'), 'larszu/OpenOSC-RetroGo', 'retroGoRepoOf lz');
+  for (const bad of ['evil', '__proto__', '', undefined]) assert.throws(() => retroGoRepoOf(bad as string), /unknown Retro-Go source/, `retroGoRepoOf refuses ${String(bad)}`);
+  for (const ok of [
+    'https://api.github.com/repos/larszu/OpenOSC-RetroGo/releases?per_page=30',
+    'https://api.github.com/repos/bve/OpenOSC-RetroGo/releases?per_page=30',
+    'https://github.com/larszu/OpenOSC-RetroGo/releases/download/lz-openosc-v0.22.5-retrogo-v0.3.0/gb.rgc',
+    'https://github.com/bve/OpenOSC/releases/download/v0.22.15/OpenOSC-Firmware-ZT703S-v0.22.15.OSC',
+    'https://api.github.com/repos/larszu/OpenOSC/releases?per_page=30',
+    'https://release-assets.githubusercontent.com/github-production-release-asset/1/abc?sig=x',
+  ]) assert.equal(allowedUrl(ok), true, `allowedUrl: ${ok}`);
+  for (const bad of [
+    'https://github.com/evil/OpenOSC-RetroGo/releases/download/x/gb.rgc', 'https://api.github.com/repos/larszu/OpenOSC-RetroGoX/releases',
+    'https://api.github.com/repos/larszu/OpenOSC-RetroGo/../../evil/x/releases', 'http://github.com/larszu/OpenOSC-RetroGo/releases/download/a/b',
+    'https://user@github.com/larszu/OpenOSC-RetroGo/releases/download/a/b', 'https://github.com/larszu/OpenOSC-RetroGo/archive/main.zip',
+    'https://example.com/larszu/OpenOSC-RetroGo/releases/', 'not a url',
+  ]) assert.equal(allowedUrl(bad), false, `allowedUrl refuses ${bad}`);
+  checks += 20;
+
+  assert.deepEqual(parseRetroGoTag('openosc-v0.21.19-retrogo-v0.3.0'), { openosc: '0.21.19', retrogo: '0.3.0', fork: false }, 'parseRetroGoTag bve');
+  assert.deepEqual(parseRetroGoTag('lz-openosc-v0.22.5-retrogo-v0.3.0'), { openosc: '0.22.5', retrogo: '0.3.0', fork: true }, 'parseRetroGoTag fork');
+  assert.equal(parseRetroGoTag('v0.22.5'), null, 'parseRetroGoTag: a plain firmware tag');
+  const rel = (source: 'official' | 'lz', tag: string) => ({ source, tag });
+  const builds = retroGoBuilds([
+    rel('official', 'openosc-v0.21.18-retrogo-v0.3.0'), rel('lz', 'lz-openosc-v0.22.5-retrogo-v0.3.0'), rel('official', 'openosc-v0.21.19-retrogo-v0.3.0'),
+    rel('lz', 'openosc-v0.21.19-retrogo-v0.3.0'), // a mirror of bve's tag in the fork: not the fork's build
+    rel('official', 'lz-openosc-v0.22.9-retrogo-v0.3.0'), // a fork tag in bve's repo: not taken
+    rel('lz', 'lz-openosc-v0.21.19-retrogo-v0.3.1'), rel('official', 'openosc-v0.21.10-retrogo-v0.3.0'), rel('lz', 'notes'),
+  ]);
+  assert.deepEqual(builds.map((b) => `${b.source} ${b.openosc}/${b.retrogo}`), ['lz 0.22.5/0.3.0', 'official 0.21.19/0.3.0', 'lz 0.21.19/0.3.1', 'official 0.21.18/0.3.0', 'official 0.21.10/0.3.0'], 'retroGoBuilds: newest OpenOSC first, bve before the fork on a tie');
+  assert.deepEqual(retroGoBuilds([]), [], 'retroGoBuilds: no releases (the fork before its first build)');
+  const pick = (fw: string | undefined) => { const p = pickBuild(builds, fw); return p && `${p.build.source} ${p.build.openosc} ${p.match}`; };
+  assert.equal(pick('0.22.5'), 'lz 0.22.5 true', 'pickBuild: the fork has the device version');
+  assert.equal(pick('0.21.19'), 'official 0.21.19 true', 'pickBuild: both have it, bve first');
+  assert.equal(pick('0.22.15'), 'lz 0.22.5 false', 'pickBuild: none for the device, the newest');
+  assert.equal(pick(undefined), 'lz 0.22.5 false', 'pickBuild: no device, the newest');
+  assert.equal(pickBuild([], '0.22.5'), null, 'pickBuild: nothing published');
+  checks += 9;
+
+  const rec = { source: 'lz' as const, tag: 'lz-openosc-v0.22.5-retrogo-v0.3.0', openosc: '0.22.5' };
+  assert.equal(retroGoState(rec, { serial: 'S', fw: '0.22.5' }), 'match', 'retroGoState: still that version');
+  assert.equal(retroGoState(rec, { serial: 'S', fw: '0.22.15' }), 'replaced', 'retroGoState: another firmware since');
+  assert.equal(retroGoState(null, { serial: 'S', fw: '0.22.5' }), 'unknown', 'retroGoState: nothing recorded');
+  const mem = new Map<string, string>();
+  const prior = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', { value: { getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => void mem.set(k, v) }, configurable: true, writable: true });
+  saveRetroGo('S1', rec);
+  assert.deepEqual([loadRetroGo('S1'), loadRetroGo('S2')], [rec, null], 'saveRetroGo/loadRetroGo: per serial');
+  saveRetroGo('S1', null);
+  assert.equal(loadRetroGo('S1'), null, 'saveRetroGo null: forgotten');
+  mem.set('lz-openosc-desk.retrogo-installs', '{"S1":{"source":"evil","tag":"x","openosc":"1"}}');
+  assert.equal(loadRetroGo('S1'), null, 'loadRetroGo: a record of an unknown source is ignored');
+  if (prior) Object.defineProperty(globalThis, 'localStorage', prior); else delete (globalThis as { localStorage?: unknown }).localStorage;
+  checks += 6;
+
+  // Keyless update is upstream (bve/OpenOSC PR #148): official from 0.22.8, every LZ build.
+  assert.equal(KEYLESS_SINCE, '0.22.8', 'KEYLESS_SINCE');
+  assert.deepEqual(['v0.22.7', 'v0.22.8', 'v0.22.15', 'v0.21.19', 'v1.0.0', 'nightly'].map((t) => keylessRelease('official', t)), [false, true, true, false, true, false], 'keylessRelease official');
+  assert.deepEqual(['lz-v0.22.15-64029f5', 'v0.22.15'].map((t) => keylessRelease('lz', t)), [true, false], 'keylessRelease lz: its own tags only');
+  checks += 3;
 }
 
 console.log(`check-logic: ${checks} checks passed`);

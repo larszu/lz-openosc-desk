@@ -1,7 +1,7 @@
-// Games mode (issue #89), the parts a sandboxed renderer cannot do: the bve/OpenOSC-RetroGo release
-// and its core downloads, and the Retro-Go library on the Recovery USB drive (openosc/games). Every file
+// Games mode (issue #89), the parts a sandboxed renderer cannot do: the Retro-Go builds of
+// bve/OpenOSC-RetroGo and of the user's fork larszu/OpenOSC-RetroGo, their core and image downloads, and the Retro-Go library on the Recovery USB drive (openosc/games). Every file
 // main writes is checked here against electron/games-library.json, the same tables the view shows
-// (src/games/library.ts): the renderer names a release asset or a kind, never a URL or a path.
+// (src/games/library.ts): the renderer names a source, a tag and an asset, or a kind, never a URL or a path.
 // ROMs and BIOS only ever come from the user's own files: nothing here downloads or links them.
 const { ipcMain, dialog, BrowserWindow } = require('electron');
 const crypto = require('node:crypto');
@@ -9,10 +9,10 @@ const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const { get, volumes, listDir } = require('./firmware.cjs');
+const { RETROGO_REPOS, retroGoRepoOf } = require('./firmware-repos.cjs');
 const LIB = require('./games-library.json');
 
-const REPO = 'bve/OpenOSC-RetroGo';
-const LATEST = `https://api.github.com/repos/${REPO}/releases/latest`;
+const releasesUrl = (source) => `https://api.github.com/repos/${retroGoRepoOf(source)}/releases?per_page=30`;
 const MAX_JSON = 4 << 20;
 const MAX_SUMS = 64 << 10;
 const MAX_IMAGE = 4 << 20; // as electron/firmware.cjs: an .osc is ~1.5 MB
@@ -26,28 +26,41 @@ const KINDS = ['cores', 'roms', 'bios', 'saves', 'controls'];
 const safeName = (n) => typeof n === 'string' && n.length <= LIB.nameMax && NAME.test(n);
 const extOf = (n) => { const i = n.lastIndexOf('.'); return i < 0 ? '' : n.slice(i).toLowerCase(); };
 
-// ---------------------------------------------------------------- the release
-let latest = null; // games:download takes asset names from this listing only
+// ---------------------------------------------------------------- the releases
+// source → tag → its assets, from the last listing: games:download takes names from these only.
+const listed = new Map();
 
-async function release() {
-  const r = JSON.parse((await get(LATEST, MAX_JSON, 'application/vnd.github+json')).toString('utf8'));
-  latest = {
-    tag: r.tag_name, name: r.name || r.tag_name, published_at: r.published_at, html_url: r.html_url,
+async function listSource(source) {
+  const list = JSON.parse((await get(releasesUrl(source), MAX_JSON, 'application/vnd.github+json')).toString('utf8'));
+  const out = (Array.isArray(list) ? list : []).filter((r) => !r.draft).map((r) => ({
+    source, tag: r.tag_name, name: r.name || r.tag_name, published_at: r.published_at, html_url: r.html_url, prerelease: !!r.prerelease,
     assets: (r.assets || []).map((a) => ({ name: a.name, size: a.size, digest: a.digest ?? null, browser_download_url: a.browser_download_url })),
-  };
-  return latest;
+  }));
+  listed.set(source, new Map(out.map((r) => [r.tag, r.assets])));
+  return out;
 }
 
-const assetNamed = (name) => latest?.assets.find((a) => a.name === name) ?? null;
+// Every release of both sources; a source that fails (or has none yet) leaves its list empty and says why.
+async function releases() {
+  const sources = Object.keys(RETROGO_REPOS);
+  const got = await Promise.allSettled(sources.map(listSource));
+  return {
+    releases: got.flatMap((g) => (g.status === 'fulfilled' ? g.value : [])),
+    errors: Object.fromEntries(got.flatMap((g, i) => (g.status === 'rejected' ? [[sources[i], String(g.reason?.message ?? g.reason)]] : []))),
+  };
+}
+
+const assetOf = (source, tag, name) => listed.get(source)?.get(tag)?.find((a) => a.name === name) ?? null;
 
 // A core (.rgc), SHA256SUMS or the combined firmware image (the renderer checks it and hands it to the
 // firmware dialog); the cap is the size the release lists, never above the hard ceiling of its kind.
-async function download(name) {
-  if (!latest) await release();
-  const a = assetNamed(String(name));
+async function download(source, tag, name) {
+  retroGoRepoOf(source);
+  if (!listed.has(source)) await listSource(source);
+  const a = assetOf(source, tag, String(name));
   const core = /^[a-z0-9]+\.rgc$/.test(a?.name ?? '') && CORE_IDS.has(a.name.slice(0, -4));
   const image = /^openosc-retro-go-zt70[36]s\.osc$/.test(a?.name ?? '');
-  if (!a || !(core || image || a.name === 'SHA256SUMS')) throw new Error(`${name} is not a core or image of ${latest.tag}`);
+  if (!a || !(core || image || a.name === 'SHA256SUMS')) throw new Error(`${name} is not a core or image of ${tag}`);
   const cap = core ? LIB.coreMax : image ? MAX_IMAGE : MAX_SUMS;
   if (a.size > cap) throw new Error(`${a.name} is larger than ${cap} bytes`);
   const bytes = await get(a.browser_download_url, a.size, 'application/octet-stream');
@@ -103,11 +116,12 @@ async function writeChecked(dir, name, bytes) {
   if (Buffer.compare(await fsp.readFile(dest), bytes) !== 0) throw new Error(`read-back of ${name} differs`);
 }
 
-async function installCore(name, bytes) {
+async function installCore(source, tag, name, bytes) {
   const id = /^([a-z0-9]+)\.rgc$/.exec(String(name))?.[1];
   if (!id || !CORE_IDS.has(id)) throw new Error(`${name} is not a Retro-Go core`);
   if (!(bytes instanceof Uint8Array) || !bytes.length) throw new Error('no core to copy');
-  const a = assetNamed(name);
+  const a = assetOf(source, tag, name);
+  if (!a) throw new Error(`${name} is not a core of ${tag}`);
   if (bytes.length > Math.min(a?.size ?? LIB.coreMax, LIB.coreMax)) throw new Error(`${name} is larger than the release lists`);
   // The renderer compared SHA256SUMS and the digest; GitHub's digest is checked here once more.
   const want = a?.digest?.match(/^sha256:([0-9a-f]{64})$/i)?.[1].toLowerCase();
@@ -187,11 +201,11 @@ async function restore(event) {
 }
 
 function registerGames() {
-  ipcMain.handle('games:release', () => release());
-  ipcMain.handle('games:download', (_e, name) => download(name));
+  ipcMain.handle('games:releases', () => releases());
+  ipcMain.handle('games:download', (_e, source, tag, name) => download(source, tag, name));
   ipcMain.handle('games:drive', () => drive());
   ipcMain.handle('games:addFiles', (e, kind) => addFiles(e, kind));
-  ipcMain.handle('games:installCore', (_e, name, bytes) => installCore(name, bytes));
+  ipcMain.handle('games:installCore', (_e, source, tag, name, bytes) => installCore(source, tag, name, bytes));
   ipcMain.handle('games:backup', (e) => backup(e));
   ipcMain.handle('games:restore', (e) => restore(e));
 }

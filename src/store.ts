@@ -57,7 +57,8 @@ export const NO_TRIG: Trig = { key: '', start: null, stop: null, repeat: false }
 // `dmm` / `scope` / `gen` settings into SCPI (diff-based, see io.ts sync()).
 // A downloaded image handed to the firmware dialog (the Retro-Go build, views/Games.tsx). The dialog
 // still runs every check (assess) on it; `sha` is the published SHA-256 and the one of the bytes.
-export type FwPreset = { name: string; bytes: Uint8Array; sha: { want: string | null; got: string }; error?: string; origin: string };
+// retroGo: the Retro-Go build it is (Games dialog), remembered for the device once installed.
+export type FwPreset = { name: string; bytes: Uint8Array; sha: { want: string | null; got: string }; error?: string; origin: string; retroGo?: { source: 'official' | 'lz'; tag: string; openosc: string } };
 
 export type State = {
   link: LinkState;
