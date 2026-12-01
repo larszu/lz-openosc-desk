@@ -14,7 +14,7 @@ import { parsePrefs } from '../src/prefs.ts';
 import { decimate, flushPlan, Recording, REC_MAX } from '../src/recording.ts';
 import { csvBaud, decodeStreams, eventBytes, lineRoles, parseDecodeCsv, parseDecodeResult, saveState } from '../src/decode/devcsv.ts';
 import { dmxBreaks, dmxTiming, pairLevels, phyCheck, phyValue, serialLine, type PhyRow } from '../src/decode/phy.ts';
-import { autoBaud, autoLevels, decodeLine, decodeUart, differential, fmtByte, levels, lineSources, samplesPerBit, slowNote, type UartCfg } from '../src/decode/uart.ts';
+import { autoBaud, autoLevels, decodeLine, decodeUart, differential, fmtByte, LINE_CHOICES, lineChoice, lineMode, levels, lineSources, samplesPerBit, slowNote, type UartCfg } from '../src/decode/uart.ts';
 import { diagnoseWiring, fixText, needsDiagnosis } from '../src/decode/diagnose.ts';
 import type { SerialByte } from '../src/decode/bytes.ts';
 import type { Packet } from '../src/protocol/types.ts';
@@ -74,7 +74,7 @@ import { CHANNEL_KEY, CHANNELS, channelReleases, defaultFor, installedBuild, ins
 import { REPOS, repoOf } from '../electron/firmware-repos.cjs';
 import { catQuery, dataQuery, delCmd, fileKind, fmtBytes, nextStart, parseCatalog, parseDeviceScopeCsv, parseSessionCsv, skippedName, type Catalog } from '../src/files.ts';
 import { BIOS, biosCheck, CORE_MAX, CORES, coresFor, destPath, expectedCoreSha, libraryStatus, parseShaSums, retroGoImageName, romFiles, romProblems, ROM_MAX, safeGameName } from '../src/games/library.ts';
-import { argText, asProtocol, DEC_DEFAULTS, FIELDS, parseFieldInput, parseSetupReplies, PRESETS, presetEdits, presetForProtocol, probeSupports, SETUP_ARGS, setupCommands, setupError, setupFromArgs, setupQueries, shownFields, validateSetup, type DecSettings } from '../src/decode/setup.ts';
+import { argText, asProtocol, choiceEdits, choiceOf, choiceProtocol, DEC_CHOICES, DEC_DEFAULTS, FIELDS, RS422_HINT, parseFieldInput, parseSetupReplies, PRESETS, presetEdits, presetForProtocol, probeSupports, SETUP_ARGS, setupCommands, setupError, setupFromArgs, setupQueries, shownFields, validateSetup, type DecSettings } from '../src/decode/setup.ts';
 import { junctionWindow, tcCelsius, tcEmf, tcOf } from '../src/thermocouple.ts';
 import { measuredAs } from '../src/dmmlog.ts';
 
@@ -1076,7 +1076,7 @@ for (const [s, want, what] of [
   assert.ok(needsDiagnosis(viscaLines), 'inverted VISCA read normal needs a diagnosis');
   const dv = diagnoseWiring(src1(viscaInv, 96000), uart, noLv);
   assert.deepEqual([dv?.fix, dv?.protocol?.id, dv?.framingAfter], [{ inverted: true }, 'visca', 0], 'inverted VISCA: fix Inverted on');
-  assert.ok(dv!.text.startsWith('Data+ and Data− are swapped (or the line is inverted): decodes cleanly as VISCA with Inverted on'), dv!.text);
+  assert.ok(dv!.text.startsWith('The probe is on the B (−) wire, or the line is inverted: decodes cleanly as VISCA with Inverted on'), dv!.text); // one wire vs GND
   assert.ok(dv!.framingBefore > dv!.framingAfter || viscaLines[0].errors.break > 0, 'diagnosis improves the decode');
   checks += 3;
 
@@ -1123,7 +1123,7 @@ for (const [s, want, what] of [
   // Both wrong (inverted and a quarter of the rate): the combined candidate; the pass count stays capped.
   const d2 = diagnoseWiring(src1(viscaInv, 96000), plain(cfgOf(2400, '8N1')), noLv);
   assert.deepEqual(d2?.fix, { inverted: true, baud: 9600 }, 'inverted and wrong baud: combined fix');
-  assert.ok(d2!.text.startsWith('Data+ and Data− are swapped (or the line is inverted): decodes cleanly as VISCA with Inverted on; Baud is 9600, not 2400'), d2!.text);
+  assert.ok(d2!.text.startsWith('The probe is on the B (−) wire, or the line is inverted: decodes cleanly as VISCA with Inverted on (RS-422: probe A (+) against ground); Baud is 9600, not 2400'), d2!.text);
   assert.ok(d2!.passes <= 12, `passes ${d2!.passes}`);
   const duplex = [...src1(viscaInv, 96000, 'CH1'), ...src1(viscaInv, 96000, 'CH2')];
   const dd2 = diagnoseWiring(duplex, uart, noLv);
@@ -4467,7 +4467,7 @@ for (const [type, volts, junction, what] of [
   const err = (a: unknown) => { const r = validate('decoder_setup', a); return 'error' in r ? r.error : null; };
   assert.equal(err({ protocol: 'RS485', baud: 49 }), 'baud must be at least 50', 'validate decoder_setup: baud 49 by the schema');
   assert.equal(err({ protocol: 'RS485', stop_bits: 3 }), 'stop_bits must be one of 1, 1.5, 2', 'validate decoder_setup: stop 3 by the schema');
-  assert.equal(err({ protocol: 'OFF' }), `protocol must be one of UART, RS232, RS485, DMX512, I2C, SPI, LIN, CAN, CANFD`, 'validate decoder_setup: OFF is on:false');
+  assert.equal(err({ protocol: 'OFF' }), `protocol must be one of UART, RS232, RS485, DMX512, I2C, SPI, LIN, CAN, RS422, CANFD`, 'validate decoder_setup: OFF is on:false');
   assert.equal(err({ protocol: 'DMX512', parity: 'EVEN' }), 'parity does not apply to DMX512', 'validate decoder_setup: the cross rule');
   assert.equal(err({ preset: 'dmx' }), null, 'validate decoder_setup: a preset alone');
   const tool = CATALOG.find((t) => t.name === 'decoder_setup')!;
@@ -4923,6 +4923,43 @@ function exOf(name: string) {
   assert.equal(xyPair([a, f(1, 7, 5)]), null, 'xyPair: different lengths → none');
   assert.equal(xyPair([{ ...a, lo: a.volts, hi: a.volts }, b]), null, 'xyPair: PEAK buckets → none');
   checks += 5;
+}
+
+// --- RS-422: no decoder of its own in the firmware (bve/OpenOSC docs/DECODER_RS485_DMX512.md, "RS-422"):
+// every choice of it runs the RS-485 decoder on CH1 − CH2, or on the host one pair or each line vs GND ---
+{
+  const ids = DEC_CHOICES.map((c) => c.id);
+  assert.deepEqual(ids.slice(ids.indexOf('RS485'), ids.indexOf('RS485') + 2), ['RS485', 'RS422'], 'decoder choices: RS-422 right after RS-485');
+  assert.deepEqual(DEC_CHOICES.find((c) => c.id === 'RS422')?.label, 'RS-422', 'decoder choices: RS-422 by name');
+  assert.equal(choiceProtocol('RS422'), 'RS485', 'RS-422 runs the RS-485 decoder');
+  assert.deepEqual(choiceEdits('RS422'), { protocol: 'RS485', on: true, rs485Source: 'DIFF', rs485Thr: 0 }, 'RS-422: differential CH1 − CH2, polarity kept');
+  assert.deepEqual(choiceEdits('RS485'), { protocol: 'RS485', on: true }, 'RS-485: its own settings kept (a receiver RO is allowed)');
+  assert.deepEqual([choiceOf('RS485', true), choiceOf('RS485', false), choiceOf('UART', true), choiceOf(null, true)], ['RS422', 'RS485', 'UART', null], 'choiceOf');
+  // Every preset named RS-422 is flagged and sets up the pair.
+  for (const p of PRESETS.filter((x) => /RS-422[,)]/.test(x.label))) {
+    assert.equal(p.rs422, true, `preset ${p.id} is an RS-422 one`);
+    assert.deepEqual([p.protocol, p.values.rs485Source], ['RS485', 'DIFF'], `preset ${p.id}: RS-485 decoder on the pair`);
+  }
+  assert.match(RS422_HINT, /^RS-422 = differential like RS-485; one pair per direction$/, 'the hint');
+  // Agent: protocol RS422 is the RS-485 decoder on the pair, with its framing.
+  const r = setupFromArgs({ protocol: 'RS422', baud: 38400, parity: 'odd' });
+  assert.ok('edits' in r && r.edits.protocol === 'RS485' && r.edits.rs485Source === 'DIFF' && r.edits.baud === 38400 && r.edits.parity === 'ODD', `setupFromArgs RS422: ${JSON.stringify(r)}`);
+  const own = setupFromArgs({ protocol: 'RS422', source: 'chan1' });
+  assert.ok('edits' in own && own.edits.rs485Source === 'CHAN1', 'setupFromArgs RS422: an explicit source wins');
+  assert.ok('edits' in setupFromArgs({ protocol: 'RS422', preset: 'sony9' }), 'an RS-422 preset with protocol RS422 agrees');
+  // Host decode: the line choices onto the sources.
+  assert.deepEqual(LINE_CHOICES.filter((c) => c.rs422).map((c) => [c.id, lineMode(c.id)]), [['rs422-duplex', 'duplex'], ['rs422-pair', 'pair']], 'RS-422: full duplex vs GND, or one pair');
+  assert.equal(lineMode('rs485'), 'pair', 'RS-485 is the pair');
+  assert.deepEqual([lineChoice('duplex'), lineChoice('pair'), lineChoice('CH2'), lineChoice('rs485'), lineChoice('x'), lineChoice(undefined)], ['rs422-duplex', 'rs422-pair', 'CH2', 'rs485', null, null], 'lineChoice: old modes map to RS-422');
+  const v = (x: number[]) => Float32Array.from(x);
+  const fr = [{ ch: 0 as const, seq: 1, xinc: 1e-6, volts: v([3, -3]) }, { ch: 1 as const, seq: 1, xinc: 1e-6, volts: v([-3, 3]) }];
+  assert.deepEqual(lineSources(fr, lineMode('rs422-pair')).map((x) => [x.line, [...x.volts]]), [['CH1-CH2', [6, -6]]], 'RS-422 one pair: CH1 − CH2');
+  assert.deepEqual(lineSources(fr, lineMode('rs422-duplex')).map((x) => x.line), ['CH1', 'CH2'], 'RS-422 full duplex: each line');
+  // Wiring diagnosis: on a single-ended line "swapped" means the probe is on the B wire.
+  const cfg = { baud: 38400, bits: 8, parity: 'O' as const, stop: 1 as const, inverted: false };
+  assert.match(fixText(cfg, { inverted: true }, undefined, false), /^The probe is on the B \(−\) wire, or the line is inverted: .*RS-422: probe A \(\+\) against ground/, 'fixText single-ended');
+  assert.match(fixText(cfg, { inverted: true }), /^Data\+ and Data− are swapped/, 'fixText pair (default)');
+  checks += 21;
 }
 
 console.log(`check-logic: ${checks} checks passed`);

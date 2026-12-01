@@ -171,6 +171,26 @@ export function autoBaud(lv: Uint8Array, dt: number): { baud: number; measured: 
 // Which lines a record gives: full-duplex RS-422 has TX and RX each single-ended on its own channel;
 // one pair (RS-485, or one RS-422 direction) is CH1 on A and CH2 on B, decoded as their difference.
 export type SourceMode = 'duplex' | 'CH1' | 'CH2' | 'pair';
+
+// The line choices by physical layer, each onto its SourceMode. RS-422 has one driver per pair and a pair
+// per direction: one pair read differentially (CH1 on A, CH2 on B), or both directions at once with each
+// line single-ended against ground (TX on CH1, RX on CH2). RS-485 is one shared pair.
+export type LineChoice = 'rs422-duplex' | 'rs422-pair' | 'rs485' | 'two' | 'CH1' | 'CH2';
+export const LINE_CHOICES: readonly { id: LineChoice; label: string; mode: SourceMode; rs422?: true }[] = [
+  { id: 'rs422-duplex', label: 'RS-422 full duplex (CH1, CH2 each vs GND)', mode: 'duplex', rs422: true },
+  { id: 'rs422-pair', label: 'RS-422 one pair (CH1 − CH2)', mode: 'pair', rs422: true },
+  { id: 'rs485', label: 'RS-485 (CH1 − CH2)', mode: 'pair' },
+  { id: 'two', label: 'TTL / RS-232 (CH1 + CH2)', mode: 'duplex' },
+  { id: 'CH1', label: 'CH1 alone', mode: 'CH1' },
+  { id: 'CH2', label: 'CH2 alone', mode: 'CH2' },
+];
+export const lineMode = (c: LineChoice): SourceMode => LINE_CHOICES.find((x) => x.id === c)!.mode;
+// A stored or agent-given value: a choice, or a bare SourceMode from before the choices (duplex and pair
+// were the RS-422 ones).
+export function lineChoice(v: unknown): LineChoice | null {
+  if (LINE_CHOICES.some((x) => x.id === v)) return v as LineChoice;
+  return v === 'duplex' ? 'rs422-duplex' : v === 'pair' ? 'rs422-pair' : null;
+}
 export type LineSource = { line: string; volts: Float32Array; dt: number };
 export function lineSources(frames: (Trace & { ch: 0 | 1 })[], mode: SourceMode): LineSource[] {
   const need: (0 | 1)[] = mode === 'CH1' ? [0] : mode === 'CH2' ? [1] : [0, 1];

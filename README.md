@@ -100,6 +100,10 @@ Then click **Connect device** and choose the meter's serial port.
   (bve/OpenOSC a9afd46 and later): protocol, framing, thresholds and presets for Sony 9-pin, VISCA,
   Pelco-D, TSL 3.1, DMX512 and Panasonic PTZ, with the exact commands shown. On 0.21.19 the decoder is set up on
   the instrument (Analyze → Decoder) and the app reads it.
+- **RS-422 by name** wherever a line is chosen (decoder setup, serial decode, line check, agent tools).
+  The firmware has no RS-422 decoder of its own: RS-422 = differential like RS-485, one pair per
+  direction, so the choice sets up the RS-485 decoder on CH1 − CH2; the host decoder reads one pair
+  (CH1 − CH2) or both directions with each line against ground.
 - **Decode both directions of an RS-422 link at once**: CH1 and CH2 as two lines, or CH1−CH2 as
   a pair, with automatic levels and baud rate, parity, stop bits, breaks and framing errors.
 - **Diagnose wiring**: when a line decodes into errors, one click re-decodes the scope record with

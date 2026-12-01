@@ -3,11 +3,15 @@
 import { clsx } from 'clsx';
 import { useMemo, useState } from 'react';
 import { phyCheck, phyValue, type Grade, type PhyMode, type PhyResult } from '../decode/phy';
+import { RS422_HINT } from '../decode/setup';
 import { BAUDS } from '../decode/uart';
 import type { Frame } from '../dsp';
 import { Row, Seg, Select } from '../ui';
 
-const MODES: { id: PhyMode; label: string }[] = [{ id: 'dmx', label: 'DMX512' }, { id: 'rs422', label: 'RS-422/485' }];
+// RS-485 and RS-422 are one check (a differential pair); RS-422 is offered by name, with its wiring hint.
+type Choice = 'dmx' | 'rs485' | 'rs422';
+const MODES: { id: Choice; label: string }[] = [{ id: 'dmx', label: 'DMX512' }, { id: 'rs485', label: 'RS-485' }, { id: 'rs422', label: 'RS-422' }];
+const phyMode = (c: Choice): PhyMode => (c === 'dmx' ? 'dmx' : 'rs422');
 const GRADE_BADGE: Record<Grade, { text: string; cls: string }> = {
   pass: { text: 'PASS', cls: 'border-success/40 text-success' },
   warn: { text: 'WARN', cls: 'border-amber/40 text-amber' },
@@ -24,16 +28,18 @@ function run(rec: Frame[], mode: PhyMode, baud: number): PhyResult | string {
 }
 
 export function ScopePhy({ rec }: { rec: Frame[] }) {
-  const [mode, setMode] = useState<PhyMode>('dmx');
+  const [choice, setChoice] = useState<Choice>('dmx');
+  const mode = phyMode(choice);
   const [baud, setBaud] = useState(38400);
   const res = useMemo(() => run(rec, mode, baud), [rec, mode, baud]);
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-3">
-        <Seg size="xs" value={mode} options={MODES} onChange={setMode} />
+        <Seg size="xs" value={choice} options={MODES} onChange={setChoice} />
         {mode === 'rs422' && <Row label="Baud"><Select label="Baud" value={baud} options={BAUDS.map((b) => ({ id: b, label: String(b) }))} onChange={setBaud} /></Row>}
         {typeof res !== 'string' && <span className="font-mono text-[11px] text-muted">{res.line}</span>}
       </div>
+      {choice === 'rs422' && <p className="text-xs text-muted">{RS422_HINT}: CH1 on A (+), CH2 on B (−) of one pair; move both probes for the other direction.</p>}
       <p className="text-xs text-amber">The inputs are not isolated: run the laptop on battery or through an isolated USB hub.</p>
       {typeof res === 'string' ? <p className="text-xs text-danger">{res}</p> : (
         <table className="w-full max-w-3xl font-mono text-xs tabular-nums">

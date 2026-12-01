@@ -2,8 +2,8 @@ import { clsx } from 'clsx';
 import { Loader2, RotateCcw, Send } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import {
-  DEC_DEFAULTS, DEC_PROTOCOLS, fieldText, parseFieldInput, PRESETS, presetEdits, presetForProtocol, PROTOCOL_LABEL, setupCommands, shownFields, validateSetup,
-  type DecEdits, type DecProtocol, type DecSettings, type DecField,
+  choiceEdits, choiceOf, choiceProtocol, DEC_CHOICES, DEC_DEFAULTS, fieldText, parseFieldInput, PRESETS, presetEdits, presetForProtocol, RS422_HINT, setupCommands, shownFields, validateSetup,
+  type DecChoice, type DecEdits, type DecSettings, type DecField,
 } from '../decode/setup';
 import * as io from '../io';
 import { useDev } from '../store';
@@ -23,6 +23,7 @@ export function DecoderSetup() {
   const [rev, setRev] = useState(0); // remounts the inputs, dropping a half-typed value
   const [busy, setBusy] = useState(false);
   const [report, setReport] = useState<io.SetupReport | null>(null);
+  const [rs422, setRs422] = useState(false); // the device knows only RS485: RS-422 is the user's choice
   const base = settings ?? DEC_DEFAULTS;
   const shown: DecSettings = { ...base, ...edits };
   const problems = validateSetup(shown);
@@ -30,10 +31,12 @@ export function DecoderSetup() {
 
   const edit = (e: DecEdits) => setEdits((cur) => ({ ...cur, ...e }));
   const reset = () => { setEdits({}); setRev((r) => r + 1); };
-  const pickProtocol = (p: DecProtocol) => {
-    edit({ protocol: p, on: true });
-    void io.readSetup(p).catch(() => {}); // its own fields, fresh
+  const pickChoice = (c: DecChoice) => {
+    setRs422(c === 'RS422');
+    edit(choiceEdits(c));
+    void io.readSetup(choiceProtocol(c)).catch(() => {}); // its own fields, fresh
   };
+  const choice = choiceOf(shown.protocol, rs422);
   const apply = async () => {
     setBusy(true);
     try {
@@ -51,10 +54,10 @@ export function DecoderSetup() {
       title="Decoder setup"
       right={
         <div className="flex flex-wrap items-center gap-2">
-          <Select<DecProtocol | ''>
-            label="Decoder protocol" value={shown.protocol ?? ''}
-            options={[...(shown.protocol ? [] : [{ id: '' as const, label: 'Choose a protocol…' }]), ...DEC_PROTOCOLS.map((p) => ({ id: p, label: PROTOCOL_LABEL[p] }))]}
-            onChange={(p) => { if (p) pickProtocol(p); }}
+          <Select<DecChoice | ''>
+            label="Decoder protocol" value={choice ?? ''}
+            options={[...(choice ? [] : [{ id: '' as const, label: 'Choose a protocol…' }]), ...DEC_CHOICES]}
+            onChange={(c) => { if (c) pickChoice(c); }}
           />
           <Toggle label="Decoder on" on={shown.on} onChange={(on) => edit({ on })} disabled={!shown.protocol} />
         </div>
@@ -63,7 +66,7 @@ export function DecoderSetup() {
       <div className="space-y-3">
         <div className="flex flex-wrap items-center gap-1.5 text-xs">
           <span className="text-muted">Presets</span>
-          {PRESETS.map((p) => <Btn key={p.id} onClick={() => { reset(); edit(presetEdits(p)); }} title={`Fill in ${p.label}; Apply sends it`}>{p.label}</Btn>)}
+          {PRESETS.map((p) => <Btn key={p.id} onClick={() => { reset(); setRs422(!!p.rs422); edit(presetEdits(p)); }} title={`Fill in ${p.label}; Apply sends it${p.rs422 ? `. ${RS422_HINT}` : ''}`}>{p.label}</Btn>)}
         </div>
         {!settings && <p className="text-xs text-muted">Reading the decoder settings…</p>}
         {!shown.protocol && <p className="text-xs text-muted">The decoder is off. Choose a protocol or a preset; the protocol the instrument kept is not readable while it is off.</p>}
@@ -71,7 +74,8 @@ export function DecoderSetup() {
           {shownFields(shown).map((x) => <FieldInput key={`${x.header}`} field={x} value={shown[x.key]} onEdit={(v) => edit({ [x.key]: v })} />)}
         </div>
         {shown.protocol === 'DMX512' && <p className="text-xs text-muted">DMX512 is fixed at 250 kbaud 8N2.</p>}
-        {shown.protocol === 'RS485' && <p className="text-xs text-muted">RS-422 is decoded here too, one direction of the link at a time.</p>}
+        {choice === 'RS422' && <p className="text-xs text-muted">{RS422_HINT}: CH1 on A (+), CH2 on B (−) of the pair you want to read; move both probes to read the other direction.</p>}
+        {choice === 'RS485' && <p className="text-xs text-muted">RS-422 links: choose RS-422 above ({RS422_HINT}).</p>}
         {problems.map((p) => <p key={p} className="text-xs text-danger">{p}</p>)}
         <div className="flex flex-wrap items-center gap-2">
           <Btn tone="accent" onClick={() => void apply()} disabled={busy || !!problems.length || !preview.length} title="Read the device, then send the settings that differ">
@@ -147,7 +151,7 @@ export function SetupDecoderButton({ id, label, baud }: { id: string; label: str
   };
   return (
     <>
-      <Btn onClick={() => void run()} disabled={busy} title={`Set the instrument's decoder to ${preset.label} and switch it on`}>Set up decoder for {label}</Btn>
+      <Btn onClick={() => void run()} disabled={busy} title={`Set the instrument's decoder to ${preset.label} and switch it on${preset.rs422 ? `. ${RS422_HINT}` : ''}`}>Set up decoder for {label}</Btn>
       {report && <ReportLine report={report} />}
     </>
   );

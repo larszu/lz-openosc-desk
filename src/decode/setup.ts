@@ -6,9 +6,22 @@ import { parseSI } from '../format';
 
 export const DEC_PROTOCOLS = ['UART', 'RS232', 'RS485', 'DMX512', 'I2C', 'SPI', 'LIN', 'CAN'] as const;
 export type DecProtocol = (typeof DEC_PROTOCOLS)[number];
-export const PROTOCOL_LABEL: Record<DecProtocol, string> = {
+const PROTOCOL_LABEL: Record<DecProtocol, string> = {
   UART: 'UART (TTL)', RS232: 'RS-232', RS485: 'RS-485 / RS-422', DMX512: 'DMX512', I2C: 'I²C', SPI: 'SPI', LIN: 'LIN', CAN: 'CAN / CAN FD',
 };
+
+// RS-422 has no decoder of its own in the firmware: the RS-485 decoder reads it with the same settings,
+// CH1 − CH2 on one pair (bve/OpenOSC docs/DECODER_RS485_DMX512.md, "RS-422"). So it is offered as its
+// own choice that sets up the RS-485 decoder differentially.
+export const RS422_HINT = 'RS-422 = differential like RS-485; one pair per direction';
+export type DecChoice = DecProtocol | 'RS422';
+type Choice = { id: DecChoice; label: string };
+export const DEC_CHOICES: readonly Choice[] = DEC_PROTOCOLS.flatMap((p): Choice[] =>
+  p === 'RS485' ? [{ id: p, label: 'RS-485' }, { id: 'RS422', label: 'RS-422' }] : [{ id: p, label: PROTOCOL_LABEL[p] }]);
+// The decoder protocol a choice runs on.
+export const choiceProtocol = (c: DecChoice): DecProtocol => (c === 'RS422' ? 'RS485' : c);
+// The choice a form shows: the device only knows RS485, so RS-422 is what the user picked (rs422).
+export const choiceOf = (p: DecProtocol | null, rs422: boolean): DecChoice | null => (p === 'RS485' && rs422 ? 'RS422' : p);
 
 // Short-form keywords, the way queries answer them.
 const CHANNELS = ['CHAN1', 'CHAN2'] as const;
@@ -130,18 +143,25 @@ export function fieldText(x: DecField, v: string | number): string {
 
 // ---------------------------------------------------------------- presets
 
-export type Preset = { id: string; label: string; protocol: DecProtocol; values: DecEdits };
+// rs422: an RS-422 link (point to point, one pair per direction), set up as the RS-485 decoder on CH1 − CH2.
+export type Preset = { id: string; label: string; protocol: DecProtocol; values: DecEdits; rs422?: true };
 const RS485_DIFF: DecEdits = { rs485Source: 'DIFF', rs485Polarity: 'NORM', rs485Thr: 0 };
+
+// The edits a choice makes: its protocol, switched on; RS-422 also the differential source, since a
+// receiver output (RO on CH1 or CH2) is an RS-485 bus tap, not an RS-422 pair. Polarity is kept: it
+// is set from the idle line, as for RS-485.
+export const choiceEdits = (c: DecChoice): DecEdits =>
+  c === 'RS422' ? { protocol: 'RS485', on: true, rs485Source: 'DIFF', rs485Thr: 0 } : { protocol: c, on: true };
 const frame = (baud: number, parity: DecSettings['parity']): DecEdits => ({ baud, bits: 8, parity, stop: 1, uartOrder: 'LSBF' });
 const pelco = (baud: number): Preset => ({ id: `pelcod-${baud}`, label: `Pelco-D ${baud} 8N1`, protocol: 'RS485', values: { ...RS485_DIFF, ...frame(baud, 'NONE') } });
 export const PRESETS: readonly Preset[] = [
-  { id: 'sony9', label: 'Sony 9-pin (RS-422, 38400 8O1)', protocol: 'RS485', values: { ...RS485_DIFF, ...frame(38400, 'ODD') } },
+  { id: 'sony9', label: 'Sony 9-pin (RS-422, 38400 8O1)', protocol: 'RS485', values: { ...RS485_DIFF, ...frame(38400, 'ODD') }, rs422: true },
   { id: 'visca', label: 'VISCA (RS-232, 9600 8N1)', protocol: 'RS232', values: frame(9600, 'NONE') },
   pelco(2400), pelco(4800), pelco(9600),
-  { id: 'tsl31', label: 'TSL 3.1 (RS-422, 38400 8E1)', protocol: 'RS485', values: { ...RS485_DIFF, ...frame(38400, 'EVEN') } },
+  { id: 'tsl31', label: 'TSL 3.1 (RS-422, 38400 8E1)', protocol: 'RS485', values: { ...RS485_DIFF, ...frame(38400, 'EVEN') }, rs422: true },
   { id: 'dmx', label: 'DMX512 (RS-485, 250k 8N2)', protocol: 'DMX512', values: RS485_DIFF },
   { id: 'probel', label: 'Probel SW-P-08 (RS-422/485, 38400 8N1)', protocol: 'RS485', values: { ...RS485_DIFF, ...frame(38400, 'NONE') } },
-  { id: 'panaptz', label: 'Panasonic PTZ (RS-422, 9600 8N1)', protocol: 'RS485', values: { ...RS485_DIFF, ...frame(9600, 'NONE') } },
+  { id: 'panaptz', label: 'Panasonic PTZ (RS-422, 9600 8N1)', protocol: 'RS485', values: { ...RS485_DIFF, ...frame(9600, 'NONE') }, rs422: true },
   { id: 'ascii', label: 'ASCII line (RS-232, 9600 8N1)', protocol: 'RS232', values: frame(9600, 'NONE') },
   { id: 'midi', label: 'MIDI (TTL after opto, 31250 8N1)', protocol: 'UART', values: { ...frame(31250, 'NONE'), uartPolarity: 'NORM' } },
 ];
@@ -314,11 +334,12 @@ const ARG_ROUTES: Record<string, Route> = {
 };
 export const SETUP_ARGS = Object.keys(ARG_ROUTES);
 
-// The protocol the arguments name: CANFD is the CAN decoder; a preset gives its own, and both must agree.
+// The protocol the arguments name: CANFD is the CAN decoder, RS422 the RS-485 one on CH1 − CH2; a preset
+// gives its own, and both must agree.
 function argProtocol(a: Args): { protocol?: DecProtocol; preset: Preset | null } | { error: string } {
   const preset = a.preset === undefined ? null : PRESETS.find((p) => p.id === a.preset) ?? null;
   if (a.preset !== undefined && !preset) return { error: `unknown preset ${String(a.preset)}` };
-  const named = a.protocol === 'CANFD' ? 'CAN' : (a.protocol as DecProtocol | undefined);
+  const named = a.protocol === 'CANFD' ? 'CAN' : a.protocol === 'RS422' ? 'RS485' : (a.protocol as DecProtocol | undefined);
   if (preset && named && named !== preset.protocol) return { error: `preset ${preset.id} is for ${preset.protocol}, not ${String(a.protocol)}` };
   return { protocol: named ?? preset?.protocol, preset };
 }
@@ -342,7 +363,7 @@ export function setupFromArgs(a: Args): { edits: DecEdits } | { error: string } 
   const named = argProtocol(a);
   if ('error' in named) return named;
   const { protocol, preset } = named;
-  const edits: DecEdits = { ...(preset ? presetEdits(preset) : {}), ...(protocol ? { protocol } : {}), on: a.on !== false };
+  const edits: DecEdits = { ...(preset ? presetEdits(preset) : {}), ...(a.protocol === 'RS422' ? choiceEdits('RS422') : protocol ? { protocol } : {}), on: a.on !== false };
   if (!protocol && edits.on) return { error: 'give a protocol or a preset (or on:false to switch the decoder off)' };
   const routed = routeArgs(a, protocol, edits);
   if (routed) return { error: routed };
