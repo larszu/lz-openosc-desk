@@ -5,6 +5,7 @@ import type { SerialByte } from '../decode/bytes';
 import { asciiPlausible } from './asciiline';
 import { dmxKnownStart } from './dmx';
 import { interpret, PROTOCOLS } from './index';
+import { isMidiRealtime } from './midi';
 import type { Packet } from './types';
 
 type Proto = (typeof PROTOCOLS)[number];
@@ -24,12 +25,21 @@ const BAD_WEIGHT = 0.5;
 // ASCII lines are the generic reading of any text protocol (Panasonic PTZ '#' commands, TSL text):
 // its score is scaled down so the decoder that knows the protocol ranks first on the same bytes.
 const ASCII_WEIGHT = 0.9;
+// MIDI has no checksum and a status byte followed by data bytes is in any 8-bit traffic: a single
+// well-formed message is chance. With fewer Channel or SysEx messages (running status included,
+// quarter frames not) than this, MIDI scores nothing. For the same reason a byte it rejects weighs
+// as much as one it accepts: random bytes fall into running-status messages often enough to reach
+// half the score at BAD_WEIGHT, while a real MIDI line has only a torn first or last message.
+const MIDI_MIN_MESSAGES = 2;
+const MIDI_BAD_WEIGHT = 1;
 
 // A bare acknowledgement with nothing to check (SW-P-08 DLE ACK / DLE NAK, 2 bytes) is neither
 // evidence for its protocol nor against it: a panel answering ACKs on an otherwise idle line, or a
 // stray 10 06 in other traffic, would else read as confident Probel. Its bytes count on neither
 // side and leave that decoder's total, so a capture full of ACKs still scores on its frames alone.
-const isNeutral = (p: Packet) => p.check === 'none' && (p.kind === 'ack' || p.kind === 'nak');
+// A lone MIDI real-time byte (clock, active sensing) is the same: one byte above F7 is in any
+// traffic, and an idle MIDI line carries nothing else.
+const isNeutral = (p: Packet) => p.check === 'none' && (p.kind === 'ack' || p.kind === 'nak' || isMidiRealtime(p));
 
 // check 'none' is a pass only for a packet the decoder recognised (TSL 3.1, DMX with a named START
 // code); an 'unknown' packet with nothing to check is still bytes it could not place. A checksum
@@ -72,12 +82,13 @@ function score(info: Proto, bytes: SerialByte[], total: number, errs: number, ba
   // ASCII scores only on a stream that is text (asciiPlausible); on any other every line counts as bad.
   const gated = info.id === 'ascii' && !asciiPlausible(bytes, baud);
   const goodHere = (p: Packet) => !gated && isGood(p);
-  const good = packets.filter(goodHere);
+  const passed = packets.filter(goodHere);
+  const good = info.id === 'midi' && passed.filter((p) => p.bytes[0] <= 0xF0).length < MIDI_MIN_MESSAGES ? [] : passed;
   const okBytes = good.reduce((n, p) => n + p.bytes.length, 0);
   const badBytes = packets.filter((p) => !goodHere(p) && !isNeutral(p)).reduce((n, p) => n + p.bytes.length, 0);
   const counted = total - packets.filter(isNeutral).reduce((n, p) => n + p.bytes.length, 0);
-  const weight = info.id === 'ascii' ? ASCII_WEIGHT : 1;
-  const s = counted > 0 ? weight * Math.max(0, (okBytes - BAD_WEIGHT * badBytes) / counted) : 0;
+  const weight = info.id === 'ascii' ? ASCII_WEIGHT : 1, w = info.id === 'midi' ? MIDI_BAD_WEIGHT : BAD_WEIGHT;
+  const s = counted > 0 ? weight * Math.max(0, (okBytes - w * badBytes) / counted) : 0;
   const note = baudNoteOf(info, baud);
   return {
     id: info.id, label: info.label, score: Math.min(1, s), packets: good.length, okBytes,

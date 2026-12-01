@@ -77,7 +77,7 @@ install, no backend. Your data never leaves your machine.
   A/B swapped, the measured and neighbouring baud rates and the usual framings, and says what to
   change ("Baud is 38400, not 9600"), with Apply. Saved captures hold bytes, not volts, so they cannot be re-decoded.
 - **Read the bytes as studio protocols**: Sony 9-pin, VISCA, Pelco-D, Pelco-P, TSL UMD 3.1/4.0/5.0,
-  Probel SW-P-08, Panasonic PTZ (AW-HE/AW-UE, RS-422), Sony LANC (Control-L), ASCII lines (RS-232) and DMX512/RDM, with named commands, checksum OK/bad and a 512-slot DMX grid that marks changed
+  Probel SW-P-08, Panasonic PTZ (AW-HE/AW-UE, RS-422), Sony LANC (Control-L), ASCII lines (RS-232), MIDI and DMX512/RDM, with named commands, checksum OK/bad and a 512-slot DMX grid that marks changed
   slots; click up to 8 slots (or 16-bit coarse/fine pairs) to plot them over time with spikes, ±1
   jitter and split 16-bit values flagged. Sony 9-pin Status Data replies read as deck state (play, record, servo lock, ...), and
   reply times and byte gaps are checked against the 9 ms / 10 ms protocol limits. Each reply is
@@ -110,7 +110,10 @@ install, no backend. Your data never leaves your machine.
   and a finding for any command held for fewer than 5 frames. ASCII lines (Extron SIS, projector and
   display RS-232) are cut at the terminator found per wire (CR, LF, CRLF, ETX, `#`, `!`, `]`, or one
   you pick), each command is paired with its reply and its reply time, and a command table groups
-  them by shape (`1*2!` and `3*4!` are `#*#!`) with unanswered commands in red. A Pelco-P
+  them by shape (`1*2!` and `3*4!` are `#*#!`) with unanswered commands in red. MIDI (31250 8N1,
+  probed after the receiver's opto-coupler) reads channel messages with running status, MIDI Time
+  Code (full frame and quarter frames, assembled with jump/freeze check), MIDI Show Control cues and
+  the clock tempo into a per-channel table of program, controllers and notes held. A Pelco-P
   stream opened as Pelco-D gets a hint and a one-click switch. **Identify** scores every decoder
   on the captured bytes and ranks the likely protocols, with a note when the line rate looks wrong.
   Paste hex to try it without a device, or **save a capture** with its byte times and open it

@@ -28,3 +28,19 @@ export function StateTail({ error, recent, changedAt }: { error: string | null; 
     </>
   );
 }
+
+// One field/value table per line (LANC, MIDI): the field muted, the value red when it is a finding.
+// The line is named in the head only when there is more than one.
+type FieldRow = { field: string; value: string; finding: boolean };
+export function LineFieldTables<S extends { line: string }>({ states, rows }: { states: S[]; rows: (s: S) => FieldRow[] }) {
+  return states.map((s) => (
+    <StateTable key={s.line} heads={['Field', states.length > 1 ? `Value (${s.line})` : 'Value']}>
+      {rows(s).map((r) => (
+        <tr key={r.field} className="border-t border-border align-top">
+          <td className="px-2 py-1 text-muted">{r.field}</td>
+          <td className={clsx('px-2 py-1', r.finding ? 'text-danger' : 'text-fg')}>{r.value}</td>
+        </tr>
+      ))}
+    </StateTable>
+  ));
+}

@@ -45,6 +45,8 @@ import { PROBEL_CONFIRM_S, probelState, type ProbelRow } from '../src/protocol/p
 import { identifyProtocol } from '../src/protocol/identify.ts';
 import { ASCII_REPLY_S, asciiCommandTable, asciiPairing, asciiPlausible, collapseDigits, controllerLine, detectTerminator, parseAscii, parseReplyMs, REPLIES_MAX, showBytes } from '../src/protocol/asciiline.ts';
 import { LANC_REPEAT, LANC_SHORT_NOTE, lancCommand, lancData, lancRows, lancState, parseLanc } from '../src/protocol/lanc.ts';
+import { MIDI_LINE, mscOf, parseMidi, pitchBend } from '../src/protocol/midi.ts';
+import { midiRows, midiState } from '../src/protocol/midistate.ts';
 import { parseSony9, sonyTimeOf } from '../src/protocol/sony9.ts';
 import { SONY9_DEVICES, sonyDeckOf, sonyDeviceName, unsupportedNotes } from '../src/protocol/sony9devices.ts';
 import { sonyTiming, timingLine } from '../src/protocol/sony9timing.ts';
@@ -1616,7 +1618,7 @@ for (const [s, want, what] of [
 
   // Dispatch, paste, table
   assert.equal(interpret('tsl4', sb(`81 03 ${text('X')}`))[0].proto, 'tsl31', 'interpret tsl4 uses the 3.1/4.0 decoder');
-  assert.deepEqual(PROTOCOLS.map((q) => q.id), ['sony9', 'visca', 'pelcod', 'pelcop', 'tsl31', 'tsl5', 'dmx', 'probel', 'panaptz', 'lanc', 'ascii'], 'protocol list');
+  assert.deepEqual(PROTOCOLS.map((q) => q.id), ['sony9', 'visca', 'pelcod', 'pelcop', 'tsl31', 'tsl5', 'dmx', 'probel', 'panaptz', 'lanc', 'ascii', 'midi'], 'protocol list');
   assert.deepEqual(parseHex('0x20,01 2101'), { bytes: [0x20, 0x01, 0x21, 0x01].map((value) => ({ t: 0, value, line: 'paste' })) }, 'paste hex forms');
   assert.deepEqual(parseHex('20 1'), { error: 'not hex bytes: 1' }, 'paste hex: odd digits');
   checks += 4;
@@ -4159,6 +4161,7 @@ for (const [type, volts, junction, what] of [
     probel: ['DEC:UART:BAUD 38400', 'DEC:PROT RS485'],
     panaptz: ['DEC:UART:BAUD 9600', 'DEC:PROT RS485'],
     ascii: ['DEC:UART:BAUD 9600', 'DEC:PROT RS232'],
+    midi: ['DEC:UART:BAUD 31250', 'DEC:PROT UART'],
   };
   assert.deepEqual(PRESETS.map((p) => p.id), Object.keys(WANT), 'PRESETS: the listed ones');
   for (const p of PRESETS) assert.deepEqual(from(presetEdits(p)), WANT[p.id], `setupCommands: preset ${p.id} from the defaults`);
@@ -4580,6 +4583,121 @@ function exOf(name: string) {
   assert.equal(asciiPlausible(tx('CH1', 0, '\x81\x01\x04\x00\x02\xFF\r')), false, 'ascii: binary is not plausible text');
   assert.deepEqual(JSON.parse(JSON.stringify(exPs)), exPs, 'ascii: packets are JSON-serialisable');
   checks += 6;
+}
+
+// --- MIDI (src/protocol/midi.ts, midistate.ts, #131): status bytes, running status, real time,
+// MTC, MSC, clock tempo and the per-line state ----------------------------------------------------
+{
+  const BYTE = 10 / MIDI_LINE.baud;
+  // Bytes back to back from t0 at the 31250 character time; pasted hex has no timing.
+  const timed = (v: number[], t0 = 0, line = 'CH1'): SerialByte[] => v.map((value, i) => ({ t: t0 + i * BYTE, value, line }));
+  const pasted = (hex: string) => { const r = parseHex(hex); assert.ok('bytes' in r, hex); return r.bytes; };
+  const midi = (hex: string) => parseMidi(pasted(hex));
+  const row = (rows: { field: string; value: string; finding: boolean }[], f: string) => rows.find((r) => r.field === f);
+
+  // Running status: one status byte, three notes; the left-out status is said in the tooltip.
+  const run = midi('90 3C 64 40 64 43 64');
+  assert.deepEqual(run.map((p) => [p.name, p.detail, p.check, p.bytes.length]), [
+    ['Note On', 'ch 1 · C4 (60) · velocity 100', 'none', 3], ['Note On', 'ch 1 · E4 (64) · velocity 100', 'none', 2], ['Note On', 'ch 1 · G4 (67) · velocity 100', 'none', 2],
+  ], 'midi: running status');
+  assert.match(run[1].info ?? '', /^running status 90h/, 'midi: running status in the tooltip');
+  // A clock byte inside a Note On: both come out, the note whole, the clock on its own.
+  const inNote = parseMidi(timed([0x90, 0xF8, 0x3C, 0x64]));
+  assert.deepEqual(inNote.map((p) => [p.name, hexOf(p.bytes), p.check]), [['Note On', '90 3C 64', 'none'], ['Timing Clock', 'F8', 'none']], 'midi: real time inside a message');
+  // Running status survives real time: F8 between two running-status notes.
+  assert.deepEqual(midi('90 3C 64 F8 40 64').map((p) => p.name), ['Note On', 'Timing Clock', 'Note On'], 'midi: running status across a clock byte');
+  // Note On velocity 0 is a Note Off.
+  assert.deepEqual(midi('90 3C 00').map((p) => [p.name, p.detail]), [['Note Off', 'ch 1 · C4 (60) · velocity 0 (Note On, velocity 0)']], 'midi: Note On velocity 0 reads as Note Off');
+  checks += 5;
+
+  // Pitch Bend: 14 bits LSB first, centre 2000h.
+  assert.deepEqual([pitchBend(0x00, 0x40), pitchBend(0x00, 0x00), pitchBend(0x7F, 0x7F)], [0, -8192, 8191], 'midi: pitch bend centre and extremes');
+  assert.deepEqual(midi('E1 00 40 7F 7F 00 00').map((p) => p.detail), ['ch 2 · 0 (raw 2000h)', 'ch 2 · +8191 (raw 3FFFh)', 'ch 2 · -8192 (raw 0000h)'], 'midi: pitch bend in the packet list');
+  // Controllers and Program Change, 1-based with the raw value.
+  assert.deepEqual(midi('B0 07 64 40 7F 7B 00 C9 05').map((p) => [p.name, p.detail]), [
+    ['CC 7 Volume', 'ch 1 · Volume = 100'], ['CC 64 Sustain', 'ch 1 · Sustain = 127'], ['CC 123 All Notes Off', 'ch 1 · All Notes Off = 0'], ['Program Change', 'ch 10 · program 6 (raw 5)'],
+  ], 'midi: controller names and program change');
+  checks += 3;
+
+  // Errors: a data byte with no status before it; a SysEx cut by a status byte or the record end.
+  const orphan = midi('3C 64 90 3C 64');
+  assert.deepEqual(orphan.map((p) => [p.name, p.check, p.err]), [['Data bytes', 'bad', '2 data bytes with no running status'], ['Note On', 'none', undefined]], 'midi: data bytes without status are bad');
+  const cut = midi('F0 41 10 42 90 3C 64');
+  assert.deepEqual(cut.map((p) => [p.name, p.check, p.err]), [['SysEx', 'bad', 'SysEx not closed by F7 before the next status byte'], ['Note On', 'none', undefined]], 'midi: SysEx without F7 is bad');
+  assert.deepEqual(midi('F0 00 20 33 01').map((p) => [p.detail, p.err]), [['manufacturer 00 20 33 · 5 bytes, no F7', 'SysEx not closed by F7 (record ends)']], 'midi: SysEx cut by the record end, 3-byte ID');
+  assert.deepEqual(midi('F0 41 10 F8 42 F7').map((p) => [p.name, p.detail, p.check]), [['Timing Clock', '', 'none'], ['SysEx', 'manufacturer 41 · 5 bytes', 'none']], 'midi: real time inside a SysEx');
+  checks += 4;
+
+  // MTC quarter frames: eight pieces give 01:02:03:04, the rate from piece 7 bits 1-2, each code.
+  const qf = (h: number, m: number, sec: number, f: number, rate: number) =>
+    [f & 0xF, f >> 4, sec & 0xF, sec >> 4, m & 0xF, m >> 4, h & 0xF, (h >> 4) | (rate << 1)].map((d, n) => (n << 4) | d);
+  const qfHex = (v: number[]) => v.map((d) => `F1 ${hx(d)}`).join(' ');
+  for (const [code, rate, text] of [[0, '24', '01:02:03:04'], [1, '25', '01:02:03:04'], [2, '29.97 DF', '01:02:03;04'], [3, '30', '01:02:03:04']] as const) {
+    const st = midiState(midi(qfHex(qf(17, 2, 3, 4, code))))[0];
+    assert.deepEqual([st.mtc?.time.h, st.mtc?.time.rate, st.mtc?.direction, row(midiRows(st), 'Time code')?.value],
+      [17, rate, 'forward', `${text.replace(/^01/, '17')} @ ${rate} fps (quarter frames, forward)`], `midi: quarter frames assemble, rate code ${code}`);
+    checks++;
+  }
+  // Backward (pieces 7..0) assembles too; a piece out of sequence is bad and restarts the assembly.
+  assert.deepEqual(midiState(midi(qfHex(qf(1, 0, 0, 10, 1).reverse())))[0].mtc?.direction, 'backward', 'midi: backward quarter frames');
+  const skip = midi(qfHex(qf(1, 0, 0, 0, 1)).replace('F1 20 ', ''));
+  assert.deepEqual([skip.filter((p) => p.check === 'bad').map((p) => p.err), midiState(skip)[0].mtc],
+    [['quarter frame piece 3 after piece 1: out of sequence'], null], 'midi: an out-of-order quarter frame is flagged');
+  // Full frame: rate in bits 5-6 of the hours byte.
+  assert.deepEqual(midi('F0 7F 7F 01 01 41 1E 3B 1D F7').map((p) => [p.name, p.detail]), [['MTC Full Frame', '01:30:59;29 @ 29.97 DF fps']], 'midi: MTC full frame');
+  checks += 3;
+
+  // Continuity, timed at 25 fps (a quarter frame every 10 ms): two frames per eight pieces fits,
+  // a 2-second jump and a frozen time are findings.
+  const mtcRun = (frames: number[]) => frames.flatMap((f, c) => qf(1, 0, Math.floor(f / 25), f % 25, 1).flatMap((d, n) => timed([0xF1, d], (8 * c + n) * 0.010)));
+  const ok = midiState(parseMidi(mtcRun([0, 2, 4, 6])))[0];
+  assert.deepEqual([ok.jumps.length, ok.freezes.length, row(midiRows(ok), 'MTC continuity')], [0, 0, { field: 'MTC continuity', value: '4 assembled times, continuous', finding: false }], 'midi: continuous MTC');
+  const jumpy = midiState(parseMidi(mtcRun([0, 2, 52, 52])))[0];
+  assert.deepEqual([jumpy.jumps.map((j) => [j.from, j.to, j.frames]), jumpy.freezes.map((j) => j.to), row(midiRows(jumpy), 'MTC continuity')?.finding],
+    [[['01:00:00:02', '01:00:02:02', 50]], ['01:00:02:02'], true], 'midi: MTC jump and freeze are findings');
+  checks += 2;
+
+  // MSC GO for cue 12.5, all-call, lighting.
+  const go = [0xF0, 0x7F, 0x7F, 0x02, 0x01, 0x01, 0x31, 0x32, 0x2E, 0x35, 0xF7];
+  assert.deepEqual([mscOf(go)?.command, mscOf(go)?.cue, mscOf(go)?.format], ['GO', { number: '12.5' }, 'Lighting'], 'midi: MSC GO with Q number');
+  assert.deepEqual(parseMidi(timed(go)).map((p) => [p.name, p.detail]), [['MSC GO', 'GO Q 12.5 · Lighting · device all-call']], 'midi: MSC in the packet list');
+  assert.equal(mscOf([0xF0, 0x7F, 0x01, 0x02, 0x10, 0x01, 0x31, 0x00, 0x32, 0xF7])?.text, 'GO Q 1 · list 2', 'midi: MSC Q list after 00');
+  checks += 3;
+
+  // Clock tempo: 24 per quarter note, 20.833 ms apart is 120 BPM; pasted hex has no timing.
+  const clocks = Array.from({ length: 25 }, (_, k) => timed([0xF8], k * 60 / (120 * 24))).flat();
+  const tempo = midiState(parseMidi(clocks))[0];
+  assert.ok(tempo.tempo && Math.abs(tempo.tempo.bpm - 120) < 1e-6, 'midi: tempo from the clock spacing is 120 BPM');
+  assert.deepEqual([row(midiRows(tempo), 'Clock tempo')?.value, row(midiRows(midiState(midi('F8 F8 F8 F8'))[0]), 'Clock tempo')?.value],
+    ['120.0 BPM (25 clocks)', 'no timing (pasted hex)'], 'midi: tempo row, timed and pasted');
+  checks += 2;
+
+  // Notes held and the last program, per channel; Note Off (either form) releases.
+  const held = midiState(midi('C0 04 90 3C 64 40 64 43 64 80 40 00 90 3C 00 C0 07 91 30 50'))[0];
+  assert.deepEqual(held.channels.map((c) => [c.ch, c.program, c.notes]), [[1, 7, [67]], [2, null, [48]]], 'midi state: notes held and last program');
+  assert.equal(row(midiRows(held), 'Channel 1')?.value, 'program 8 · notes held G4 (67)', 'midi rows: channel line');
+  checks += 2;
+
+  // The bundled example: identified as MIDI at 31250; its state is the one make-captures writes.
+  const exBytes = (name: string) => { const r = fromCapture(readFileSync(new URL(`../examples/${name}`, import.meta.url), 'utf8')); assert.ok('bytes' in r, name); return r; };
+  const ex = exBytes('midi-show.json');
+  const exId = identifyProtocol(ex.bytes, 31250), exSt = midiState(parseMidi(ex.bytes))[0];
+  assert.deepEqual([exId.verdict, exId.candidates[0].id, exSt.channels.map((c) => [c.program, c.notes, c.cc]), exSt.bad, exSt.msc, exSt.transport, exSt.mtc?.time.rate, exSt.jumps.length],
+    ['ok', 'midi', [[5, [67, 72], { 7: 100, 64: 127 }]], 0, 'GO Q 12.5 · Lighting', 'Start', '25', 0], 'midi example: identify and state');
+  assert.ok(exSt.tempo && Math.abs(exSt.tempo.bpm - 120) < 0.5, 'midi example: 120 BPM');
+  // The other examples still rank their own protocol first, at their own line rate.
+  for (const name of ['sony9-play-status.json', 'visca-zoom.json', 'probel-connect.json', 'panasonic-ptz.json', 'lanc-zoom-rec.json', 'dmx-breaks.json', 'rdm-device-info.json', 'ascii-switcher.json']) {
+    const c = exBytes(name);
+    assert.equal(identifyProtocol(c.bytes, c.meta.lines[0].baud).candidates[0].id, c.meta.protocol, `midi identify: ${name} still ranks ${c.meta.protocol} first`);
+    checks++;
+  }
+  // An idle MIDI line (clock and active sensing only) and random bytes at 31250 do not read as MIDI.
+  const idle = identifyProtocol(Array.from({ length: 40 }, (_, k) => timed([k % 2 ? 0xFE : 0xF8], k * 0.01)).flat(), 31250);
+  assert.equal(idle.candidates.find((c) => c.id === 'midi')?.score, 0, 'midi identify: a clock-only line scores 0');
+  let seed = 4321;
+  const noise = Array.from({ length: 400 }, (_, k) => { seed = (seed * 1103515245 + 12345) >>> 0; return { t: k * BYTE, value: seed >>> 24, line: 'N' }; });
+  assert.ok((identifyProtocol(noise, 31250).candidates.find((c) => c.id === 'midi')?.score ?? 0) < 0.5, 'midi identify: random bytes score under 0.5');
+  checks += 4;
 }
 
 console.log(`check-logic: ${checks} checks passed`);

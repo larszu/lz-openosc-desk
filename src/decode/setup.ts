@@ -143,6 +143,7 @@ export const PRESETS: readonly Preset[] = [
   { id: 'probel', label: 'Probel SW-P-08 (RS-422/485, 38400 8N1)', protocol: 'RS485', values: { ...RS485_DIFF, ...frame(38400, 'NONE') } },
   { id: 'panaptz', label: 'Panasonic PTZ (RS-422, 9600 8N1)', protocol: 'RS485', values: { ...RS485_DIFF, ...frame(9600, 'NONE') } },
   { id: 'ascii', label: 'ASCII line (RS-232, 9600 8N1)', protocol: 'RS232', values: frame(9600, 'NONE') },
+  { id: 'midi', label: 'MIDI (TTL after opto, 31250 8N1)', protocol: 'UART', values: { ...frame(31250, 'NONE'), uartPolarity: 'NORM' } },
 ];
 
 // The edits a preset makes: its protocol, switched on, with its framing.

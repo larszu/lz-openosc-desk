@@ -30,6 +30,7 @@ import { PelcoTable } from './PelcoTable';
 import { ProbelTable } from './ProbelTable';
 import { LancTable } from './LancTable';
 import { AsciiTable, type TermChoice } from './AsciiTable';
+import { MidiTable } from './MidiTable';
 import { ViscaTable } from './ViscaTable';
 import { PanaPtzTable } from './PanaPtzTable';
 import { IdentifyBar } from './IdentifyBar';
@@ -167,6 +168,7 @@ export const ProtocolPanel = memo(function ProtocolPanel(live: { streams: Stream
         {proto === 'probel' && <ProbelTable packets={packets} />}
         {proto === 'lanc' && <LancTable packets={packets} />}
         {proto === 'ascii' && <AsciiTable bytes={bytes} baud={baud} timing={ascii} term={asciiTerm} onTerm={setAsciiTerm} replyMs={asciiReplyMs} onReplyMs={setAsciiReplyMs} />}
+        {proto === 'midi' && <MidiTable packets={packets} />}
       </div>
     </Panel>
   );

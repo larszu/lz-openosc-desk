@@ -10,7 +10,7 @@
 // Bytes 0-1: the command (byte 0 the sub-command, byte 1 the code), bytes 2-3 a guide code and
 // data, byte 4 the device status, byte 5 flags and the guide code for bytes 6-7.
 import type { SerialByte } from '../decode/bytes';
-import { byLine, byteTime, hexOf, hx, toPackets, type Draft } from './frame';
+import { byLine, byteTime, hexOf, hx, packetsByLine, toPackets, type Draft } from './frame';
 import type { Packet } from './types';
 
 export const LANC_LINE = { baud: 9600, frame: '8N1' } as const;
@@ -347,13 +347,7 @@ function lineState(line: string, ps: Packet[]): LancState {
 // One state per line that carries LANC frames, in line order. Only checked frames ('ok') set state
 // and timing; untimed (pasted) frames name commands in the packet list but measure nothing here.
 export function lancState(packets: Packet[]): LancState[] {
-  const lines = new Map<string, Packet[]>();
-  for (const p of [...packets].sort((a, b) => a.t - b.t)) {
-    if (p.proto !== 'lanc') continue;
-    const l = lines.get(p.line);
-    if (l) l.push(p); else lines.set(p.line, [p]);
-  }
-  return [...lines].map(([line, ps]) => lineState(line, ps));
+  return packetsByLine(packets, 'lanc').map(([line, ps]) => lineState(line, ps));
 }
 
 const msText = (s: number) => `${(s * 1000).toFixed(1)} ms`;
