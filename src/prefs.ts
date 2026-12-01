@@ -2,17 +2,18 @@
 // the meter reports them on connect. The theme has its own key (theme.ts).
 import { BODE_COUNTS, BODE_PPD, BODE_STARTS, bodeRangeError } from './device';
 import { FFT_WINDOWS } from './dsp';
-import { CURSOR_MODES, FFT_SCALES, MEAS_MAX, MEAS_PICKS, SCOPE_FOLDS, TREND_WINDOWS, useDev, type State } from './store';
+import { CURSOR_MODES, FFT_SCALES, INTERPS, MEAS_MAX, MEAS_PICKS, PERSISTS, SCOPE_FOLDS, TREND_WINDOWS, useDev, type State } from './store';
 
 const KEY = 'openosc-panel.prefs';
 type Bode = Pick<State['bode'], 'start' | 'stop' | 'custom' | 'ppd' | 'count'>;
-type Prefs = Pick<State, 'cursors' | 'fftWin' | 'fftScale' | 'fftSpan' | 'scopeFolds' | 'scopeMeas' | 'trendWin' | 'trendY'> & { bode: Bode };
+type Prefs = Pick<State, 'cursors' | 'fftWin' | 'fftScale' | 'fftSpan' | 'scopeFolds' | 'scopeMeas' | 'trendWin' | 'trendY' | 'scopeInterp' | 'scopePersist'> & { bode: Bode };
 
 const pick = (s: State): Prefs => {
   const { start, stop, custom, ppd, count } = s.bode;
   return {
     cursors: s.cursors, fftWin: s.fftWin, fftScale: s.fftScale, fftSpan: s.fftSpan,
-    scopeFolds: s.scopeFolds, scopeMeas: s.scopeMeas, trendWin: s.trendWin, trendY: s.trendY, bode: { start, stop, custom, ppd, count },
+    scopeFolds: s.scopeFolds, scopeMeas: s.scopeMeas, trendWin: s.trendWin, trendY: s.trendY, scopeInterp: s.scopeInterp, scopePersist: s.scopePersist,
+    bode: { start, stop, custom, ppd, count },
   };
 };
 
@@ -44,6 +45,8 @@ const FIELDS: { [K in keyof Prefs]: (v: unknown) => Prefs[K] | undefined } = {
   scopeMeas: (v) => (Array.isArray(v) ? MEAS_PICKS.filter((p) => v.includes(p)).slice(0, MEAS_MAX) : undefined),
   trendWin: oneOf(TREND_WINDOWS),
   trendY,
+  scopeInterp: oneOf(INTERPS),
+  scopePersist: oneOf(PERSISTS),
   bode,
 };
 

@@ -2,10 +2,14 @@
 // Pure drawing from the frames and settings it is given; Scope's useDrawLoop decides when.
 import { decidesHigh, isBand, TIMEBASES, vdiv } from '../device';
 import type { Frame } from '../dsp';
-import type { Channel, CursorMode, State, XyStyle } from '../store';
+import type { Channel, CursorMode, Interp, Persist, State, XyStyle } from '../store';
 import { colors } from '../theme';
 import { strokeGrid } from '../ui';
+import { sincColumns, type PersistLayer } from './scopeDisplay';
 import { drawXy } from './ScopeXy';
+
+// The trace look (views/scopeDisplay.ts); without it, plain lines and no persistence (the PNG export).
+type TraceLook = { interp: Interp; persist: Persist; layer: PersistLayer };
 
 // Roll runs with Auto sweep from 200 ms/div (wiki: Oscilloscope → Roll mode), Edge trigger only
 // (firmware request.hpp rolling(): a qualified type takes finite records).
@@ -18,7 +22,7 @@ export const hasT = (m: CursorMode) => m === 'T' || m === 'TV';
 export const hasV = (m: CursorMode) => m === 'V' || m === 'TV';
 
 // xyStyle: null draws Y-T, else X-Y in that style (no markers, no cursors).
-export function draw(c: HTMLCanvasElement, s: State['scope'], frames: Frame[], cur: Cur, cursors: CursorMode, xyStyle: XyStyle | null) {
+export function draw(c: HTMLCanvasElement, s: State['scope'], frames: Frame[], cur: Cur, cursors: CursorMode, xyStyle: XyStyle | null, look?: TraceLook) {
   const dpr = devicePixelRatio || 1;
   const W = Math.round(c.clientWidth * dpr), H = Math.round(c.clientHeight * dpr);
   if (c.width !== W || c.height !== H) { c.width = W; c.height = H; }
@@ -33,7 +37,11 @@ export function draw(c: HTMLCanvasElement, s: State['scope'], frames: Frame[], c
   // io.fetchChannel returns the 10-div screen window (or the whole record when it's shorter).
   // ponytail: no zoom into the full record yet.
   const f0 = frames[0], { t0, span } = timeWindow(s, f0);
-  for (const f of frames) drawTrace(g, W, H, f, s.ch[f.ch], t0, span, dpr);
+  const sinc = look?.interp === 'sinc';
+  look?.layer.paint(g, W, H, viewKey(s), frames, look.persist, performance.now(), (lg) => {
+    for (const f of frames) drawTrace(lg, W, H, f, s.ch[f.ch], t0, span, dpr, sinc);
+  });
+  for (const f of frames) drawTrace(g, W, H, f, s.ch[f.ch], t0, span, dpr, sinc);
   drawMarkers(g, W, H, s, dpr);
   if (!frames.length) waiting(g, W, H, dpr);
   if (cursors !== 'OFF') drawCursors(g, W, H, cur, cursors, dpr);
@@ -72,13 +80,19 @@ function drawGrid(g: CanvasRenderingContext2D, W: number, H: number, dpr: number
   g.stroke();
 }
 
-// Min/max of the samples (or PEAK buckets) falling in each pixel column.
-function drawTrace(g: CanvasRenderingContext2D, W: number, H: number, f: Frame, ch: Channel, t0: number, span: number, dpr: number) {
+// What a persisted trace was drawn for: a change of any of these moves traces on screen.
+const viewKey = (s: State['scope']) => `${s.tb} ${s.hoff} ${s.trig.pos} ${s.roll} ${s.ch.map((c) => `${c.on},${c.vdivMv},${c.probe},${c.offsetDiv}`).join('|')}`;
+
+// Min/max of the samples (or PEAK buckets) falling in each pixel column; with sinc and few samples on
+// screen, the sin(x)/x reconstruction through them instead.
+function drawTrace(g: CanvasRenderingContext2D, W: number, H: number, f: Frame, ch: Channel, t0: number, span: number, dpr: number, sinc = false) {
   const vd = vdiv(ch), offs = ch.offsetDiv * vd, dy = H / 8;
   const Y = (v: number) => H / 2 - ((v + offs) / vd) * dy;
   const lo = f.lo ?? f.volts, hi = f.hi ?? f.volts, n = lo.length;
   g.strokeStyle = colors().ch[f.ch];
   g.lineWidth = 1.3 * dpr;
+  const smooth = sinc ? sincColumns(f, t0, span, W) : null;
+  if (smooth) return drawColumns(g, smooth, Y, H);
   g.beginPath(); // the first lineTo on an empty path is a moveTo (canvas spec)
   for (let x = 0; x < W; x++) {
     const i0 = Math.max(0, Math.floor((t0 + (x / W) * span - f.xorig) / f.xinc));
@@ -88,6 +102,17 @@ function drawTrace(g: CanvasRenderingContext2D, W: number, H: number, f: Frame, 
     for (let i = i0, end = Math.max(i1, i0 + 1); i < end; i++) { if (lo[i] < mn) mn = lo[i]; if (hi[i] > mx) mx = hi[i]; }
     g.lineTo(x, clampY(Y(mn), H));
     g.lineTo(x, clampY(Y(mx), H));
+  }
+  g.stroke();
+}
+
+function drawColumns(g: CanvasRenderingContext2D, ys: Float32Array, Y: (v: number) => number, H: number) {
+  g.beginPath();
+  let pen = false;
+  for (let x = 0; x < ys.length; x++) {
+    if (Number.isNaN(ys[x])) { pen = false; continue; }
+    if (pen) g.lineTo(x, clampY(Y(ys[x]), H)); else g.moveTo(x, clampY(Y(ys[x]), H));
+    pen = true;
   }
   g.stroke();
 }

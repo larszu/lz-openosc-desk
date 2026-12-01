@@ -45,6 +45,12 @@ export const MEAS_MAX = 8;
 export const TREND_WINDOWS = [10, 60, 600, 3600, 0] as const; // DMM trend, seconds (0: all)
 type TrendY = { key: string; lo: number; hi: number }; // `key`: the function and unit it was set in
 export type XyStyle = 'dots' | 'lines';
+// Y-T trace drawing (views/scopeDisplay.ts): straight lines or sin(x)/x between sparse samples, and how
+// long earlier traces stay (persistence, seconds to fade to 1/e; inf keeps them).
+export const INTERPS = ['lines', 'sinc'] as const;
+export type Interp = (typeof INTERPS)[number];
+export const PERSISTS = ['off', '0.5', '2', 'inf'] as const;
+export type Persist = (typeof PERSISTS)[number];
 export const FFT_SCALES = ['DBV', 'DBFS', 'LIN'] as const;
 export type FftScale = (typeof FFT_SCALES)[number];
 export type SaveOff = 'unavailable' | 'full' | 'other-tab' | 'failed'; // why the DMM recording isn't saved
@@ -101,6 +107,8 @@ export type State = {
   decoder: Decoder | null; // null: not read (or Decode off)
   xy: boolean; // the scope plots CH2 against CH1 (the meter itself stays Y-T); off on every load
   xyStyle: XyStyle;
+  scopeInterp: Interp;
+  scopePersist: Persist;
   bodeCursors: boolean;
   logging: boolean;
   armed: boolean; // waiting for `trig.start`; never while logging
@@ -194,6 +202,8 @@ export const useDev = create<State>((set) => ({
   decoder: null,
   xy: false,
   xyStyle: 'dots',
+  scopeInterp: 'lines',
+  scopePersist: 'off',
   bodeCursors: false,
   logging: false,
   armed: false,

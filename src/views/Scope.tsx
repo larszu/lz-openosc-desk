@@ -5,7 +5,7 @@ import { genHalvesScope, HALVED_NOTE, interleaveBlockers, MEM_DEPTHS, probesFor,
 import { approxFreq } from '../dsp';
 import { fmtStable, fmtTime, fmtVolt } from '../format';
 import * as io from '../io';
-import { useDev, type Channel, type CursorMode, type ScopeFold, type State } from '../store';
+import { useDev, type Channel, type CursorMode, type Interp, type Persist, type ScopeFold, type State } from '../store';
 import { colors } from '../theme';
 import { Btn, CH_COLOR, Columns, M, Panel, Row, Seg, Select, Slider, Stepper, Toggle } from '../ui';
 import { DecodePanel } from './ScopeDecode';
@@ -16,8 +16,12 @@ import { SerialDecode } from './SerialDecode';
 import { MeasPicker, MeasTable, useFrameTick } from './ScopeMeas';
 import { useShown, useXyGuard, XyControls } from './ScopeXy';
 import { draw, hasT, hasV, isRolling, timeWindow, type Cur, type CurLine } from './scopeCanvas';
+import { PersistLayer } from './scopeDisplay';
 
 const CURSOR_OPTS: { id: CursorMode; label: string }[] = [{ id: 'OFF', label: 'Off' }, { id: 'T', label: 'Time' }, { id: 'V', label: 'Level' }, { id: 'TV', label: 'Both' }];
+const INTERP_OPTS: { id: Interp; label: string }[] = [{ id: 'lines', label: 'Lines' }, { id: 'sinc', label: 'sin x/x' }];
+const PERSIST_OPTS: { id: Persist; label: string }[] = [{ id: 'off', label: 'Persist off' }, { id: '0.5', label: 'Persist 0.5 s' }, { id: '2', label: 'Persist 2 s' }, { id: 'inf', label: 'Persist ∞' }];
+const INTERP_HELP = 'sin(x)/x: between sparse samples (fast timebases, ≥ 4 px a sample) draw the band-limited reconstruction instead of straight lines';
 const CURSOR_CLASS: Record<CursorMode, string | false> = { OFF: false, T: 'cursor-ew-resize', V: 'cursor-ns-resize', TV: 'cursor-crosshair' };
 
 function nearestLine(c: Cur, mode: CursorMode, x: number, y: number, w: number, h: number): CurLine {
@@ -202,12 +206,16 @@ function PlotTools({ onCsv, onPng }: { onCsv: () => void; onPng: () => void }) {
   const fft = useDev((st) => st.fft);
   const decode = useDev((st) => st.decode);
   const xy = useDev((st) => st.xy);
+  const interp = useDev((st) => st.scopeInterp);
+  const persist = useDev((st) => st.scopePersist);
   const setView = useDev((st) => st.set);
   return (
     <div className="ml-auto flex flex-wrap items-center gap-2">
       <XyControls />
       {!xy && <>
         <span className="flex items-center gap-1.5 text-xs text-muted"><Crosshair size={13} /><Seg size="xs" value={cursors} options={CURSOR_OPTS} onChange={(c) => setView({ cursors: c })} /></span>
+        <span title={INTERP_HELP}><Seg size="xs" value={interp} options={INTERP_OPTS} onChange={(v) => setView({ scopeInterp: v })} /></span>
+        <Select label="Persistence" value={persist} options={PERSIST_OPTS} onChange={(v) => setView({ scopePersist: v })} />
         <Btn active={fft} onClick={() => setView({ fft: !fft })}><Waves size={13} /> FFT</Btn>
         <Btn active={decode} title="Show the meter's protocol decoder result" onClick={() => setView({ decode: !decode })}><Binary size={13} /> Decode</Btn>
       </>}
@@ -391,16 +399,17 @@ function Measurements({ cur, onDrag, onPick }: { cur: React.RefObject<Cur>; onDr
 function useDrawLoop(ref: React.RefObject<HTMLCanvasElement | null>, cur: React.RefObject<Cur>) {
   useEffect(() => {
     let raf = 0, last: unknown[] = [];
+    const layer = new PersistLayer(); // this plot's persisted traces
     const loop = () => {
       raf = requestAnimationFrame(loop);
       const st = useDev.getState(), c = ref.current!, k = cur.current;
-      const now = [io.scopeData.frames, st.scope, st.cursors, st.xy, st.xyStyle, st.theme, k.a, k.b, k.ya, k.yb, c.clientWidth, c.clientHeight, devicePixelRatio];
+      const now = [io.scopeData.frames, st.scope, st.cursors, st.xy, st.xyStyle, st.theme, st.scopeInterp, st.scopePersist, k.a, k.b, k.ya, k.yb, c.clientWidth, c.clientHeight, devicePixelRatio];
       if (now.every((v, i) => v === last[i])) return;
       last = now;
-      draw(c, st.scope, io.scopeData.frames, k, st.cursors, st.xy ? st.xyStyle : null);
+      draw(c, st.scope, io.scopeData.frames, k, st.cursors, st.xy ? st.xyStyle : null, { interp: st.scopeInterp, persist: st.scopePersist, layer });
     };
     raf = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(raf);
+    return () => { cancelAnimationFrame(raf); layer.reset(); };
   }, [ref, cur]);
 }
 
