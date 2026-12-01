@@ -81,9 +81,19 @@ const MSC_CMD: Record<number, string> = {
   0x13: 'SEQUENCE_+', 0x14: 'SEQUENCE_-', 0x15: 'START_CLOCK', 0x16: 'STOP_CLOCK', 0x17: 'ZERO_CLOCK', 0x18: 'SET_CLOCK',
   0x19: 'MTC_CHASE_ON', 0x1A: 'MTC_CHASE_OFF', 0x1B: 'OPEN_CUE_LIST', 0x1C: 'CLOSE_CUE_LIST', 0x1D: 'OPEN_CUE_PATH', 0x1E: 'CLOSE_CUE_PATH',
 };
-const Q_FIELDS = new Set([0x01, 0x02, 0x03, 0x05, 0x0B, 0x10, 0x11, 0x12, 0x13, 0x14]);
-// [MSC] TIMED_GO: a 5-byte time (hr mn sc fr ff) before the Q fields.
-const TIMED_GO = 0x04;
+// [MSC] which cue fields each command carries after its fixed data. GO and its kin carry all three;
+// STANDBY_+ through CLOSE_CUE_LIST only a Q_list; OPEN/CLOSE_CUE_PATH only a Q_path. Reading a
+// Q_list as a Q_number would show "Q 5" for what the sender meant as list 5.
+type CueField = 'number' | 'list' | 'path';
+const Q_ALL: CueField[] = ['number', 'list', 'path'];
+const MSC_CUE: Record<number, CueField[]> = {
+  0x01: Q_ALL, 0x02: Q_ALL, 0x03: Q_ALL, 0x04: Q_ALL, 0x05: Q_ALL, 0x0B: Q_ALL, 0x10: Q_ALL,
+  0x11: ['list'], 0x12: ['list'], 0x13: ['list'], 0x14: ['list'], 0x15: ['list'], 0x16: ['list'], 0x17: ['list'],
+  0x18: ['list'], 0x19: ['list'], 0x1A: ['list'], 0x1B: ['list'], 0x1C: ['list'], 0x1D: ['path'], 0x1E: ['path'],
+};
+// [MSC] TIMED_GO and SET_CLOCK: a 5-byte time (hr mn sc fr ff) before the cue fields.
+const TIMED_GO = 0x04, SET_CLOCK = 0x18;
+const timeLead = (cmd: number) => (cmd === TIMED_GO || cmd === SET_CLOCK ? 5 : 0);
 
 // ---------------------------------------------------------------- message contents
 
@@ -127,22 +137,22 @@ export const fullFrameOf = (v: number[]): MtcTime => ({ h: v[5] & 0x1F, m: v[6],
 
 // [MSC] the ASCII fields after the command, separated by 00: Q number, Q list, Q path.
 export type MscCue = { number?: string; list?: string; path?: string };
-function cueOf(d: number[]): MscCue {
-  const [number, list, path] = String.fromCharCode(...d).split('\0');
-  return { ...(number && { number }), ...(list && { list }), ...(path && { path }) };
+function cueOf(d: number[], fields: CueField[]): MscCue {
+  const parts = String.fromCharCode(...d).split('\0');
+  return Object.fromEntries(fields.map((f, i) => [f, parts[i]]).filter(([, v]) => v));
 }
 const cueText = (q: MscCue) =>
   [q.number && `Q ${q.number}`, q.list && `list ${q.list}`, q.path && `path ${q.path}`].filter(Boolean).join(' · ');
 
 // [MSC] the data before or instead of the Q fields: FIRE one macro number; SET a control number
-// and a value, 14 bits each, LSB first; TIMED_GO a time hr mn sc fr ff.
+// and a value, 14 bits each, LSB first; TIMED_GO and SET_CLOCK a time hr mn sc fr ff.
 function mscExtra(cmd: number, d: number[]): string {
   if (cmd === 0x07 && d.length) return `macro ${d[0]}`;
   if (cmd === 0x06 && d.length >= 4) return `control ${d[0] | (d[1] << 7)} = ${d[2] | (d[3] << 7)}`;
-  if (cmd === TIMED_GO && d.length >= 5) return `at ${two(d[0] & 0x1F)}:${two(d[1])}:${two(d[2])}:${two(d[3])}`;
+  if (timeLead(cmd) && d.length >= 5) return `at ${two(d[0] & 0x1F)}:${two(d[1])}:${two(d[2])}:${two(d[3])}`;
   return '';
 }
-const mscCue = (cmd: number, d: number[]): MscCue => (Q_FIELDS.has(cmd) ? cueOf(d) : cmd === TIMED_GO ? cueOf(d.slice(5)) : {});
+const mscCue = (cmd: number, d: number[]): MscCue => (MSC_CUE[cmd] ? cueOf(d.slice(timeLead(cmd)), MSC_CUE[cmd]) : {});
 
 export type Msc = { device: number; format: string; command: string; cue: MscCue; text: string };
 // [MSC] F0 7F <device_ID> 02 <command_format> <command> <data> F7. device_ID 7F is all-call.

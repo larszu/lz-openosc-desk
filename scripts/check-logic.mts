@@ -4669,7 +4669,10 @@ function exOf(name: string) {
   assert.deepEqual([mscOf(go)?.command, mscOf(go)?.cue, mscOf(go)?.format], ['GO', { number: '12.5' }, 'Lighting'], 'midi: MSC GO with Q number');
   assert.deepEqual(parseMidi(timed(go)).map((p) => [p.name, p.detail]), [['MSC GO', 'GO Q 12.5 · Lighting · device all-call']], 'midi: MSC in the packet list');
   assert.equal(mscOf([0xF0, 0x7F, 0x01, 0x02, 0x10, 0x01, 0x31, 0x00, 0x32, 0xF7])?.text, 'GO Q 1 · list 2', 'midi: MSC Q list after 00');
-  checks += 3;
+  // STANDBY_+ carries a Q_list only, OPEN_CUE_PATH a Q_path only, SET_CLOCK a time then a Q_list.
+  assert.deepEqual([[0x11, [0x35]], [0x1D, [0x37]], [0x18, [0x21, 0x02, 0x03, 0x04, 0x00, 0x39]]].map(([c, d]) => mscOf([0xF0, 0x7F, 0x01, 0x02, 0x10, c as number, ...(d as number[]), 0xF7])?.text),
+    ['STANDBY_+ list 5', 'OPEN_CUE_PATH path 7', 'SET_CLOCK list 9 at 01:02:03:04'], 'midi: MSC cue fields by command');
+  checks += 4;
 
   // Clock tempo: 24 per quarter note, 20.833 ms apart is 120 BPM; pasted hex has no timing.
   const clocks = Array.from({ length: 25 }, (_, k) => timed([0xF8], k * 60 / (120 * 24))).flat();
