@@ -96,7 +96,7 @@ export const CATALOG: readonly Tool[] = [
     window: fftWindow('BLACK; harmonics only'),
     n: { type: 'integer', description: 'Harmonics: highest harmonic to list (default 10)', minimum: 2, maximum: 20 },
   }, ['channel', 'kind']), false, RECORD_TIMEOUT_S),
-  tool('decode_uart', "Decode async serial (UART, RS-232, RS-422/485) from the whole record on the host, as the app's Serial decode panel does: per line the bytes with their times, framing/parity/break counts and a note when the record is too slow; with interpret, also the protocol telegrams.", obj({
+  tool('decode_uart', "Decode async serial (UART, RS-232, RS-422/485) from the whole record on the host, as the app's Serial decode panel does: per line the bytes with their times, framing/parity/break counts and a note when the record is too slow; with interpret, also the protocol telegrams. When the decode looks wrong it adds a wiring diagnosis (A/B swapped, wrong baud or framing) with the settings that decode cleanly.", obj({
     source: { type: 'string', description: 'duplex: CH1 and CH2 each a line (default); CH1 or CH2 alone; pair: the difference CH1 − CH2 (RS-485, one RS-422 direction)', enum: ['duplex', 'CH1', 'CH2', 'pair'] },
     baud: { description: 'Baud rate, or auto to measure it from the shortest bit on the first line (default auto)', enum: ['auto', ...BAUDS] },
     bits: { type: 'integer', description: 'Data bits (default 8)', minimum: 5, maximum: 9 },

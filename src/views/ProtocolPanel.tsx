@@ -64,6 +64,7 @@ function merge(streams: { line: string; bytes: SerialByte[] }[]): SerialByte[] {
 }
 
 type Stream = { line: string; bytes: SerialByte[] };
+const NO_DIAGNOSE_TEXT = 'Wiring diagnosis needs a scope record: pasted hex and capture files hold decoded bytes, not volts';
 // A capture file opened offline: it stands in for the live streams until closed.
 type Offline = { name: string; streams: Stream[]; baud?: number; protocol?: string };
 
@@ -81,7 +82,9 @@ const panelBaud = (pasted: boolean, offline: Offline | null, liveBaud?: number) 
 // memo: the Scope view re-renders on every status poll; the table and the DMX grid need not.
 // ltc: house LTC from the same record, for the 9-pin comparison; pasted hex and captures have none.
 // breaks: the record's DMX BREAK/MAB lengths, for the RDM timing check; likewise live only.
-export const ProtocolPanel = memo(function ProtocolPanel(live: { streams: Stream[]; baud?: number; ltc?: HouseLtc; breaks?: RdmBreak[] }) {
+// onDiagnose: the live record's wiring diagnosis (Serial decode); pasted hex and an opened capture
+// hold bytes, not volts, so they have nothing to re-decode.
+export const ProtocolPanel = memo(function ProtocolPanel(live: { streams: Stream[]; baud?: number; ltc?: HouseLtc; breaks?: RdmBreak[]; onDiagnose?: () => void }) {
   const [proto, setProto] = useState<ProtoChoice>('sony9');
   const { offline, open, close } = useOffline(setProto);
   const streams = offline?.streams ?? live.streams;
@@ -133,7 +136,10 @@ export const ProtocolPanel = memo(function ProtocolPanel(live: { streams: Stream
           />
         </div>
         {pasted && 'error' in pasted && <p className="text-xs text-danger">{pasted.error}</p>}
-        <IdentifyBar bytes={bytes} baud={baud} current={proto} onPick={setProto} />
+        <IdentifyBar
+          bytes={bytes} baud={baud} current={proto} onPick={setProto} onDiagnose={isPasted || offline ? undefined : live.onDiagnose}
+          noDiagnose={live.onDiagnose && (isPasted || offline) ? NO_DIAGNOSE_TEXT : undefined}
+        />
         {info && <SetupDecoderButton id={proto} label={info.label} baud={baud} />}
 
         {!info && <ExploreSection bytes={bytes} baud={baud ?? pickBaud} />}

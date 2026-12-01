@@ -73,6 +73,9 @@ install, no backend. Your data never leaves your machine.
   the instrument (Analyze → Decoder) and the app reads it.
 - **Decode both directions of an RS-422 link at once**: CH1 and CH2 as two lines, or CH1−CH2 as
   a pair, with automatic levels and baud rate, parity, stop bits, breaks and framing errors.
+- **Diagnose wiring**: when a line decodes into errors, one click re-decodes the scope record with
+  A/B swapped, the measured and neighbouring baud rates and the usual framings, and says what to
+  change ("Baud is 38400, not 9600"), with Apply. Saved captures hold bytes, not volts, so they cannot be re-decoded.
 - **Read the bytes as studio protocols**: Sony 9-pin, VISCA, Pelco-D, Pelco-P, TSL UMD 3.1/4.0/5.0,
   Probel SW-P-08, Panasonic PTZ (AW-HE/AW-UE, RS-422), Sony LANC (Control-L) and DMX512/RDM, with named commands, checksum OK/bad and a 512-slot DMX grid that marks changed
   slots; click up to 8 slots (or 16-bit coarse/fine pairs) to plot them over time with spikes, ±1
