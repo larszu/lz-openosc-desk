@@ -11,6 +11,7 @@ import { dmmDiff } from '../src/io/dmm.ts';
 import { genDiff } from '../src/io/gen.ts';
 import { initialTheme, resolveTheme, THEMES, unsavedData, useDev } from '../src/store.ts';
 import { parsePrefs } from '../src/prefs.ts';
+import { fadeKeep, SINC_MIN_PX, sincColumns } from '../src/views/scopeDisplay.ts';
 import { decimate, flushPlan, Recording, REC_MAX } from '../src/recording.ts';
 import { csvBaud, decodeStreams, eventBytes, lineRoles, parseDecodeCsv, parseDecodeResult, saveState } from '../src/decode/devcsv.ts';
 import { dmxBreaks, dmxTiming, pairLevels, phyCheck, phyValue, serialLine, type PhyRow } from '../src/decode/phy.ts';
@@ -5025,6 +5026,42 @@ function exOf(name: string) {
   assert.deepEqual(['v0.22.7', 'v0.22.8', 'v0.22.15', 'v0.21.19', 'v1.0.0', 'nightly'].map((t) => keylessRelease('official', t)), [false, true, true, false, true, false], 'keylessRelease official');
   assert.deepEqual(['lz-v0.22.15-64029f5', 'v0.22.15'].map((t) => keylessRelease('lz', t)), [true, false], 'keylessRelease lz: its own tags only');
   checks += 3;
+}
+
+// --- Y-T display (ideas from fletto2/zoyi_gui, reimplemented): sin(x)/x between sparse samples, and how
+// fast persisted traces fade ---
+{
+  // A 1 kHz sine at 10 kS/s (10 samples a period, well under Nyquist), 400 samples; 40 of them across
+  // 1000 columns: sparse enough for sin(x)/x.
+  const fs = 10_000, xinc = 1 / fs, n = 400, sine = (t: number) => Math.sin(2 * Math.PI * 1000 * t + 0.3);
+  const volts = Float32Array.from({ length: n }, (_, i) => sine(i * xinc));
+  const f = { volts, xinc, xorig: 0 };
+  const t0 = 180 * xinc, span = 40 * xinc, cols = 1000;
+  const ys = sincColumns(f, t0, span, cols)!;
+  assert.ok(ys && ys.length === cols, 'sincColumns: one value a column');
+  let worst = 0, linWorst = 0;
+  for (let x = 0; x < cols; x++) {
+    const t = t0 + (x / (cols - 1)) * span, p = t / xinc, k = Math.floor(p), lin = volts[k] + (volts[k + 1] - volts[k]) * (p - k);
+    worst = Math.max(worst, Math.abs(ys[x] - sine(t)));
+    linWorst = Math.max(linWorst, Math.abs(lin - sine(t)));
+  }
+  assert.ok(worst < 0.01, `sin(x)/x follows the sine between samples: worst ${worst.toFixed(4)}`);
+  assert.ok(linWorst > 0.04, `straight lines do not (${linWorst.toFixed(3)}), so the option matters`);
+  const onSamples = sincColumns(f, 100 * xinc, 10 * xinc, 41)!; // every 4th column sits on a sample
+  assert.ok(Array.from({ length: 11 }, (_, j) => Math.abs(onSamples[4 * j] - volts[100 + j])).every((d) => d < 1e-5), 'sin(x)/x passes through every sample');
+  assert.equal(sincColumns(f, 0, 300 * xinc, cols), null, `dense (≥ ${cols / SINC_MIN_PX} samples on screen): plain lines`);
+  assert.equal(sincColumns({ ...f, lo: volts, hi: volts }, t0, span, cols), null, 'PEAK buckets are no samples: plain lines');
+  const dc = sincColumns({ volts: new Float32Array(20).fill(1.5), xinc, xorig: 0 }, 0, 19 * xinc, 200)!;
+  assert.ok(dc.every((y) => Math.abs(y - 1.5) < 1e-6), 'a DC level stays flat, up to the record ends');
+  const past = sincColumns(f, (n - 5) * xinc, 20 * xinc, 200)!;
+  assert.ok(Number.isNaN(past[199]) && !Number.isNaN(past[0]), 'columns past the record are gaps');
+  checks += 8;
+
+  assert.deepEqual([fadeKeep('off', 10), fadeKeep('inf', 1e9), fadeKeep('2', 0)], [0, 1, 1], 'fadeKeep: off, ∞, no time passed');
+  assert.ok(Math.abs(fadeKeep('0.5', 500) - Math.exp(-1)) < 1e-12 && Math.abs(fadeKeep('2', 1000) - Math.exp(-0.5)) < 1e-12, 'fadeKeep: 1/e after the chosen time');
+  assert.deepEqual(parsePrefs('{"scopeInterp":"sinc","scopePersist":"inf"}'), { scopeInterp: 'sinc', scopePersist: 'inf' }, 'prefs: the display options survive a reload');
+  assert.deepEqual(parsePrefs('{"scopeInterp":"cubic","scopePersist":"10"}'), {}, 'prefs: unknown display options are dropped');
+  checks += 4;
 }
 
 console.log(`check-logic: ${checks} checks passed`);

@@ -69,6 +69,9 @@ Then click **Connect device** and choose the meter's serial port.
 - Export the full capture record as CSV, not just what's on screen.
 - **Analyses on the full record:** harmonics with THD, SINAD and ENOB, supply ripple (mean, rms,
   peak-to-peak) and LTC timecode, drop-frame included.
+- **sin(x)/x and persistence:** at fast timebases, with few samples across the screen, draw the
+  band-limited reconstruction between them instead of straight lines; keep earlier traces on screen
+  and let them fade (0.5 s, 2 s or never) to catch rare glitches and jitter. Both are remembered.
 - **XY mode:** plot CH2 against CH1 for Lissajous figures, component curves or vector art. Anything with
   two analog outputs can draw on it, like a clock face from an ESP32 driving its two DACs into CH1 and CH2.
   Dots or lines; needs both channels on and OpenOSC 0.21.9 or newer.
