@@ -2,12 +2,19 @@
 // LZ: larszu/OpenOSC pre-releases tagged lz-v<version>-<sha7>, builds of bve main plus the lz branch's
 // patches, none of them tested on hardware. The repos themselves are in electron/firmware-repos.cjs:
 // the renderer only ever names a channel.
-import type { Model } from '../device';
+import { fwAtLeast, type Model } from '../device';
 import { defaultRelease, namedAsset, type Release } from './image';
 
 export type FirmwareChannel = 'official' | 'lz';
 export const CHANNELS: readonly FirmwareChannel[] = ['official', 'lz']; // = the keys of electron/firmware-repos.cjs
 export const LZ_NOTE = 'fork build, not tested on hardware';
+// Keyless update (MMEM:UPL + SYST:REC:INST, bve/OpenOSC PR #148) is upstream: official releases carry it
+// from 0.22.8 on, every LZ build too. A release with it brings the Recovery that installs keylessly.
+export const KEYLESS_SINCE = '0.22.8';
+export function keylessRelease(channel: FirmwareChannel, tag: string): boolean {
+  if (channel === 'lz') return parseLzTag(tag) !== null;
+  return /^v\d+\.\d+\.\d+$/.test(tag) && fwAtLeast(tag.slice(1), KEYLESS_SINCE);
+}
 
 // The LZ repo also mirrors bve's plain v-tags; those are official builds and stay out of the LZ list.
 const LZ_TAG = /^lz-v(\d+\.\d+\.\d+)-([0-9a-f]{7})$/;

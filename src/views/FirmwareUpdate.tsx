@@ -7,7 +7,8 @@ import { CircleCheck, Cpu, ExternalLink, FolderOpen, Loader2, ShieldAlert, Trian
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { fwAtLeast, type Model } from '../device';
-import { CHANNELS, channelReleases, defaultFor, installedBuild, installRecord, loadChannel, loadInstall, LZ_NOTE, recoveryAsset, saveChannel, saveInstall, type FirmwareChannel as Channel } from '../firmware/channels';
+import { CHANNELS, channelReleases, defaultFor, installedBuild, installRecord, KEYLESS_SINCE, keylessRelease, loadChannel, loadInstall, LZ_NOTE, recoveryAsset, saveChannel, saveInstall, type FirmwareChannel as Channel } from '../firmware/channels';
+import { saveRetroGo, type RetroGoInstall } from '../games/library';
 import { assess, deviceName, PACKAGE_RECOVERY, expectedSha, parseImage, pickAsset, sha256Hex, type Image, type Release } from '../firmware/image';
 import { bridge, installA, probePath, reconnectAndCheck, stageB, type StageResult } from '../io/firmware';
 import { unsavedData, useDev } from '../store';
@@ -16,7 +17,7 @@ import { Btn, Seg } from '../ui';
 const RELEASES_PAGE = 'https://github.com/bve/OpenOSC/releases';
 
 // from: the release it came from (a local file has none); remembered after a successful install.
-type Loaded = { name: string; bytes: Uint8Array; image: Image; sha: { want: string | null; got: string } | null; error?: string; origin: string; from?: { channel: Channel; tag: string } };
+type Loaded = { name: string; bytes: Uint8Array; image: Image; sha: { want: string | null; got: string } | null; error?: string; origin: string; from?: { channel: Channel; tag: string }; retroGo?: RetroGoInstall };
 type Phase = { at: 'idle' } | { at: 'busy'; step: string; frac?: number } | { at: 'staged'; r: StageResult } | { at: 'done'; text: string; ok: boolean } | { at: 'failed'; text: string };
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -106,10 +107,12 @@ function useChannelList(want: Channel, channel: Channel, releases: Release[] | n
 }
 
 // After a successful install: what went on which device. A local file makes the build unknown again.
+// A Retro-Go build is remembered for the Games dialog; any other image forgets the one before.
 function remember(file: Loaded, version: string) {
   const serial = useDev.getState().idn?.serial;
   if (!serial) return;
   saveInstall(serial, file.from ? installRecord(file.from.channel, file.from.tag, serial, version) : null);
+  saveRetroGo(serial, file.retroGo ?? null);
 }
 
 function Updater() {
@@ -169,19 +172,20 @@ function Actions({ busy, ready, keyless, onInstall }: { busy: boolean; ready: bo
   );
 }
 
-// What the device runs, the channel switch and, for LZ on a device without keyless update, the Recovery
-// steps. `recorded` changes after an install was remembered, so the label is read again.
+// What the device runs, the channel switch and, for a release with keyless update on a device without
+// it, the Recovery steps. `recorded` changes after an install was remembered, so the label is read again.
 function ChannelHeader({ channel, onChange, busy, src, path, recorded }: { channel: Channel; onChange: (c: Channel) => void; busy: boolean; src: ReturnType<typeof useSource>; path: 'A' | 'B' | null; recorded: number }) {
   const { model, idn } = useDev(useShallow((s) => ({ model: s.model, idn: s.idn })));
   const official = useChannelList('official', channel, src.releases);
   const lz = useChannelList('lz', channel, src.releases);
   const build = useMemo(() => (idn ? installedBuild(loadInstall(idn.serial), idn, official, lz) : null), [idn, official, lz, recorded]);
-  const lzRelease = channel === 'lz' ? src.releases?.find((r) => r.tag === src.tag) ?? src.releases?.[0] : undefined;
+  const chosen = src.releases?.find((r) => r.tag === src.tag) ?? (channel === 'lz' ? src.releases?.[0] : undefined);
+  const keyless = chosen && keylessRelease(channel, chosen.tag) ? chosen : undefined;
   return (
     <>
       {idn?.fw && <p className="text-xs text-muted">Device runs: <span className="font-mono text-fg">{idn.fw}</span> ({build ?? 'unknown build'})</p>}
       <ChannelSwitch channel={channel} onChange={onChange} busy={busy} />
-      {lzRelease && path === 'B' && <LzRecoverySteps release={lzRelease} model={model} />}
+      {keyless && path === 'B' && <RecoverySteps release={keyless} model={model} lz={channel === 'lz'} />}
     </>
   );
 }
@@ -197,23 +201,25 @@ function ChannelSwitch({ channel, onChange, busy }: { channel: Channel; onChange
         Channel <Seg value={channel} options={CHANNEL_OPTIONS.map((o) => ({ ...o, disabled: busy }))} onChange={onChange} />
       </div>
       {channel === 'lz' && (
-        <p className="flex items-start gap-2 text-xs text-amber"><TriangleAlert size={14} className="mt-px shrink-0" /> LZ builds come from the larszu/OpenOSC fork (bve/OpenOSC main plus the keyless-update patches). Every one is a {LZ_NOTE}.</p>
+        <p className="flex items-start gap-2 text-xs text-amber"><TriangleAlert size={14} className="mt-px shrink-0" /> LZ builds come from the larszu/OpenOSC fork: bve/OpenOSC main plus the fork's own patches. Keyless update (SCPI upload) is no longer one of them: it is upstream since bve/OpenOSC pull request 148, in official releases from {KEYLESS_SINCE} on. Every LZ build is a {LZ_NOTE}.</p>
       )}
     </div>
   );
 }
 
-// Keyless install needs the LZ Recovery; a device that still answers -113 (path B) gets it the documented
-// way (OpenOSC README, 'Step 1: install the Recovery bootloader'). The app only links the release page.
-function LzRecoverySteps({ release, model }: { release: Release; model: Model }) {
+// Keyless install needs a Recovery that has it (official from KEYLESS_SINCE, every LZ one); a device that
+// still answers -113 (path B) gets it the documented way (OpenOSC README, 'Step 1: install the Recovery
+// bootloader'). The app only links the release page.
+function RecoverySteps({ release, model, lz }: { release: Release; model: Model; lz: boolean }) {
   const ztk = recoveryAsset(release, model)?.name ?? `OpenOSC-Recovery-${model}-v<version>.ZTK`;
+  const page = release.url ?? (lz ? 'https://github.com/larszu/OpenOSC/releases' : 'https://github.com/bve/OpenOSC/releases');
   return (
     <div className="space-y-2 rounded-md border border-amber/40 bg-amber/10 p-3 text-xs">
-      <div className="font-semibold">First install the LZ Recovery (once). This device has no keyless update yet.</div>
+      <div className="font-semibold">First install this release's Recovery (once). This device has no keyless update yet.</div>
       <ol className="list-decimal space-y-0.5 pl-5">
         <li>
           Download <span className="font-mono">{ztk}</span> from{' '}
-          <a href={release.url ?? 'https://github.com/larszu/OpenOSC/releases'} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-accent hover:underline">the release page <ExternalLink size={12} /></a>
+          <a href={page} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-accent hover:underline">the release page <ExternalLink size={12} /></a>
         </li>
         <li>Switch the device off, hold <b>F1</b>, switch it on, release <b>F1</b> at <b>USB: Disk Driver</b></li>
         <li>Connect it to this computer: a drive named <span className="font-mono">FLASH</span> appears</li>
@@ -222,7 +228,7 @@ function LzRecoverySteps({ release, model }: { release: Release; model: Model })
         <li>The device restarts into OpenOSC Recovery (restart it yourself if it does not)</li>
         {model === 'ZT703S' && <li>If it does not install, rename the file to <span className="font-mono">ZOYI-703S-FW-V143.ZTK</span> and copy it again (Boot v1.0.15 units)</li>}
       </ol>
-      <div className="text-muted">Recovery then shows its menu and the device storage as a drive: copy the LZ <span className="font-mono">.OSC</span> into <span className="font-mono">openosc/UPDATE</span> and install it there (UPDATE FIRMWARE, file, F3). From then on, updates from this dialog are keyless.</div>
+      <div className="text-muted">Recovery then shows its menu and the device storage as a drive: copy the <span className="font-mono">.OSC</span> into <span className="font-mono">openosc/UPDATE</span> and install it there (UPDATE FIRMWARE, file, F3). From then on, updates from this dialog are keyless.</div>
     </div>
   );
 }

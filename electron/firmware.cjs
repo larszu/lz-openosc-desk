@@ -10,7 +10,7 @@ const https = require('node:https');
 const os = require('node:os');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
-const { repoOf } = require('./firmware-repos.cjs');
+const { allowedUrl, repoOf } = require('./firmware-repos.cjs');
 
 // One API page per channel: the LZ repo also mirrors bve's plain v-tags, which the renderer drops.
 const releasesUrl = (channel) => `https://api.github.com/repos/${repoOf(channel)}/releases?per_page=30`;
@@ -19,15 +19,13 @@ const MAX_JSON = 4 << 20;
 const DRIVE_WAIT_MS = 60000;
 const UA = 'lz-openosc-desk'; // GitHub's API refuses requests without a User-Agent; a generic one
 
-// Release assets live on github.com and redirect to GitHub's object stores; nothing else is fetched.
-const HOSTS = new Set(['api.github.com', 'github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com']);
-const allowedHost = (url) => {
-  try { const u = new URL(url); return u.protocol === 'https:' && HOSTS.has(u.hostname); } catch { return false; }
-};
+// Nothing is fetched outside the allowlist (electron/firmware-repos.cjs): the firmware repos and the
+// Retro-Go build repos (bve/OpenOSC-RetroGo, larszu/OpenOSC-RetroGo) on GitHub, and GitHub's object
+// stores a release asset redirects to. Every redirect hop is checked again.
 
 function get(url, max, accept, hops = 5) {
   return new Promise((resolve, reject) => {
-    if (!allowedHost(url)) return reject(new Error(`refusing to fetch from ${url}`));
+    if (!allowedUrl(url)) return reject(new Error(`refusing to fetch from ${url}`));
     const req = https.get(url, { headers: { 'User-Agent': UA, Accept: accept }, timeout: 30000 }, (res) => {
       const { statusCode = 0, headers } = res;
       if (statusCode >= 300 && statusCode < 400 && headers.location) {
@@ -55,7 +53,7 @@ async function releases(channel) {
   const list = JSON.parse((await get(releasesUrl(channel), MAX_JSON, 'application/vnd.github+json')).toString('utf8'));
   return list.filter((r) => !r.draft).map((r) => ({
     tag: r.tag_name, name: r.name || r.tag_name, prerelease: !!r.prerelease, published_at: r.published_at, body: r.body || '',
-    url: allowedHost(r.html_url) ? r.html_url : undefined, // the release page, linked for the Recovery .ZTK
+    url: allowedUrl(r.html_url) ? r.html_url : undefined, // the release page, linked for the Recovery .ZTK
     assets: (r.assets || []).map((a) => ({ name: a.name, size: a.size, digest: a.digest ?? null, browser_download_url: a.browser_download_url })),
   }));
 }

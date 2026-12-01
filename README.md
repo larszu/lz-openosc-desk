@@ -334,11 +334,12 @@ notes (and GitHub's own checksum, both must agree), the image header, its CRC an
 image is for your model (ZT703S or ZT706S). A local file has no published checksum, so you
 confirm that you trust it. Downgrades get a warning. Keep USB power connected.
 
-- **Keyless** (firmware with keyless update support, `MMEM:UPL`): the app uploads the image over
+- **Keyless** (official OpenOSC 0.22.8 and newer, every LZ build: `MMEM:UPL`, upstream since
+  bve/OpenOSC PR #148): the app uploads the image over
   USB, the device restarts into Recovery, installs it and starts it. The app reconnects and
   checks the version. A Recovery older than the firmware stops in its menu instead: press
   UPDATE FIRMWARE, pick the file, F3, then START APPLICATION.
-- **Recovery drive** (every release so far, e.g. 0.21.19): the app restarts the device into
+- **Recovery drive** (firmware without it, e.g. 0.21.19 and 0.22.7 or older): the app restarts the device into
   Recovery, copies the image to `openosc/UPDATE` on its USB drive, reads it back and ejects the
   drive. At the device: **UPDATE FIRMWARE** → the file → **F3**, then **START APPLICATION**.
   **Reconnect and check** confirms the new version.
@@ -351,21 +352,26 @@ documented path in the OpenOSC README. The browser version links to the release 
 The dialog has two channels, and it remembers your choice. **Official** lists the
 [bve/OpenOSC](https://github.com/bve/OpenOSC/releases) releases as described above. **LZ** lists
 the builds of the [larszu/OpenOSC](https://github.com/larszu/OpenOSC/releases) fork, tagged
-`lz-v<version>-<commit>`, newest first: bve's main branch plus the fork's patches (keyless update).
+`lz-v<version>-<commit>`, newest first: bve's main branch plus the fork's own patches. Keyless
+update is not an LZ-only feature any more: it is upstream (bve/OpenOSC PR #148, official 0.22.8+).
 Every LZ build is a pre-release and **not tested on hardware**. The checks are the same as for an
 official release. An LZ build reports the same version as the official one, so the app remembers what
 it installed on which device and shows it as *Device runs: 0.22.7 (LZ f471b83)*. Keyless updates need
-the LZ Recovery. On a device without keyless update, the LZ channel shows the steps to install
-its `.ZTK` by hand and links the release page for the download.
+a Recovery that has them (official 0.22.8+ or LZ). On a device without keyless update, both channels
+show the steps to install the chosen release's `.ZTK` by hand and link its release page.
 
 ## Games (Retro-Go)
 
-The [OpenOSC-RetroGo](https://github.com/bve/OpenOSC-RetroGo) build adds Retro-Go emulators to
-OpenOSC 0.21.19. It replaces a 0.22.x firmware and its features (AWG, wireless) until you install a
-regular release again. In the desktop app, **⋮ → Games (Retro-Go)…** (also on the connect screen and
+A Retro-Go build is OpenOSC with Retro-Go emulators linked in, one OpenOSC version per build. The app
+offers the builds of [bve/OpenOSC-RetroGo](https://github.com/bve/OpenOSC-RetroGo/releases) and of
+your fork [larszu/OpenOSC-RetroGo](https://github.com/larszu/OpenOSC-RetroGo/releases) (tags
+`lz-openosc-v<OpenOSC>-retrogo-v<Retro-Go>`, not tested on hardware) and preselects the one carrying
+the OpenOSC version the device runs. It reads the device's firmware version and says whether the
+Retro-Go build this app installed still matches it. Installing a build replaces the firmware with its
+version until you install a regular release again. In the desktop app, **⋮ → Games (Retro-Go)…** (also on the connect screen and
 in the offline view) manages its library on the Recovery USB drive (`openosc/games`):
 
-- Install emulator cores (`.rgc`) from the latest release; each is checked against the release's
+- Install emulator cores (`.rgc`) from the chosen build; each is checked against the release's
   `SHA256SUMS` and GitHub's checksum before it is copied and read back.
 - Add your own ROM and BIOS files. The app checks extensions, names and the exact BIOS sizes; it
   never downloads or links ROMs or BIOS images.
@@ -374,7 +380,8 @@ in the offline view) manages its library on the Recovery USB drive (`openosc/gam
   against `SHA256SUMS` and hands it to the firmware dialog; a local copy goes through **Open local .OSC**.
 
 Start games by holding **F4** at power-on (F2 opens Recovery and wins when both are held). SCPI
-cannot tell whether the Retro-Go build is installed; the app only sees the folder on the drive.
+reports the same version with or without Retro-Go; the app knows only what it installed itself and
+the folder on the drive.
 Starting a game from the app would need a firmware change: a one-shot boot flag like the
 `recovery_request` behind `SYST:REC:INST` (bve/OpenOSC PR #148).
 

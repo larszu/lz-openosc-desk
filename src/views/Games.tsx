@@ -1,17 +1,22 @@
-// Games dialog (issue #89): the Retro-Go library of bve/OpenOSC-RetroGo on the Recovery USB drive.
-// A dialog, not a Mode tab: Recovery drops the SCPI link and the app falls back to the connect screen,
-// where a tab would vanish. Cores come from the release (checksummed); ROMs and BIOS only from the
-// user's own files. The combined firmware (.osc) goes through the firmware update dialog.
+// Games dialog (issue #89): the Retro-Go library on the Recovery USB drive, with builds from
+// bve/OpenOSC-RetroGo and the user's fork larszu/OpenOSC-RetroGo. A dialog, not a Mode tab: Recovery drops
+// the SCPI link and the app falls back to the connect screen, where a tab would vanish. The build offered
+// first carries the OpenOSC version the device runs. Cores come from the chosen build (checksummed); ROMs
+// and BIOS only from the user's own files. The combined firmware (.osc) goes through the firmware dialog.
 import { clsx } from 'clsx';
 import { Archive, ArchiveRestore, CircleCheck, Cpu, Download, ExternalLink, FilePlus, HardDrive, Joystick, Loader2, RotateCcw, ShieldAlert, TriangleAlert, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { fwAtLeast } from '../device';
 import * as io from '../io';
-import { downloadImage, gamesBridge, installCore, type Drive, type GamesRelease } from '../io/games';
-import { BIOS, biosCheck, libraryStatus, retroGoImageName, romFiles, romProblems, type LibraryStatus } from '../games/library';
+import { downloadImage, gamesBridge, installCore, type Drive, type GamesBuild } from '../io/games';
+import {
+  BIOS, biosCheck, libraryStatus, loadRetroGo, pickBuild, retroGoBuilds, retroGoImageName, retroGoState, romFiles, romProblems, SOURCE_LABEL, type LibraryStatus,
+} from '../games/library';
 import { useDev } from '../store';
 import { Btn } from '../ui';
 
-const RELEASES_PAGE = 'https://github.com/bve/OpenOSC-RetroGo/releases/latest';
+const RELEASES_PAGE = 'https://github.com/bve/OpenOSC-RetroGo/releases';
+const FORK_PAGE = 'https://github.com/larszu/OpenOSC-RetroGo/releases';
 const DRIVE_POLL_MS = 2000;
 
 type Note = { text: string; tone: 'ok' | 'bad' | 'busy' } | null;
@@ -41,27 +46,45 @@ function useDrive() {
   return { drive, refresh };
 }
 
+// Both sources' builds, newest OpenOSC first; the list of a source that failed says so, an empty one not.
+type Builds = { builds: GamesBuild[]; errors: string[] };
+function useBuilds() {
+  const [got, setGot] = useState<Builds | string | null>(null);
+  useEffect(() => {
+    gamesBridge()!.releases().then(
+      (r) => setGot({ builds: retroGoBuilds(r.releases), errors: Object.entries(r.errors).map(([k, e]) => `${SOURCE_LABEL[k as keyof typeof SOURCE_LABEL]}: ${e}`) }),
+      (e) => setGot(`Release list failed: ${errText(e)}`),
+    );
+  }, []);
+  return got;
+}
+
 function Library() {
   const { drive, refresh } = useDrive();
-  const [rel, setRel] = useState<GamesRelease | string | null>(null);
+  const got = useBuilds();
+  const fw = useDev((s) => s.idn?.fw);
+  const [chosen, setChosen] = useState<string | null>(null); // source + tag; null: the one pickBuild offers
   const [note, setNote] = useState<Note>(null);
   const [busy, setBusy] = useState(false);
-  useEffect(() => { gamesBridge()!.release().then(setRel, (e) => setRel(`Release list failed: ${errText(e)}`)); }, []);
   // One drive action at a time; each ends with a fresh listing.
   const act = async (step: string, fn: () => Promise<string | null>) => {
     setBusy(true); setNote({ text: step, tone: 'busy' });
     try { const t = await fn(); setNote(t ? { text: t, tone: 'ok' } : null); } catch (e) { setNote({ text: errText(e), tone: 'bad' }); }
     setBusy(false); void refresh();
   };
+  const builds = typeof got === 'object' && got ? got.builds : [];
+  const offered = pickBuild(builds, fw);
+  const build = builds.find((b) => `${b.source} ${b.tag}` === chosen) ?? offered?.build ?? null;
   const status = drive ? libraryStatus(drive.listing) : null;
   return (
     <>
       <DriveCard drive={drive} />
-      <FirmwareSteps rel={typeof rel === 'object' ? rel : null} busy={busy} act={act} />
-      {typeof rel === 'string' && <p className="text-xs text-danger">{rel}</p>}
+      <FirmwareSteps builds={builds} build={build} choose={setChosen} busy={busy} act={act} />
+      {typeof got === 'string' && <p className="text-xs text-danger">{got}</p>}
+      {typeof got === 'object' && got?.errors.map((e) => <p key={e} className="text-xs text-amber">{e}</p>)}
       {drive && status && (
         <>
-          <CoreList status={status} rel={typeof rel === 'object' ? rel : null} busy={busy} act={act} />
+          <CoreList status={status} rel={build} busy={busy} act={act} />
           <UserFiles drive={drive} status={status} busy={busy} act={act} />
           <Saves drive={drive} busy={busy} act={act} />
         </>
@@ -88,40 +111,75 @@ function DriveCard({ drive }: { drive: Drive | null | undefined }) {
               : <p>Hold <b>F2</b> at power-on for Recovery; its USB drive then appears on this computer.</p>}
           </div>
         )}
-      <p className="text-muted">SCPI cannot tell whether the Retro-Go build is installed: it reports the same as OpenOSC 0.21.19. The folder on the drive is the only sign.</p>
+      <p className="text-muted">SCPI reports only the OpenOSC version, the same with or without Retro-Go: what this app installed (below) and the folder on the drive are the only signs.</p>
     </Card>
+  );
+}
+
+const buildLabel = (b: GamesBuild) => `OpenOSC ${b.openosc} · Retro-Go ${b.retrogo} · ${b.source === 'lz' ? 'your fork' : 'bve'}`;
+const keyOf = (b: GamesBuild) => `${b.source} ${b.tag}`;
+
+// The device's firmware against the build: what it runs (*IDN?), whether this app put a Retro-Go build
+// on it and whether the device still runs that version.
+function DeviceMatch({ build, builds }: { build: GamesBuild | null; builds: GamesBuild[] }) {
+  const idn = useDev((s) => s.idn);
+  const link = useDev((s) => s.link);
+  if (!idn?.fw) return <p className="text-muted">Connect the device to read its firmware version; the build offered is then the one for it.</p>;
+  const record = loadRetroGo(idn.serial), state = retroGoState(record, idn);
+  return (
+    <div className="space-y-1">
+      <p>Device{link === 'connected' ? '' : ' (last connected)'}: <span className="font-mono text-fg">OpenOSC {idn.fw}</span></p>
+      {state === 'match' && record && <p className="text-success">Retro-Go build {record.tag} ({record.source === 'lz' ? 'your fork' : 'bve'}) installed by this app matches the device firmware.</p>}
+      {state === 'replaced' && record && <p className="text-amber">This app installed Retro-Go {record.tag} for OpenOSC {record.openosc}; the device now reports {idn.fw}. Another firmware went on since: install a build for {idn.fw} to play again.</p>}
+      {state === 'unknown' && <p className="text-muted">No Retro-Go install by this app is known for this device.</p>}
+      {build && (build.openosc === idn.fw
+        ? <p className="text-success">The chosen build carries OpenOSC {idn.fw}, the version the device runs.</p>
+        : <p className="text-amber">The chosen build carries OpenOSC {build.openosc}, not {idn.fw}: installing it {fwAtLeast(build.openosc, idn.fw) ? 'updates' : 'downgrades'} the firmware.{builds.some((b) => b.openosc === idn.fw) ? '' : ` No build for ${idn.fw} is published yet.`}</p>)}
+    </div>
   );
 }
 
 // The image is downloaded and checksummed here, then handed to the firmware dialog, which runs its
 // own checks (board, header, SHA-256) and the install. A local file takes the dialog's Open local .OSC.
-function FirmwareSteps({ rel, busy, act }: { rel: GamesRelease | null; busy: boolean; act: Act }) {
+function FirmwareSteps({ builds, build, choose, busy, act }: { builds: GamesBuild[]; build: GamesBuild | null; choose: (k: string) => void; busy: boolean; act: Act }) {
   const model = useDev((s) => s.model);
   const name = retroGoImageName(model);
   const openUpdate = () => useDev.getState().set({ games: false, fwUpdate: true });
   const download = () => void act(`Downloading and checking ${name}…`, async () => {
-    const fwPreset = await downloadImage(rel!, model);
+    const fwPreset = await downloadImage(build!, model);
     useDev.getState().set({ games: false, fwUpdate: true, fwPreset });
     return null;
   });
   return (
     <Card title="Install the Retro-Go firmware" icon={<Cpu size={14} />}>
-      <p>The firmware update dialog installs <span className="font-mono">{name}</span>: downloaded from the <a href={rel?.html_url ?? RELEASES_PAGE} target="_blank" rel="noreferrer" className="text-accent hover:underline">release{rel ? ` ${rel.tag}` : ''}</a> and checked against its SHA256SUMS, or a local copy through <b>Open local .OSC</b>.</p>
+      <DeviceMatch build={build} builds={builds} />
+      {builds.length ? (
+        <label className="flex flex-wrap items-center gap-2">
+          <span className="text-muted">Build</span>
+          <select value={build ? keyOf(build) : ''} onChange={(e) => choose(e.target.value)} disabled={busy} className="rounded-md border border-border bg-canvas px-2 py-1 text-xs text-fg">
+            {builds.map((b) => <option key={keyOf(b)} value={keyOf(b)}>{buildLabel(b)}</option>)}
+          </select>
+          {build && <a href={build.html_url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-accent hover:underline">release <ExternalLink size={12} /></a>}
+        </label>
+      ) : <p className="text-muted">No Retro-Go build is published yet (bve/OpenOSC-RetroGo, larszu/OpenOSC-RetroGo).</p>}
+      {build?.source === 'lz' && <p className="text-amber">A build of your fork: not tested on hardware.</p>}
+      <p>The firmware update dialog installs <span className="font-mono">{name}</span>: downloaded from the chosen build and checked against its SHA256SUMS, or a local copy through <b>Open local .OSC</b>.</p>
       <div className="flex flex-wrap gap-2">
-        <Btn onClick={download} disabled={busy || !rel}><Download size={13} /> Download and install…</Btn>
+        <Btn onClick={download} disabled={busy || !build}><Download size={13} /> Download and install…</Btn>
         <Btn onClick={openUpdate} disabled={busy}><Cpu size={13} /> Update firmware…</Btn>
       </div>
     </Card>
   );
 }
 
-function CoreList({ status, rel, busy, act }: { status: LibraryStatus; rel: GamesRelease | null; busy: boolean; act: Act }) {
+// The cores of the chosen build: a core must come from the Retro-Go version of the firmware it runs on.
+function CoreList({ status, rel, busy, act }: { status: LibraryStatus; rel: GamesBuild | null; busy: boolean; act: Act }) {
   const install = (id: string) => void act(`Downloading and checking ${id}.rgc…`, async () => {
     const r = await installCore(rel!, id);
     return `${r.name} installed (${kib(r.size)}, SHA-256 matches the release)`;
   });
   return (
-    <Card title={`Cores${rel ? ` · ${rel.tag}` : ''}`} icon={<Download size={14} />}>
+    <Card title={`Cores${rel ? ` · Retro-Go ${rel.retrogo} (${rel.tag})` : ''}`} icon={<Download size={14} />}>
       <div className="divide-y divide-border">
         {status.systems.map(({ core, installed, roms }) => (
           <div key={core.id} className="flex items-center gap-2 py-1">
@@ -223,7 +281,7 @@ function BuildNote() {
   return (
     <p className="flex gap-2 rounded-md border border-amber/40 bg-amber/10 p-2.5 text-xs text-amber">
       <ShieldAlert size={14} className="mt-0.5 shrink-0" />
-      <span>The Retro-Go build is based on OpenOSC 0.21.19. Installing it replaces a 0.22.x firmware and its features (AWG, wireless); install a regular release again to get them back.</span>
+      <span>A Retro-Go build is OpenOSC with Retro-Go linked in, one OpenOSC version per build (in its name). Installing it replaces the device's firmware with that version; a build older than the device's takes away what came after. Install a regular release again to leave Retro-Go.</span>
     </p>
   );
 }
@@ -252,7 +310,10 @@ function BrowserOnly() {
   return (
     <Card title="Library" icon={<HardDrive size={14} />}>
       <p>Managing the library from the app needs the desktop version (LZ OpenOSC Desk). By hand: copy <span className="font-mono">.rgc</span> cores to <span className="font-mono">openosc/games/cores</span>, your ROMs to <span className="font-mono">/roms</span> and BIOS files to <span className="font-mono">/bios</span> on the Recovery drive.</p>
-      <a href={RELEASES_PAGE} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 text-accent hover:underline"><ExternalLink size={13} /> OpenOSC-RetroGo releases</a>
+      <div className="flex flex-wrap gap-3">
+        <a href={RELEASES_PAGE} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 text-accent hover:underline"><ExternalLink size={13} /> bve/OpenOSC-RetroGo releases</a>
+        <a href={FORK_PAGE} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 text-accent hover:underline"><ExternalLink size={13} /> larszu/OpenOSC-RetroGo releases</a>
+      </div>
     </Card>
   );
 }
