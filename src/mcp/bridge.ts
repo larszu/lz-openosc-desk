@@ -25,7 +25,7 @@ import type { ProtoId } from '../protocol/types';
 import { useDev, type State } from '../store';
 import {
   captureView, fftView, frameSummary, harmonicsView, identifyResult, lineLevel, lineView, logDone, logStats, ltcView, measView, packetsView,
-  rangeIndex, rippleView, SCOPE_READBACK, scopeEdit, scopeView, toBase64, uartBaud, uartCfgFromArgs, type Sample,
+  diagnosisView, rangeIndex, rippleView, SCOPE_READBACK, scopeEdit, scopeView, toBase64, uartBaud, uartCfgFromArgs, type Sample,
 } from './shape';
 import { bmpToPngBytes } from './png';
 import { logCall, useAgent, type McpInfo } from './state';
@@ -247,9 +247,13 @@ async function decodeUartTool(a: Args): Promise<Out> {
   const rate = uartBaud(a, sources);
   if ('error' in rate) throw new ToolError(rate.error);
   const cfg = uartCfgFromArgs(a, rate.baud);
-  const lines = sources.map((src) => decodeLine(src, cfg, lineLevel(src.volts, a)));
+  const lv = Object.fromEntries(sources.map((src) => [src.line, lineLevel(src.volts, a)]));
+  const lines = sources.map((src) => decodeLine(src, cfg, lv[src.line]));
   const max = (a.max_bytes as number | undefined) ?? 2000;
-  const out = { baud: rate.baud, ...('measured' in rate ? { measured_baud: rate.measured, measured_on: rate.measured_on } : {}), frame: `${cfg.bits}${cfg.parity}${cfg.stop}`, inverted: cfg.inverted, lines: lines.map((l) => lineView(l, cfg.bits, max)) };
+  const out = {
+    baud: rate.baud, ...('measured' in rate ? { measured_baud: rate.measured, measured_on: rate.measured_on } : {}), frame: `${cfg.bits}${cfg.parity}${cfg.stop}`, inverted: cfg.inverted,
+    lines: lines.map((l) => lineView(l, cfg.bits, max)), ...diagnosisView(lines, sources, cfg, lv),
+  };
   if (a.interpret === undefined) return { data: out };
   const bytes = lines.flatMap((l) => l.bytes);
   return { data: { ...out, interpret: { protocol: a.interpret, ...packetsView(interpretBytes(a.interpret as ProtoId, bytes, rate.baud), 2000) } } };

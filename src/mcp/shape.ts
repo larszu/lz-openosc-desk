@@ -5,6 +5,7 @@ import { clippedOf, HARMONIC_NOTE, type Harmonics } from '../analysis/harmonics'
 import { LTC_NOTE, type Ltc } from '../analysis/ltc';
 import { RIPPLE_AC_HINT, type Ripple } from '../analysis/ripple';
 import type { SerialByte } from '../decode/bytes';
+import { diagnoseWiring, needsDiagnosis, type Fix } from '../decode/diagnose';
 import { autoBaud, autoLevels, fmtByte, levels, type Level, type LineResult, type LineSource, type UartCfg } from '../decode/uart';
 import { FW, fwHas, PROBES, TIMEBASES, VDIV_MV, type FwFeature } from '../device';
 import {
@@ -12,6 +13,7 @@ import {
   type FftSpan, type FftWindow, type Frame, type Meas, type Spectrum,
 } from '../dsp';
 import { fromCapture } from '../protocol/capture';
+import { identifyProtocol } from '../protocol/identify';
 import { interpret, PROTOCOLS } from '../protocol/index';
 import type { Packet, ProtoId } from '../protocol/types';
 import { decimate, Recording } from '../recording';
@@ -297,6 +299,23 @@ export function lineLevel(volts: ArrayLike<number>, a: Args): Level | null {
 }
 
 const hex = (bytes: number[]) => bytes.map((b) => b.toString(16).padStart(2, '0')).join(' ');
+
+// The fix in decode_uart's own argument names, so an agent can pass it straight back.
+const PARITY_ARG = { N: 'none', E: 'even', O: 'odd' } as const;
+const fixArgs = ({ parity, ...rest }: Fix) => ({ ...rest, ...(parity ? { parity: PARITY_ARG[parity] } : {}) });
+
+// decode_uart's wiring diagnosis, only when the decode looks wrong (many line errors, or Identify
+// cannot place the bytes); undefined otherwise, so a clean decode's answer is unchanged.
+export function diagnosisView(lines: LineResult[], sources: LineSource[], cfg: LineCfg, lv: Record<string, Level | null>) {
+  if (!needsDiagnosis(lines, identifyProtocol(lines.flatMap((l) => l.bytes), cfg.baud))) return undefined;
+  const d = diagnoseWiring(sources, cfg, lv);
+  if (!d) return { diagnosis: null, diagnosis_reason: 'No wiring change (polarity, baud, framing) decodes this record cleanly' };
+  return {
+    diagnosis: {
+      text: d.text, fix: fixArgs(d.fix), framing_before: d.framingBefore, framing_after: d.framingAfter, ...(d.protocol ? { protocol: d.protocol } : {}),
+    },
+  };
+}
 
 export function lineView(r: LineResult, bits: number, max: number) {
   return {

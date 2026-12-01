@@ -13,6 +13,7 @@ import { decimate, flushPlan, Recording, REC_MAX } from '../src/recording.ts';
 import { csvBaud, decodeStreams, eventBytes, lineRoles, parseDecodeCsv, parseDecodeResult, saveState } from '../src/decode/devcsv.ts';
 import { dmxBreaks, dmxTiming, pairLevels, phyCheck, phyValue, serialLine, type PhyRow } from '../src/decode/phy.ts';
 import { autoBaud, autoLevels, decodeLine, decodeUart, differential, fmtByte, levels, lineSources, samplesPerBit, slowNote, type UartCfg } from '../src/decode/uart.ts';
+import { diagnoseWiring, fixText, needsDiagnosis } from '../src/decode/diagnose.ts';
 import type { SerialByte } from '../src/decode/bytes.ts';
 import type { Packet } from '../src/protocol/types.ts';
 import { dmxSlots, parseDmx } from '../src/protocol/dmx.ts';
@@ -29,7 +30,7 @@ import { EventEmitter } from 'node:events';
 import { deflateSync, inflateSync } from 'node:zlib';
 import { CATALOG, generatorGate, isWrite, logArgs, pressKeyGate, scpiAllowed, scpiParts, validate, validateCall, writesBlocked } from '../src/mcp/tools.ts';
 import {
-  captureView, downsample, fftView, frameSummary, harmonicsView, identifyResult, lineLevel, lineView, logDone, logStats, ltcView, packetsView,
+  captureView, diagnosisView, downsample, fftView, frameSummary, harmonicsView, identifyResult, lineLevel, lineView, logDone, logStats, ltcView, packetsView,
   rangeIndex, rippleView, scopeEdit, scopeView, spectrumColumns, toBase64, topPeaks, uartBaud, uartCfgFromArgs,
 } from '../src/mcp/shape.ts';
 import { agentActive, LOG_MAX, SEEN_MS, withEntry, type AgentLogEntry } from '../src/mcp/state.ts';
@@ -932,6 +933,89 @@ for (const [s, want, what] of [
   assert.deepEqual([slowNote(4)?.startsWith('Record too slow: 4.0 samples per bit'), slowNote(10)], [true, null], 'slow-record note');
   assert.deepEqual([fmtByte(0x48, 8, false), fmtByte(0x48, 8, true), fmtByte(0x0a, 8, true), fmtByte(0x1ff, 9, false)], ['48', 'H', '.', '1FF'], 'fmtByte');
   checks += 2;
+
+  // --- wiring diagnosis (#133): re-decode the record with A/B swapped, another baud or framing ---
+  // Telegrams with an idle gap between them, as a controller sends them.
+  const withGaps = (tgs: number[][], gap: number): Item[] => tgs.flatMap((t) => [...t, { mark: gap }]);
+  const src1 = (volts: Float32Array, fs: number, line = 'CH1') => [{ line, volts, dt: 1 / fs }];
+  const noLv = { CH1: null, CH2: null, 'CH1-CH2': null };
+  const plain = ({ threshold: _t, hysteresis: _h, ...rest }: UartCfg) => rest;
+  const uart = plain(cfgOf(9600, '8N1'));
+  const viscaTgs = [[0x81, 0x01, 0x04, 0x07, 0x02, 0xff], [0x90, 0x41, 0xff], [0x90, 0x51, 0xff], [0x81, 0x09, 0x04, 0x47, 0xff], [0x90, 0x50, 0x01, 0x02, 0x03, 0x04, 0xff], [0x81, 0x01, 0x04, 0x07, 0x03, 0xff]];
+  const viscaInv = synthUart(withGaps(viscaTgs, 0.004), cfgOf(9600, '8N1', { inverted: true }), 96000);
+  const viscaLines = src1(viscaInv, 96000).map((x) => decodeLine(x, uart, null));
+  assert.ok(needsDiagnosis(viscaLines), 'inverted VISCA read normal needs a diagnosis');
+  const dv = diagnoseWiring(src1(viscaInv, 96000), uart, noLv);
+  assert.deepEqual([dv?.fix, dv?.protocol?.id, dv?.framingAfter], [{ inverted: true }, 'visca', 0], 'inverted VISCA: fix Inverted on');
+  assert.ok(dv!.text.startsWith('Data+ and Data− are swapped (or the line is inverted): decodes cleanly as VISCA with Inverted on'), dv!.text);
+  assert.ok(dv!.framingBefore > dv!.framingAfter || viscaLines[0].errors.break > 0, 'diagnosis improves the decode');
+  checks += 3;
+
+  // An RS-485 pair at the DMX rate with A and B swapped: the difference is negated.
+  const dmxTgs: Item[] = [];
+  for (let k = 0; k < 3; k++) dmxTgs.push({ space: 100e-6 }, { mark: 12e-6 }, 0x00, ...[1, 2, 3, 4, 5, 6, 7, 8].map((x) => x * 16 + k), { mark: 200e-6 });
+  const dmxA = synthUart(dmxTgs, cfgOf(250000, '8N2'), 2.5e6, { hi: 2.5, lo: -2.5 }), dmxB = dmxA.map((x) => -x);
+  const swapped = lineSources([{ ch: 0, seq: 3, xinc: 4e-7, volts: dmxB }, { ch: 1, seq: 3, xinc: 4e-7, volts: dmxA }], 'pair');
+  const dmxCfg = plain(cfgOf(250000, '8N2'));
+  assert.ok(needsDiagnosis(swapped.map((x) => decodeLine(x, dmxCfg, null))), 'swapped DMX pair needs a diagnosis');
+  const dd = diagnoseWiring(swapped, dmxCfg, noLv);
+  assert.deepEqual([dd?.fix, dd?.protocol?.id], [{ inverted: true }, 'dmx'], 'swapped DMX pair: fix Inverted on');
+  checks += 2;
+
+  // Sony 9-pin at 38400 8O1 read at 9600: Auto baud's measurement is the fix.
+  const sonyTgs = [[0x20, 0x01, 0x21], [0x10, 0x01, 0x11], [0x20, 0x00, 0x20], [0x10, 0x01, 0x11], [0x61, 0x0c, 0x01, 0x6e], [0x10, 0x01, 0x11]];
+  const sonyV = synthUart(withGaps(sonyTgs, 0.002), cfgOf(38400, '8O1'), fsSony);
+  const sony9600 = plain(cfgOf(9600, '8O1'));
+  assert.ok(needsDiagnosis(src1(sonyV, fsSony).map((x) => decodeLine(x, sony9600, null))), 'Sony at the wrong baud needs a diagnosis');
+  const ds = diagnoseWiring(src1(sonyV, fsSony), sony9600, noLv);
+  assert.deepEqual([ds?.fix, ds?.protocol?.id], [{ baud: 38400 }, 'sony9'], 'Sony 9-pin at 9600: fix baud 38400');
+  assert.ok(ds!.text.startsWith('Baud is 38400, not 9600'), ds!.text);
+  checks += 2;
+
+  // TSL UMD 3.1 (8E1) read as 8N1: the parity bit lands on the stop bit.
+  const tslPkt = (addr: number, label: string) => [0x80 + addr, 0x03, ...text(label.padEnd(16))];
+  const tslV = synthUart(withGaps([tslPkt(1, 'CAMERA 1 WIDE'), tslPkt(2, 'CAMERA 2 MAIN'), tslPkt(3, 'PLAYBACK MAIN')], 0.001), cfgOf(38400, '8E1'), fsSony);
+  const tsl8n1 = plain(cfgOf(38400, '8N1'));
+  assert.ok(needsDiagnosis(src1(tslV, fsSony).map((x) => decodeLine(x, tsl8n1, null))), '8E1 read as 8N1 needs a diagnosis');
+  const dt = diagnoseWiring(src1(tslV, fsSony), tsl8n1, noLv);
+  assert.deepEqual(dt?.fix, { parity: 'E' }, '8E1 read as 8N1: fix parity E');
+  assert.ok(dt!.text.startsWith('Frames carry a parity bit: 8E1'), dt!.text);
+  checks += 2;
+
+  // A clean line needs nothing and gets nothing.
+  const viscaOk = synthUart(withGaps(viscaTgs, 0.004), cfgOf(9600, '8N1'), 96000);
+  const okLines = src1(viscaOk, 96000).map((x) => decodeLine(x, uart, null));
+  assert.deepEqual([needsDiagnosis(okLines), needsDiagnosis(okLines, identifyProtocol(okLines[0].bytes, 9600)), diagnoseWiring(src1(viscaOk, 96000), uart, noLv)], [false, false, null], 'clean line: no diagnosis');
+  // A clean line Identify cannot place asks for one, but no change decodes it better.
+  const textLines = src1(synthUart(text('Hello world, plain text'), cfgOf(9600, '8N1'), 96000), 96000);
+  assert.deepEqual([needsDiagnosis(textLines.map((x) => decodeLine(x, uart, null)), { verdict: 'not-enough' }), diagnoseWiring(textLines, uart, noLv)], [true, null], 'clean unknown text: asked, nothing better');
+  checks += 2;
+
+  // Both wrong (inverted and a quarter of the rate): the combined candidate; the pass count stays capped.
+  const d2 = diagnoseWiring(src1(viscaInv, 96000), plain(cfgOf(2400, '8N1')), noLv);
+  assert.deepEqual(d2?.fix, { inverted: true, baud: 9600 }, 'inverted and wrong baud: combined fix');
+  assert.ok(d2!.text.startsWith('Data+ and Data− are swapped (or the line is inverted): decodes cleanly as VISCA with Inverted on; Baud is 9600, not 2400'), d2!.text);
+  assert.ok(d2!.passes <= 12, `passes ${d2!.passes}`);
+  const duplex = [...src1(viscaInv, 96000, 'CH1'), ...src1(viscaInv, 96000, 'CH2')];
+  const dd2 = diagnoseWiring(duplex, uart, noLv);
+  assert.deepEqual([dd2?.fix, dd2!.passes <= 12, dd2!.passes % 2], [{ inverted: true }, true, 0], 'duplex costs two passes a setting');
+  // A budget too small for even one candidate after the current setting finds nothing.
+  assert.equal(diagnoseWiring(duplex, uart, noLv, 3), null, 'pass budget caps the search');
+  checks += 4;
+
+  // decode_uart's diagnosis: the fix in the tool's own argument names; a clean decode adds nothing.
+  const mcpDiag = (srcs: ReturnType<typeof src1>, c: typeof uart) => diagnosisView(srcs.map((x) => decodeLine(x, c, null)), srcs, c, noLv);
+  assert.deepEqual(mcpDiag(src1(tslV, fsSony), tsl8n1)?.diagnosis?.fix, { parity: 'even' }, 'decode_uart diagnosis: parity as the tool names it');
+  assert.equal(mcpDiag(src1(viscaInv, 96000), uart)?.diagnosis?.protocol?.id, 'visca', 'decode_uart diagnosis names the protocol');
+  assert.equal(mcpDiag(src1(viscaOk, 96000), uart), undefined, 'decode_uart: a clean decode has no diagnosis');
+  assert.deepEqual(mcpDiag(textLines, uart), { diagnosis: null, diagnosis_reason: 'No wiring change (polarity, baud, framing) decodes this record cleanly' }, 'decode_uart: null with a reason');
+  checks += 4;
+
+  // fixText for a combined fix and for framing changes.
+  assert.equal(fixText(plain(cfgOf(9600, '8O1')), { baud: 38400, parity: 'N', stop: 2 }), 'Baud is 38400, not 9600; Frame is 8N2, not 8O1', 'fixText combined');
+  assert.equal(fixText(plain(cfgOf(250000, '8N1')), { stop: 2 }, { label: 'DMX512' }), 'Two stop bits: 8N2; decodes cleanly as DMX512', 'fixText stop bits');
+  assert.equal(fixText(uart, { inverted: true, baud: 38400 }, { label: 'VISCA' }), 'Data+ and Data− are swapped (or the line is inverted): decodes cleanly as VISCA with Inverted on; Baud is 38400, not 9600', 'fixText inverted + baud');
+  checks += 3;
 }
 
 // --- themes: a saved choice is trusted only if it names a theme. A token a theme forgets silently

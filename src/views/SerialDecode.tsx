@@ -1,7 +1,8 @@
 import { clsx } from 'clsx';
 import { ChevronRight, Binary } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { decodeLtc } from '../analysis/ltc';
+import { diagnoseWiring, needsDiagnosis, type Diagnosis, type Fix } from '../decode/diagnose';
 import { dmxBreaks, type DmxBreak } from '../decode/phy';
 import { autoBaud, autoLevels, BAUDS, decodeLine, fmtByte, levels, lineSources, type Level, type LineResult, type SourceMode, type UartCfg } from '../decode/uart';
 import { fmtTime, fmtVolt, parseSI } from '../device';
@@ -70,6 +71,9 @@ function decodeAll(rec: Frame[], s: Settings): { lines: LineResult[]; error: str
   }
 }
 
+// A diagnosis belongs to the record and settings it was scored on; any change makes it stale.
+type Diag = { rec: Frame[]; s: Settings; result: Diagnosis | null };
+
 export function SerialDecode() {
   const [open, setOpen] = useState(false);
   const [s, setS] = useState(loadSettings);
@@ -84,6 +88,17 @@ export function SerialDecode() {
   const streams = useMemo(() => result?.lines.map((l) => ({ line: l.line, bytes: l.bytes })) ?? [], [result]);
   const ltc = useHouseLtc(rec, s.houseLtc);
   const breaks = useMemo(() => recordBreaks(rec, s.baud), [rec, s.baud]);
+  const [diag, setDiag] = useState<Diag | null>(null);
+  // Scored on click only: up to 12 re-decodes of the whole record are too much for every render.
+  const diagnose = useCallback(() => {
+    if (!rec) { setMsg('Decode a record first: the diagnosis re-reads its volts'); return; }
+    try {
+      setDiag({ rec, s, result: diagnoseWiring(lineSources(rec, s.mode), s, s.levels) });
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : String(e));
+    }
+  }, [rec, s]);
+  const shownDiag = diag && diag.rec === rec && diag.s === s ? diag : null;
 
   const fetch = async (): Promise<Frame[] | null> => {
     setBusy(true); setMsg('Fetching full record…');
@@ -142,11 +157,32 @@ export function SerialDecode() {
               {result.lines.map((l) => <ByteList key={l.line} r={l} bits={s.bits} ascii={s.ascii} />)}
             </div>
           )}
+          {(shownDiag || (result && needsDiagnosis(result.lines))) && (
+            <DiagnoseRow diag={shownDiag} onDiagnose={diagnose} onApply={(fix) => set(fix)} />
+          )}
           {/* The lines' baud sets the idle gap that splits telegrams. Pasted hex works without a record. */}
-          <ProtocolPanel streams={streams} baud={s.baud} ltc={ltc} breaks={breaks} />
+          <ProtocolPanel streams={streams} baud={s.baud} ltc={ltc} breaks={breaks} onDiagnose={rec ? diagnose : undefined} />
         </div>
       )}
     </section>
+  );
+}
+
+// Shown when the decode looks wrong (or Identify asked): one click re-decodes with the usual wiring
+// mistakes undone; Apply takes the fix into the settings, and the decode follows them.
+function DiagnoseRow({ diag, onDiagnose, onApply }: { diag: Diag | null; onDiagnose: () => void; onApply: (fix: Fix) => void }) {
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-xs">
+      <Btn onClick={onDiagnose} title="Re-decode this record with A/B swapped, other baud rates and framings">Diagnose wiring</Btn>
+      {diag?.result && (
+        <>
+          <span className="text-fg">{diag.result.text}</span>
+          <span className="font-mono text-muted">errors {diag.result.framingBefore} → {diag.result.framingAfter}</span>
+          <Btn tone="accent" onClick={() => onApply(diag.result!.fix)}>Apply</Btn>
+        </>
+      )}
+      {diag && !diag.result && <span className="text-muted">No wiring change decodes this line cleanly</span>}
+    </div>
   );
 }
 
