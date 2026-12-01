@@ -60,16 +60,22 @@ export const showBytes = (v: number[]) => v.map((b) => (isPrintable(b) ? String.
 // Runs of digits become '#': '1*2!' and '3*4!' are one command shape, '#*#!'.
 export const collapseDigits = (text: string) => text.replace(/[0-9]+/g, '#');
 
-// A line's text without its control terminator (CR, LF, ETX): printable terminators belong to the
-// command ('1*2!').
+// ETX-terminated lines open with STX (02 text 03): that STX frames the line, it is no stray control
+// byte, so the text starts after it.
+const STX = 0x02;
+const textStart = (v: number[]) => (v[0] === STX ? 1 : 0);
+
+// A line's text without its framing: a leading STX and the control terminator (CR, LF, ETX);
+// printable terminators belong to the command ('1*2!').
 const body = (v: number[]) => {
   let n = v.length;
   while (n > 0 && (v[n - 1] === CR || v[n - 1] === LF || v[n - 1] === 0x03)) n--;
-  return v.slice(0, n);
+  return v.slice(Math.min(textStart(v), n), n);
 };
 const asciiText = (p: Packet) => showBytes(body(p.bytes));
 // The command table's key: digits collapsed before non-printables are shown, so <0D> keeps its 0.
-const asciiPattern = (p: Packet) => showBytes([...collapseDigits(String.fromCharCode(...body(p.bytes)))].map((c) => c.charCodeAt(0)));
+// No spread into fromCharCode: a long unterminated line would exceed the argument limit.
+const asciiPattern = (p: Packet) => showBytes([...collapseDigits(body(p.bytes).map((b) => String.fromCharCode(b)).join(''))].map((c) => c.charCodeAt(0)));
 
 // bytes[from..i] ends with tail (checked in place: a long line without a terminator must not cost a
 // copy per byte).
@@ -101,11 +107,12 @@ function segments(bytes: SerialByte[], idle: boolean[], term: Term | null): Seg[
   return out;
 }
 
-// Why a line is bad: no terminator, or a non-printable byte before it. Framing and parity errors
-// are added by toPackets.
+// Why a line is bad: no terminator, or a non-printable byte before it (a leading STX frames an ETX
+// line and is fine). Framing and parity errors are added by toPackets.
 function lineErr(v: number[], seg: Seg, term: Term | null): string | undefined {
   const text = seg.termed && term ? v.slice(0, v.length - TERM_BYTES[term].length) : v;
-  const i = text.findIndex((b) => !isPrintable(b));
+  const from = term === 'ETX' ? textStart(text) : 0;
+  const i = text.findIndex((b, k) => k >= from && !isPrintable(b));
   if (i >= 0) return `control byte <${text[i].toString(16).toUpperCase().padStart(2, '0')}> at byte ${i + 1}`;
   return seg.termed ? undefined : 'no terminator';
 }
@@ -167,9 +174,10 @@ export function parseAscii(bytes: SerialByte[], baud: number = ASCII_LINE.baud, 
 export function asciiPlausible(bytes: SerialByte[], baud: number = ASCII_LINE.baud): boolean {
   let total = 0, text = 0;
   for (const w of wires(bytes, baud)) {
-    const termBytes = w.term ? TERM_BYTES[w.term] : [];
+    const termBytes: number[] = w.term ? TERM_BYTES[w.term] : [];
     total += w.bytes.length;
-    text += w.bytes.filter((b) => isPrintable(b.value) || termBytes.includes(b.value)).length;
+    const frame = w.term === 'ETX' ? [...termBytes, STX] : termBytes;
+    text += w.bytes.filter((b) => isPrintable(b.value) || frame.includes(b.value)).length;
   }
   const lines = parseAscii(bytes, baud).filter((p) => p.check === 'none').length;
   return total > 0 && text >= 0.9 * total && lines >= 2;
