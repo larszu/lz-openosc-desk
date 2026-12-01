@@ -9,7 +9,7 @@ import { ripple } from '../analysis/ripple';
 import { ampLimit, dmmBase, DMM_FUNCS, FW, fwHas, genMaxHz, MODELS, PROFILE_OF, TIMEBASES, vdiv, type FwFeature, type Profile } from '../device';
 import { parseDecodeCsv, parseDecodeResult } from '../decode/devcsv';
 import { setupFromArgs } from '../decode/setup';
-import { decodeLine, lineSources, type LineSource, type SourceMode } from '../decode/uart';
+import { decodeLine, lineChoice, lineMode, lineSources, type LineSource } from '../decode/uart';
 import type { FftSpan, FftWindow, Frame } from '../dsp';
 import type { Folder } from '../files';
 import { applySetup, decodeData, ensureSetupProbe, fetchRecord, gunzip, listFolder, pressKey, readFile, setMode } from '../io';
@@ -243,7 +243,7 @@ async function decodeUartTool(a: Args): Promise<Out> {
   needProfile('DS1052');
   const frames = await fetchRecord();
   let sources: LineSource[];
-  try { sources = lineSources(frames, (a.source as SourceMode | undefined) ?? 'duplex'); } catch (e) { throw new ToolError(errText(e)); }
+  try { sources = lineSources(frames, lineMode(lineChoice(a.source) ?? 'rs422-duplex')); } catch (e) { throw new ToolError(errText(e)); }
   const rate = uartBaud(a, sources);
   if ('error' in rate) throw new ToolError(rate.error);
   const cfg = uartCfgFromArgs(a, rate.baud);

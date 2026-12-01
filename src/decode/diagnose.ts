@@ -60,10 +60,13 @@ function framingText(cfg: Cfg, fix: Fix): string | null {
 }
 
 // Plain English for one fix; the protocol, when Identify named one, says what the clean decode is.
-export function fixText(cfg: Cfg, fix: Fix, protocol?: { label: string }): string {
+// pair: the lines are a differential pair (CH1 − CH2, RS-485 or one RS-422 pair); else each line is one
+// wire against ground (RS-422 full duplex, TTL, RS-232), where "swapped" means the probe is on the B wire.
+export function fixText(cfg: Cfg, fix: Fix, protocol?: { label: string }, pair = true): string {
   const as = protocol ? ` as ${protocol.label}` : '';
   const parts: string[] = [];
-  if (fix.inverted === true) parts.push(`Data+ and Data− are swapped (or the line is inverted): decodes cleanly${as} with Inverted on`);
+  if (fix.inverted === true && pair) parts.push(`Data+ and Data− are swapped (or the line is inverted): decodes cleanly${as} with Inverted on`);
+  if (fix.inverted === true && !pair) parts.push(`The probe is on the B (−) wire, or the line is inverted: decodes cleanly${as} with Inverted on (RS-422: probe A (+) against ground)`);
   if (fix.inverted === false) parts.push(`The line is not inverted (idle high): decodes cleanly${as} with Inverted off`);
   if (fix.baud !== undefined) parts.push(`Baud is ${fix.baud}, not ${cfg.baud}`);
   const framing = framingText(cfg, fix);
@@ -143,7 +146,7 @@ export function diagnoseWiring(sources: LineSource[], cfg: Cfg, lv: Record<strin
   const pick = best as Tried | null;
   if (!pick || pick === base) return null;
   return {
-    fix: pick.fix, text: fixText(cfg, pick.fix, pick.protocol), framingBefore: base.errs, framingAfter: pick.errs, passes,
+    fix: pick.fix, text: fixText(cfg, pick.fix, pick.protocol, sources.every((x) => x.line.includes('-'))), framingBefore: base.errs, framingAfter: pick.errs, passes,
     ...(pick.protocol ? { protocol: pick.protocol } : {}),
   };
 }

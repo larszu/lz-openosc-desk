@@ -4,7 +4,8 @@ import { useCallback, useMemo, useState } from 'react';
 import { decodeLtc } from '../analysis/ltc';
 import { diagnoseWiring, needsDiagnosis, type Diagnosis, type Fix } from '../decode/diagnose';
 import { dmxBreaks, type DmxBreak } from '../decode/phy';
-import { autoBaud, autoLevels, BAUDS, decodeLine, fmtByte, levels, lineSources, type Level, type LineResult, type SourceMode, type UartCfg } from '../decode/uart';
+import { autoBaud, autoLevels, BAUDS, decodeLine, fmtByte, LINE_CHOICES, lineChoice, lineMode, levels, lineSources, type Level, type LineChoice, type LineResult, type SourceMode, type UartCfg } from '../decode/uart';
+import { RS422_HINT } from '../decode/setup';
 import { fmtTime, fmtVolt, parseSI } from '../format';
 import type { Frame } from '../dsp';
 import * as io from '../io';
@@ -16,11 +17,12 @@ import { ProtocolPanel } from './ProtocolPanel';
 // A line's level null is Auto from each record; set by hand it stays. houseLtc: the channel that
 // carries house LTC for the 9-pin comparison, or off.
 type HouseLtcCh = 'off' | 'CH1' | 'CH2';
-type Settings = Omit<UartCfg, 'threshold' | 'hysteresis'> & { mode: SourceMode; levels: Record<string, Level | null>; ascii: boolean; houseLtc: HouseLtcCh };
+// line: the physical-layer choice; mode: what it reads (lineMode), kept alongside for the decoders.
+type Settings = Omit<UartCfg, 'threshold' | 'hysteresis'> & { line: LineChoice; mode: SourceMode; levels: Record<string, Level | null>; ascii: boolean; houseLtc: HouseLtcCh };
 
 // Sony 9-pin as the default: RS-422 full duplex is what this panel exists for.
 const DEFAULTS: Settings = {
-  mode: 'duplex', baud: 38400, bits: 8, parity: 'O', stop: 1, inverted: false, ascii: false, houseLtc: 'off',
+  line: 'rs422-duplex', mode: 'duplex', baud: 38400, bits: 8, parity: 'O', stop: 1, inverted: false, ascii: false, houseLtc: 'off',
   levels: { CH1: null, CH2: null, 'CH1-CH2': null },
 };
 const PRESETS: { label: string; cfg: Pick<UartCfg, 'baud' | 'bits' | 'parity' | 'stop'> }[] = [
@@ -34,9 +36,6 @@ const PRESETS: { label: string; cfg: Pick<UartCfg, 'baud' | 'bits' | 'parity' | 
   { label: 'DMX512 250000 8N2', cfg: { baud: 250000, bits: 8, parity: 'N', stop: 2 } },
   { label: 'ASCII 9600 8N1', cfg: { baud: 9600, bits: 8, parity: 'N', stop: 1 } },
 ];
-const MODES: { id: SourceMode; label: string }[] = [
-  { id: 'duplex', label: 'CH1 + CH2 (full duplex)' }, { id: 'CH1', label: 'CH1' }, { id: 'CH2', label: 'CH2' }, { id: 'pair', label: 'CH1-CH2 (pair)' },
-];
 const LTC_CHS: { id: HouseLtcCh; label: string }[] = [{ id: 'off', label: 'Off' }, { id: 'CH1', label: 'CH1' }, { id: 'CH2', label: 'CH2' }];
 // A long record at a slow rate holds tens of thousands of bytes; React would stall drawing them all.
 const MAX_ROWS = 2000;
@@ -48,7 +47,8 @@ function loadSettings(): Settings {
     const saved = JSON.parse(localStorage.getItem(KEY) ?? 'null') as Partial<Settings> | null;
     if (!saved || typeof saved !== 'object' || !(Number(saved.baud) > 0)) return DEFAULTS;
     const houseLtc = LTC_CHS.find((c) => c.id === saved.houseLtc)?.id ?? DEFAULTS.houseLtc;
-    return { ...DEFAULTS, ...saved, levels: { ...DEFAULTS.levels, ...saved.levels }, houseLtc };
+    const line = lineChoice(saved.line) ?? lineChoice(saved.mode) ?? DEFAULTS.line;
+    return { ...DEFAULTS, ...saved, line, mode: lineMode(line), levels: { ...DEFAULTS.levels, ...saved.levels }, houseLtc };
   } catch {
     return DEFAULTS;
   }
@@ -136,7 +136,7 @@ export function SerialDecode() {
       <button onClick={() => setOpen(!open)} aria-expanded={open} className="flex w-full items-center gap-2 px-3 py-2.5 text-left text-sm font-semibold">
         <ChevronRight size={14} className={clsx('shrink-0 text-muted transition-transform', open && 'rotate-90')} />
         <Binary size={14} className="text-muted" /> Serial decode (host)
-        {!open && <span className="ml-auto truncate font-mono text-[11px] font-normal text-muted">{s.baud} {s.bits}{s.parity}{s.stop} · {MODES.find((m) => m.id === s.mode)!.label}</span>}
+        {!open && <span className="ml-auto truncate font-mono text-[11px] font-normal text-muted">{s.baud} {s.bits}{s.parity}{s.stop} · {LINE_CHOICES.find((m) => m.id === s.line)!.label}</span>}
       </button>
       {open && (
         <div className="space-y-3 border-t border-border px-4 py-3">
@@ -198,7 +198,12 @@ function UartSettings({ s, set, onAutoBaud, busy }: { s: Settings; set: (p: Part
   const commitBaud = (text: string) => { const b = parseSI(text, 'Bd'); if (b !== null && b > 0) set({ baud: Math.round(b) }); };
   return (
     <div className="grid gap-x-6 gap-y-2 sm:grid-cols-2">
-      <Row label="Source"><Select label="Source" value={s.mode} options={MODES} onChange={(mode) => set({ mode })} /></Row>
+      <Row label="Line">
+        <span className="flex flex-col gap-1">
+          <Select label="Line" value={s.line} options={[...LINE_CHOICES]} onChange={(line) => set({ line, mode: lineMode(line) })} />
+          {LINE_CHOICES.find((c) => c.id === s.line)?.rs422 && <span className="text-[11px] text-muted">{RS422_HINT}</span>}
+        </span>
+      </Row>
       <Row label="Preset">
         <Select label="Preset" value={PRESETS.findIndex((p) => p.cfg.baud === s.baud && p.cfg.bits === s.bits && p.cfg.parity === s.parity && p.cfg.stop === s.stop)}
           options={[{ id: -1, label: 'Custom' }, ...PRESETS.map((p, i) => ({ id: i, label: p.label }))]}
