@@ -4525,6 +4525,13 @@ function exOf(name: string) {
     ['A<0D><0A><7F>', [['A<07>B<0D>', 'bad', 'control byte <07> at byte 2'], ['OK<0D>', 'none', undefined]], 'framing error at byte 2', 'bad'], 'ascii: <0D> display, control byte and line errors are bad');
   checks += 2;
 
+  // ETX lines framed as STX text ETX: the leading STX is framing, not a bad control byte; the text
+  // gate passes; a STX inside the text still is one.
+  const etx = join(tx('CH1', 0, '\x02PON\x03'), tx('CH1', 0.2, '\x02QPW\x03'), tx('CH1', 0.4, '\x02P\x02F\x03'));
+  assert.deepEqual([parseAscii(etx).map((p) => [p.name, p.check, p.err]), asciiPlausible(etx)],
+    [[['PON', 'none', undefined], ['QPW', 'none', undefined], ['P<02>F', 'bad', 'control byte <02> at byte 3']], true], 'ascii: STX/ETX lines are well-formed');
+  checks += 1;
+
   // Pairing. 'B' is the controller (it speaks after the pauses), 'A' the device: the line name does
   // not decide. PWR ON answered 5 ms after its end, INPUT 3 never, PWR? answered 30 ms after.
   const talk = join(
