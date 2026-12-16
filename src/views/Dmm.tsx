@@ -12,6 +12,7 @@ import { decimate, REC_MAX, type Trace } from '../recording';
 import { useDev, type Cond, type SaveOff, type State } from '../store';
 import { colors } from '../theme';
 import { Btn, Panel, Seg, Stat, Toggle } from '../ui';
+import { addPart, dBm, dBu, dBV, emptyBins, inLimits, parseSi, tolLimits, type Bins, type Series } from '../dmmcheck';
 
 // In the meter's key order: F1 V, F2 Ω → •)) → →| → ⊣⊢, F3 A, F4 mV → Type K (mA with the probe in
 // the mA jack). A pair is one button: clicking it again flips DC ⇄ AC.
@@ -116,6 +117,8 @@ export function Dmm() {
         </Panel>
 
         <ThermocouplePanel />
+
+        <CheckPanel value={reading && !reading.blank && !reading.over ? reading.v : null} func={func} />
 
         <LogPanel sc={sc} />
       </aside>
@@ -731,4 +734,60 @@ function Meta({ label, value }: { label: string; value: string }) {
 
 function Row2({ label, value }: { label: string; value: string }) {
   return <div className="flex justify-between text-xs"><span className="text-muted">{label}</span><span className="font-mono">{value}</span></div>;
+}
+
+const OHMS = [{ id: 50, label: '50 Ω' }, { id: 75, label: '75 Ω' }, { id: 600, label: '600 Ω' }, { id: 8, label: '8 Ω' }];
+
+// Tolerance check, part sorting and dB readout over the live reading (#145). Values are typed in the
+// base unit with an SI suffix (4.7k, 100n).
+function CheckPanel({ value, func }: { value: number | null; func: DmmFunc }) {
+  const [nominal, setNominal] = useState('');
+  const [tol, setTol] = useState(5);
+  const [beep, setBeep] = useState(false);
+  const [series, setSeries] = useState<Series>('E24');
+  const [bins, setBins] = useState<Bins>(emptyBins());
+  const [ohms, setOhms] = useState(600);
+  const nom = parseSi(nominal);
+  const res = nom !== null ? inLimits(value, tolLimits(nom, tol)) : null;
+  const ac = func === 'VAC' || func === 'MVAC';
+  const volts = ac ? value : null;
+  useEffect(() => {
+    if (!beep || res !== true) return;
+    try {
+      const a = new AudioContext(), o = a.createOscillator();
+      o.connect(a.destination); o.frequency.value = 1000; o.start(); o.stop(a.currentTime + 0.12);
+      o.onended = () => void a.close();
+    } catch { /* no audio device: the PASS badge still shows */ }
+  }, [beep, res]);
+  const db = (x: number | null) => (x === null ? '—' : `${x.toFixed(2)} dB`);
+  return (
+    <Panel title="Check">
+      <div className="space-y-3 text-xs">
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="flex items-center gap-1.5"><span className="text-muted">Nominal</span>
+            <input aria-label="Nominal value" value={nominal} onChange={(e) => setNominal(e.target.value)} placeholder="e.g. 4.7k" className="w-28 rounded border border-border bg-canvas px-2 py-1 font-mono" />
+          </label>
+          <label className="flex items-center gap-1.5"><span className="text-muted">±</span>
+            <input aria-label="Tolerance percent" type="number" min={0} step={0.5} value={tol} onChange={(e) => setTol(Math.max(0, +e.target.value))} className="w-16 rounded border border-border bg-canvas px-2 py-1 text-right font-mono" /> %
+          </label>
+          <Toggle label="Beep on PASS" on={beep} onChange={setBeep} />
+          {res !== null && <span className={clsx('rounded px-2 py-0.5 font-semibold', res ? 'bg-success/20 text-success' : 'bg-danger/20 text-danger')}>{res ? 'PASS' : 'FAIL'}</span>}
+        </div>
+        <div className="space-y-1.5 border-t border-border pt-2">
+          <div className="flex items-center gap-2">
+            <Seg size="xs" value={series} options={[{ id: 'E24' as const, label: 'E24' }, { id: 'E12' as const, label: 'E12' }]} onChange={setSeries} />
+            <Btn disabled={value === null} onClick={() => value !== null && setBins((b) => addPart(b, value, series, tol))}>Count part</Btn>
+            <Btn onClick={() => setBins(emptyBins())}>Clear</Btn>
+          </div>
+          <p className="text-muted">Bins ({series}, ±{tol} %): {[...bins.by].sort((a, b) => a[0] - b[0]).map(([n, c]) => `${n.toPrecision(3)} × ${c}`).join(', ') || 'none'}{bins.reject ? ` · reject × ${bins.reject}` : ''}</p>
+        </div>
+        {ac && (
+          <div className="space-y-1 border-t border-border pt-2">
+            <Seg size="xs" value={ohms} options={OHMS} onChange={setOhms} />
+            <p className="font-mono">{db(volts === null ? null : dBV(volts))} dBV · {db(volts === null ? null : dBu(volts))} dBu · {db(volts === null ? null : dBm(volts, ohms))} dBm @ {ohms} Ω</p>
+          </div>
+        )}
+      </div>
+    </Panel>
+  );
 }

@@ -40,6 +40,7 @@ Then click **Connect device** and choose the meter's serial port.
 
 ### Multimeter
 
+- **Check panel**: nominal value with ±% tolerance and a PASS/FAIL badge (optional beep), a part sorter that counts readings into E24/E12 bins with a reject count, and dBV/dBu/dBm (selectable load) for AC volts.
 - **Up to a week of continuous logging**, 1.8 million readings, with the whole run on the chart
   and every spike and overload still visible.
 - **Your measurements are safe.** After a page reload, a tab or browser crash or a power cut, the

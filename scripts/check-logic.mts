@@ -20,6 +20,7 @@ import { diagnoseWiring, fixText, needsDiagnosis } from '../src/decode/diagnose.
 import type { SerialByte } from '../src/decode/bytes.ts';
 import type { Packet, PacketKind } from '../src/protocol/types.ts';
 import { HOOKUPS, HOOKUP_WARNING } from '../src/hookup.ts';
+import { addPart, dBm, dBu, dBV, emptyBins, inLimits, parseSi, sortPart, tolLimits } from '../src/dmmcheck.ts';
 import { packetsCsv } from '../src/protocol/packetsCsv.ts';
 import { dmxSlots, parseDmx } from '../src/protocol/dmx.ts';
 import { dmxGlitches, dmxWatch, WATCH_MAX } from '../src/protocol/dmxwatch.ts';
@@ -1074,6 +1075,17 @@ for (const [s, want, what] of [
   }
   assert.ok(/not isolated/.test(HOOKUP_WARNING), 'hookup warning');
   checks++;
+
+  // DMM checks (#145): tolerance window, SI input, E-series sorting, dB.
+  assert.deepEqual([parseSi('4.7k'), parseSi('1.5k'), parseSi('1,5 M'), parseSi('abc'), parseSi('10e3')], [4700, 1500, 1.5e6, null, 10000], 'parseSi');
+  const lim = tolLimits(100, 5);
+  assert.deepEqual([inLimits(104.9, lim), inLimits(95, lim), inLimits(105.1, lim), inLimits(94.9, lim), inLimits(null, lim)], [true, true, false, false, null], 'tolerance window');
+  assert.deepEqual([sortPart(4650, 'E24', 5)?.nominal, sortPart(4650, 'E12', 5)?.nominal, sortPart(98e3, 'E24', 1)?.ok, sortPart(0, 'E24', 5)], [4700, 4700, false, null], 'E-series sort');
+  const bn = addPart(addPart(addPart(emptyBins(), 4700, 'E24', 5), 4650, 'E24', 5), 6000, 'E24', 1);
+  assert.deepEqual([bn.by.get(4700), bn.reject], [2, 1], 'bins and reject');
+  near(dBV(1)!, 0, 1e-12, 'dBV 1 V'); near(dBu(0.7746)!, 0, 1e-3, 'dBu'); near(dBm(0.7746, 600)!, 0, 1e-3, 'dBm 600 ohm');
+  assert.deepEqual([dBV(0), dBm(1, 0)], [null, null], 'dB of zero');
+  checks += 10;
 
   // A frame cut by the record end is dropped, not read past the end.
   const ab = synthUart(text('AB'), sony, fsSony), cut = ab.subarray(0, Math.round(fsSony * (3 + 11 + 6) / 38400));
