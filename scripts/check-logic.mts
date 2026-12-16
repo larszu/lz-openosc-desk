@@ -2553,6 +2553,29 @@ for (const [args, want] of [
   assert.equal(dmxTiming(new Uint8Array(5000).fill(1), dtP).rows[0].grade, 'na', 'dmx: no BREAK is na');
   checks += 2;
 
+  // RS-232 (#109): ±10 V passes, ±4 V fails the levels, 0/5 V is a TTL line, a swapped line gives polarity.
+  {
+    const spb = 20, bd = 9600, dtR = 1 / (bd * spb);
+    const wave = (mark: number, space: number, swap = false) => {
+      const out: number[] = [];
+      const put = (b: number, n: number) => { const lvl = (b ? mark : space); for (let k = 0; k < n; k++) out.push(swap ? -lvl : lvl); };
+      put(1, 300);
+      for (const c of [0x55, 0x41, 0x0f, 0xa3]) { put(0, spb); for (let i = 0; i < 8; i++) put((c >> i) & 1, spb); put(1, spb); put(1, 2 * spb); }
+      put(1, 300);
+      return Float32Array.from(out);
+    };
+    const f232 = (v: Float32Array): Frame => ({ ch: 0, seq: 1, xinc: dtR, xorig: 0, volts: v });
+    const ok = phyCheck([f232(wave(-10, 10))], 'rs232', bd).rows;
+    assert.deepEqual([ok.find((r) => r.id === 'vmark')?.grade, ok.find((r) => r.id === 'vspace')?.grade, ok.find((r) => r.id === 'slew')?.grade, ok.some((r) => r.id === 'polarity')], ['pass', 'pass', 'pass', false], 'rs232: +-10 V passes');
+    const low = phyCheck([f232(wave(-4, 4))], 'rs232', bd).rows;
+    assert.deepEqual([low.find((r) => r.id === 'vmark')?.grade, low.find((r) => r.id === 'vspace')?.grade], ['fail', 'fail'], 'rs232: +-4 V fails');
+    const ttl = phyCheck([f232(wave(5, 0))], 'rs232', bd).rows;
+    assert.deepEqual([ttl[0].id, ttl[0].note?.startsWith('This is a TTL/CMOS UART')], ['ttl', true], 'rs232: TTL verdict');
+    const sw = phyCheck([f232(wave(-10, 10, true))], 'rs232', bd).rows;
+    assert.equal(sw.some((r) => r.id === 'polarity'), true, 'rs232: swapped polarity');
+    checks += 4;
+  }
+
   // phyCheck: both channels -> the pair; one -> that wire; CH2 alone is B, read inverted.
   const fr = (ch: 0 | 1, v: Float32Array): Frame => ({ ch, seq: 3, xinc: dtP, xorig: 0, volts: v });
   const both = phyCheck([fr(0, volts(dmxLv, 4.5, 0.5)), fr(1, volts(dmxLv, 0.5, 4.5))], 'dmx');

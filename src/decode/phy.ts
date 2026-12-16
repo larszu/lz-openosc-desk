@@ -303,7 +303,7 @@ export function pairLevels(a: Float32Array, b: Float32Array | null, dt: number, 
   return [swingRow('vmark', 'Vdiff MARK (A−B)', lvl[1]), swingRow('vspace', 'Vdiff SPACE (A−B)', lvl[0]), cmRow, ...edges];
 }
 
-export type PhyMode = 'dmx' | 'rs422';
+export type PhyMode = 'dmx' | 'rs422' | 'rs232';
 export type PhyResult = { line: string; rows: PhyRow[] };
 
 type Source = { line: string; v: Float32Array; dt: number; inverted: boolean; a: Float32Array; b: Float32Array | null };
@@ -358,7 +358,61 @@ export function dmxBreaks(frames: Frame[]): DmxBreak[] | null {
     (p.bEnd !== null && p.mabEnd !== null ? [{ t: p.bStart * dt, breakS: (p.bEnd - p.bStart) * dt, mabS: (p.mabEnd - p.bEnd) * dt }] : []));
 }
 
+// TIA-232-F: a driver gives ±5…±15 V, a receiver switches at ±3 V; slew at most 30 V/µs.
+const RS232_DRV_MIN = 5, RS232_DRV_MAX = 15, RS232_THR = 3, RS232_SLEW_MAX = 30e6;
+
+// Median time of the −3 V…+3 V transitions (either direction), in seconds; null if there is none.
+function rs232Transit(v: Float32Array, dt: number): { t: number; n: number } | null {
+  const ts: number[] = [];
+  let lastLow = -1, lastHigh = -1;
+  for (let i = 0; i < v.length; i++) {
+    if (v[i] <= -RS232_THR) { lastLow = i; if (lastHigh >= 0) { ts.push((i - lastHigh) * dt); lastHigh = -1; } }
+    else if (v[i] >= RS232_THR) { lastHigh = i; if (lastLow >= 0) { ts.push((i - lastLow) * dt); lastLow = -1; } }
+  }
+  return ts.length ? { t: median(ts), n: ts.length } : null;
+}
+
+// One wire against signal ground: MARK is negative, SPACE positive (an inverted UART). Pure rows; the
+// TTL verdict comes first, since a 0/3.3/5 V UART is the usual field fault.
+function rs232Rows(v: Float32Array, dt: number, baud: number): PhyRow[] {
+  const { mn, mx } = (() => { let a = Infinity, b = -Infinity; for (const x of v) { if (x < a) a = x; if (x > b) b = x; } return { mn: a, mx: b }; })();
+  if (mn >= -0.5 && mx <= 5.5) {
+    const mid = (mn + mx) / 2;
+    const hint = mid > 1.5 && mid < 3.5 && mx - mn > 2 ? ' One wire swinging around 2.5 V looks like one side of an RS-422/485 pair: use the RS-422 check with both probes.' : '';
+    return [row('ttl', 'Line type', null, '', 'RS-232: ±5…±15 V', 'fail', `This is a TTL/CMOS UART, not RS-232: both levels lie in 0…5.5 V (MARK = high).${hint}`)];
+  }
+  const slow = slowRow(samplesPerBit(dt, baud));
+  if (slow) return slow;
+  const th = { threshold: 0, hysteresis: 2 * RS232_THR };
+  let lv = levels(v, th.threshold, th.hysteresis, true); // MARK (negative) reads as 1
+  const rows: PhyRow[] = [];
+  if (reversed(lv, dt, 'rs422', baud)) {
+    lv = lv.map((x) => 1 - x);
+    rows.push(row('polarity', 'Polarity', null, '', 'MARK = negative', 'fail', 'line idles positive: TxD and RxD swapped, or an inverting driver in the path'));
+  }
+  const pos = Float32Array.from(v.filter((x) => x > 0)), neg = Float32Array.from(v.filter((x) => x < 0));
+  const level = (id: string, label: string, x: number, sign: 1 | -1) => {
+    const a = Math.abs(x), okSign = x * sign > 0;
+    const grade: Grade = !okSign || a < RS232_DRV_MIN || a > RS232_DRV_MAX ? 'fail' : 'pass';
+    return row(id, label, x, 'V', `${sign > 0 ? '+' : '−'}${RS232_DRV_MIN}…${sign > 0 ? '+' : '−'}${RS232_DRV_MAX} V`, grade,
+      grade === 'fail' ? (a >= RS232_THR && a < RS232_DRV_MIN ? 'below the driver minimum, though a receiver still switches at ±3 V' : a > RS232_DRV_MAX ? 'above ±15 V: out of range' : undefined) : undefined);
+  };
+  rows.push(level('vmark', 'V MARK', neg.length ? median(neg) : NaN, -1), level('vspace', 'V SPACE', pos.length ? median(pos) : NaN, 1));
+  const tr = rs232Transit(v, dt);
+  if (tr) {
+    const slew = 2 * RS232_THR / tr.t, bit = 1 / baud, lim = Math.min(0.04 * bit, 1e-3);
+    rows.push(row('slew', 'Slew rate', slew / 1e6, 'V/µs', '≤ 30 V/µs', slew > RS232_SLEW_MAX ? 'fail' : 'pass', `${(tr.t * 1e6).toFixed(2)} µs between −3 V and +3 V, median of ${tr.n} edges`));
+    rows.push(row('transit', 'Transition time', tr.t * 1e6, 'µs', `≤ 4 % of a bit (${(lim * 1e6).toFixed(1)} µs)`, tr.t > lim ? 'fail' : 'pass'));
+  } else rows.push(na('slew', 'Slew rate', 'V/µs', '≤ 30 V/µs', 'no −3 V…+3 V transition in the record'));
+  return rows;
+}
+
 export function phyCheck(frames: Frame[], mode: PhyMode, baud = 38400): PhyResult {
+  if (mode === 'rs232') {
+    const one = frames.find((f) => f.ch === 0) ?? frames.find((f) => f.ch === 1);
+    if (!one) throw new Error('No channel is on');
+    return { line: `CH${one.ch + 1} (vs GND)`, rows: rs232Rows(one.volts, one.xinc, baud) };
+  }
   const { line, v, dt, inverted, a, b } = source(frames), th = autoLevels(v);
   // Under RS-485's 200 mV receiver threshold a real line fails anyway; the decoder can't read it either.
   if (th.hysteresis < 0.1 * MIN_SWING) return { line, rows: [na('idle', 'No traffic', '', '—', `${line} swings under ${MIN_SWING} V: idle, unconnected, or below the RS-485 receiver threshold`)] };

@@ -9,9 +9,9 @@ import type { Frame } from '../dsp';
 import { Row, Seg, Select } from '../ui';
 
 // RS-485 and RS-422 are one check (a differential pair); RS-422 is offered by name, with its wiring hint.
-type Choice = 'dmx' | 'rs485' | 'rs422';
-const MODES: { id: Choice; label: string }[] = [{ id: 'dmx', label: 'DMX512' }, { id: 'rs485', label: 'RS-485' }, { id: 'rs422', label: 'RS-422' }];
-const phyMode = (c: Choice): PhyMode => (c === 'dmx' ? 'dmx' : 'rs422');
+type Choice = 'dmx' | 'rs485' | 'rs422' | 'rs232';
+const MODES: { id: Choice; label: string }[] = [{ id: 'dmx', label: 'DMX512' }, { id: 'rs485', label: 'RS-485' }, { id: 'rs422', label: 'RS-422' }, { id: 'rs232', label: 'RS-232' }];
+const phyMode = (c: Choice): PhyMode => (c === 'dmx' ? 'dmx' : c === 'rs232' ? 'rs232' : 'rs422');
 const GRADE_BADGE: Record<Grade, { text: string; cls: string }> = {
   pass: { text: 'PASS', cls: 'border-success/40 text-success' },
   warn: { text: 'WARN', cls: 'border-amber/40 text-amber' },
@@ -36,9 +36,10 @@ export function ScopePhy({ rec }: { rec: Frame[] }) {
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-3">
         <Seg size="xs" value={choice} options={MODES} onChange={setChoice} />
-        {mode === 'rs422' && <Row label="Baud"><Select label="Baud" value={baud} options={BAUDS.map((b) => ({ id: b, label: String(b) }))} onChange={setBaud} /></Row>}
+        {mode !== 'dmx' && <Row label="Baud"><Select label="Baud" value={baud} options={BAUDS.map((b) => ({ id: b, label: String(b) }))} onChange={setBaud} /></Row>}
         {typeof res !== 'string' && <span className="font-mono text-[11px] text-muted">{res.line}</span>}
       </div>
+      {choice === 'rs232' && <p className="text-xs text-muted">One wire against signal ground: probe tip on TxD, ground on pin 5 (DB9) or pin 3 (mini-DIN VISCA GND). CH1 is read, else CH2.</p>}
       {choice === 'rs422' && <p className="text-xs text-muted">{RS422_HINT}: CH1 on A (+), CH2 on B (−) of one pair; move both probes for the other direction.</p>}
       <p className="text-xs text-amber">The inputs are not isolated: run the laptop on battery or through an isolated USB hub.</p>
       {typeof res === 'string' ? <p className="text-xs text-danger">{res}</p> : (
