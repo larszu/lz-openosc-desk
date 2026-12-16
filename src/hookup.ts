@@ -2,8 +2,8 @@
 // ground, so the warning is fixed text and every protocol carries its own pinout.
 import type { ProtoId } from './protocol/types';
 
-export type Pin = { pin: string; signal: string; probe: string };
-export type Hookup = { connector: string; pins: Pin[]; note: string };
+type Pin = { pin: string; signal: string; probe: string };
+type Hookup = { connector: string; pins: Pin[]; note: string };
 
 export const HOOKUP_WARNING =
   'The inputs are not isolated: CH1, CH2 and USB share ground. Run the laptop on battery or via an isolated USB hub, and never clip the probe ground to a different potential (mains-powered deck or console while the laptop is on mains: ground loop or worse).';
