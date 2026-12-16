@@ -3129,6 +3129,22 @@ for (const [args, want] of [
   ], 'visca: pan-tilt position inquiry and reply');
   checks += 1;
 
+  // Camera shading (#97): one command and one inquiry reply per group name and value; an unknown AE
+  // mode stays raw; the state table takes iris/gain from commands and inquiry replies.
+  const sh = (hex: string) => parseVisca(seq([hex, 'TX'])).map((q) => [q.name, q.detail]);
+  assert.deepEqual([
+    sh('81 01 04 39 0A FF'), sh('81 01 04 39 07 FF'), sh('81 01 04 0B 02 FF'), sh('81 01 04 4B 00 00 05 0A FF'), sh('81 01 04 0C 03 FF'), sh('81 01 04 0A 00 FF'),
+    sh('81 01 04 35 04 FF'), sh('81 01 04 10 05 FF'), sh('81 01 04 43 00 00 02 08 FF'), sh('81 01 04 04 02 FF'), sh('81 01 7E 01 0A 00 02 FF'),
+  ].map((r) => r[0]), [
+    ['AE Mode', 'camera 1 · Shutter Priority'], ['AE Mode', 'camera 1 · mode 0x07 (raw)'], ['Iris Up', 'camera 1'], ['Iris Direct', 'camera 1 · raw 0x5A'], ['Gain Down', 'camera 1'], ['Shutter Reset', 'camera 1'],
+    ['White Balance Mode', 'camera 1 · ATW'], ['One Push WB Trigger', 'camera 1'], ['R Gain Direct', 'camera 1 · raw 0x28'], ['B Gain Up', 'camera 1'], ['Tally On', 'camera 1'],
+  ], 'visca shading commands');
+  const inqs = parseVisca(seq(['81 09 04 4B FF', 'TX'], ['90 50 00 00 06 0B FF', 'RX'], ['81 09 04 39 FF', 'TX'], ['90 50 0B FF', 'RX'], ['81 09 04 35 FF', 'TX'], ['90 50 01 FF', 'RX']));
+  assert.deepEqual(inqs.map((q) => q.detail).filter((d) => d.includes(' · ') && d.includes('socket')), ['camera 1 · socket 0 · iris raw 0x6B', 'camera 1 · socket 0 · AE mode Iris Priority', 'camera 1 · socket 0 · white balance Indoor'], 'visca shading inquiry replies');
+  const shState = viscaState(parseVisca(seq(['81 01 04 4C 00 00 01 02 FF', 'TX'], ['81 09 04 4B FF', 'TX'], ['90 50 00 00 06 0B FF', 'RX'], ['81 09 04 39 FF', 'TX'], ['90 50 03 FF', 'RX'], ['81 01 7E 01 0A 00 02 FF', 'TX'])));
+  assert.deepEqual([shState[0].gain, shState[0].iris, shState[0].aeMode, shState[0].tally], [0x12, 0x6B, { v: 'Manual', by: 'reported' }, { v: 'on', by: 'commanded' }], 'visca state: shading from commands and replies');
+  checks += 3;
+
   // A reply is read by the inquiry before it on the same camera: zoom, so pan/tilt stays unknown.
   let st = viscaState(parseVisca(seq(['81 09 04 47 FF', 'TX'], ['90 50 00 04 00 00 FF', 'RX'])));
   assert.deepEqual(st.map((r) => [r.cam, r.zoom, r.panTilt, [...r.changed]]), [[1, 0x0400, null, ['zoom']]], 'visca state: zoom inquiry sets zoom only');

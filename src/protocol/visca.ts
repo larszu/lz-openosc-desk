@@ -13,7 +13,7 @@ const MAX = 16;
 // Message patterns after the header, terminator left out: two hex digits per byte (upper case) or
 // lower-case letters that capture a nibble each; a letter used twice captures both nibbles.
 type Caps = Record<string, number>;
-type Inquiry = 'power' | 'zoom' | 'focus' | 'focusMode' | 'panTilt';
+type Inquiry = 'power' | 'zoom' | 'focus' | 'focusMode' | 'panTilt' | 'aeMode' | 'wbMode' | 'iris' | 'gain' | 'shutter' | 'rGain' | 'bGain';
 const pos = (c: Caps) => `position 0x${hx(c.p * 0x1000 + c.q * 0x100 + c.r * 0x10 + c.s, 4)}`;
 // Pan/tilt positions are 16-bit two's complement (Sony: "signed"), sent as four nibbles high first.
 export const s16 = (n: number) => (n >= 0x8000 ? n - 0x10000 : n);
@@ -25,6 +25,27 @@ function drive(c: Caps) {
   const dir = [DIR_PAN[c.y], DIR_TILT[c.z]].filter(Boolean).join(' ');
   return dir ? `${dir} · pan speed 0x${hx(c.v)} · tilt speed 0x${hx(c.w)}` : 'stop';
 }
+// Camera shading (Sony EVI-H100S / BRC-H900 / SRG-300SE technical manuals, "VISCA Command List":
+// AE, Iris, Gain, Shutter, Bright, ExpComp, WB, R/B Gain, Tally). Direct values are the camera's own
+// steps, shown raw: the f-stop, dB and shutter tables differ per model.
+export const AE_MODES: Record<number, string> = { 0x00: 'Full Auto', 0x03: 'Manual', 0x0A: 'Shutter Priority', 0x0B: 'Iris Priority', 0x0D: 'Bright' };
+export const WB_MODES: Record<number, string> = { 0: 'Auto', 1: 'Indoor', 2: 'Outdoor', 3: 'One Push WB', 4: 'ATW', 5: 'Manual' };
+const raw = (c: Caps) => `raw 0x${hx(c.p * 16 + c.q)}`;
+const mode = (names: Record<number, string>) => (c: Caps) => names[c.p] ?? `mode 0x${hx(c.p)} (raw)`;
+const aeMode = (c: Caps) => AE_MODES[c.p] ?? `mode 0x${hx(c.p)} (raw)`;
+const step = (name: string, code: string, direct?: string): { pat: string; name: string; detail?: (c: Caps) => string }[] => [
+  { pat: `01 04 ${code} 00`, name: `${name} Reset` }, { pat: `01 04 ${code} 02`, name: `${name} Up` }, { pat: `01 04 ${code} 03`, name: `${name} Down` },
+  ...(direct ? [{ pat: `01 04 ${direct} 00 00 0p 0q`, name: `${name} Direct`, detail: raw }] : []),
+];
+const SHADING: { pat: string; name: string; detail?: (c: Caps) => string }[] = [
+  { pat: '01 04 39 pp', name: 'AE Mode', detail: aeMode },
+  ...step('Shutter', '0A', '4A'), ...step('Iris', '0B', '4B'), ...step('Gain', '0C', '4C'), ...step('Bright', '0D', '4D'), ...step('Exposure Comp', '0E', '4E'),
+  { pat: '01 04 3E 02', name: 'Exposure Comp On' }, { pat: '01 04 3E 03', name: 'Exposure Comp Off' },
+  { pat: '01 04 35 0p', name: 'White Balance Mode', detail: mode(WB_MODES) },
+  { pat: '01 04 10 05', name: 'One Push WB Trigger' },
+  ...step('R Gain', '03', '43'), ...step('B Gain', '04', '44'),
+  { pat: '01 7E 01 0A 00 02', name: 'Tally On' }, { pat: '01 7E 01 0A 00 03', name: 'Tally Off' },
+];
 const COMMANDS: { pat: string; name: string; detail?: (c: Caps) => string; inq?: Inquiry }[] = [
   { pat: '01 04 00 02', name: 'Power On' },
   { pat: '01 04 00 03', name: 'Power Off' },
@@ -62,6 +83,14 @@ const COMMANDS: { pat: string; name: string; detail?: (c: Caps) => string; inq?:
   { pat: '09 04 48', name: 'Focus Position Inquiry', inq: 'focus' },
   { pat: '09 04 38', name: 'Focus Mode Inquiry', inq: 'focusMode' },
   { pat: '09 06 12', name: 'Pan-tilt Position Inquiry', inq: 'panTilt' },
+  { pat: '09 04 39', name: 'AE Mode Inquiry', inq: 'aeMode' },
+  { pat: '09 04 35', name: 'White Balance Mode Inquiry', inq: 'wbMode' },
+  { pat: '09 04 4B', name: 'Iris Position Inquiry', inq: 'iris' },
+  { pat: '09 04 4C', name: 'Gain Position Inquiry', inq: 'gain' },
+  { pat: '09 04 4A', name: 'Shutter Position Inquiry', inq: 'shutter' },
+  { pat: '09 04 43', name: 'R Gain Inquiry', inq: 'rGain' },
+  { pat: '09 04 44', name: 'B Gain Inquiry', inq: 'bGain' },
+  ...SHADING,
   { pat: '30 0p', name: 'Address Set', detail: (c) => `address ${c.p}` },
   { pat: '01 00 01', name: 'IF_Clear' },
   { pat: '2p', name: 'Command Cancel', detail: (c) => `socket ${c.p}` },
@@ -84,7 +113,7 @@ function match(pat: string, msg: number[]): Caps | null {
 export const nib4 = (d: number[], i: number) => d.slice(i, i + 4).reduce((v, b) => v * 16 + (b & 0x0F), 0);
 
 // Completion data, read by what the same camera was last asked.
-const REPLY: Record<Inquiry, (d: number[]) => string | null> = {
+const REPLY: Partial<Record<Inquiry, (d: number[]) => string | null>> & Pick<Record<Inquiry, (d: number[]) => string | null>, 'power' | 'zoom' | 'focus' | 'focusMode' | 'panTilt'> = {
   power: (d) => ({ 2: 'power on', 3: 'power off (standby)' }[d[0]] ?? null),
   focusMode: (d) => ({ 2: 'focus auto', 3: 'focus manual' }[d[0]] ?? null),
   zoom: (d) => (d.length === 4 ? `zoom ${pos({ p: d[0], q: d[1], r: d[2], s: d[3] })}` : null),
@@ -92,6 +121,15 @@ const REPLY: Record<Inquiry, (d: number[]) => string | null> = {
   // y0 50 0w 0w 0w 0w 0z 0z 0z 0z FF: pan, then tilt.
   panTilt: (d) => (d.length === 8 ? `pan ${signed(nib4(d, 0))} · tilt ${signed(nib4(d, 4))}` : null),
 };
+
+// 4 data bytes 00 00 0p 0q: the camera's own step, raw.
+const step2 = (d: number[]) => (d.length === 4 ? (d[2] & 0x0F) * 16 + (d[3] & 0x0F) : null);
+const rawStep = (what: string) => (d: number[]) => { const v = step2(d); return v === null ? null : `${what} raw 0x${hx(v)}`; };
+Object.assign(REPLY, {
+  aeMode: (d: number[]) => (d.length === 1 ? `AE mode ${AE_MODES[d[0]] ?? `0x${hx(d[0])} (raw)`}` : null),
+  wbMode: (d: number[]) => (d.length === 1 ? `white balance ${WB_MODES[d[0]] ?? `0x${hx(d[0])} (raw)`}` : null),
+  iris: rawStep('iris'), gain: rawStep('gain'), shutter: rawStep('shutter'), rGain: rawStep('R gain'), bGain: rawStep('B gain'),
+});
 
 const ERRORS: Record<number, string> = {
   0x01: 'Message length error', 0x02: 'Syntax error', 0x03: 'Command buffer full',
@@ -104,7 +142,7 @@ function reply(cam: number, msg: number[], asked: Map<number, Inquiry>): Omit<Dr
     case 4: return { kind: 'ack', name: 'ACK', detail: `${from} · socket ${socket}` };
     case 5: {
       const inq = asked.get(cam);
-      const what = data.length ? (inq && REPLY[inq](data)) ?? `data ${hexOf(data)}` : '';
+      const what = data.length ? (inq && REPLY[inq]?.(data)) ?? `data ${hexOf(data)}` : '';
       return { kind: 'reply', name: 'Completion', detail: [from, `socket ${socket}`, what].filter(Boolean).join(' · ') };
     }
     case 6: return { kind: 'error', name: ERRORS[data[0]] ?? `Error 0x${hx(data[0] ?? 0)}`, detail: `${from} · socket ${socket}` };

@@ -40,6 +40,7 @@ Then click **Connect device** and choose the meter's serial port.
 
 ### Multimeter
 
+- **VISCA shading**: iris, gain, shutter, AE mode, white balance, R/B gain and tally commands and inquiry replies decode in the Protocol panel (raw steps, no model-specific conversion) and fill the camera state table.
 - **Sniff** (Serial decode): fetches record after record into one session with dead-time rows, running totals (checksum bad, NAK, errors), an optional hex pattern to stop on, and CSV export.
 - **Report**: the Scope toolbar saves one self-contained HTML page (printable to PDF) with the plot, settings, measurement table, multimeter statistics, date, serial and firmware.
 - **Check panel**: nominal value with ±% tolerance and a PASS/FAIL badge (optional beep), a part sorter that counts readings into E24/E12 bins with a reject count, and dBV/dBu/dBm (selectable load) for AC volts.
