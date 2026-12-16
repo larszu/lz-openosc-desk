@@ -341,3 +341,8 @@ export function pressKeyGate(args: Args, fw: string | undefined, locked: boolean
   if (ask && args.confirm !== true) return { error: `${ask} Call again with confirm:true.` };
   return { cmd: keyCommand(key, long), key, long };
 }
+
+// The tools that answer with no device (identify has its disconnected shape, interpret and open_capture
+// read bytes the agent or a file supplies). Everything else needs the instrument.
+const OFFLINE_TOOLS: ReadonlySet<string> = new Set(['identify', 'interpret', 'open_capture']);
+export const needsDevice = (name: string) => !OFFLINE_TOOLS.has(name);

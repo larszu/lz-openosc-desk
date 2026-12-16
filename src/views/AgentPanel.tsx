@@ -3,6 +3,8 @@
 import { clsx } from 'clsx';
 import { Bot, Copy, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { CATALOG, needsDevice } from '../mcp/tools';
+import { useDev } from '../store';
 import { agentActive, useAgent, type AgentLogEntry } from '../mcp/state';
 import { Btn, Toggle } from '../ui';
 
@@ -58,6 +60,7 @@ function LogRow({ e }: { e: AgentLogEntry }) {
 
 export function AgentPanel() {
   const { info, locked, log, clientSeen } = useAgent();
+  const connected = useDev((s) => s.link === 'connected');
   const cmd = info && 'url' in info ? `claude mcp add --transport http lz-openosc-desk ${info.url} --header "Authorization: Bearer ${info.token}"` : '';
   return (
     <aside aria-label="Agent access" className="flex w-[24rem] shrink-0 flex-col overflow-hidden border-l border-border bg-panel max-md:hidden">
@@ -75,6 +78,11 @@ export function AgentPanel() {
             <Copyable label="Token" value={info.token} secret />
             <Copyable label="Claude Code" value={cmd} secret />
           </>
+        )}
+        {!connected && (
+          <p className="text-[11px] text-muted">
+            No device: these tools work now ({CATALOG.filter((t) => !needsDevice(t.name)).map((t) => t.name).join(', ')}); the others ({CATALOG.filter((t) => needsDevice(t.name)).length}) fail until a meter is connected.
+          </p>
         )}
         <Toggle on={locked} onChange={(v) => useAgent.setState({ locked: v })} label="Block agent writes" />
         <p className="text-[11px] text-muted">

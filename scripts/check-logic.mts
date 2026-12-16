@@ -40,7 +40,7 @@ import { bmpPixels, bmpToPngBytes, pngFile, pngScanlines } from '../src/mcp/png.
 import { stdioTools } from '../src/mcp/stdio.ts';
 import { EventEmitter } from 'node:events';
 import { deflateSync, inflateSync } from 'node:zlib';
-import { CATALOG, generatorGate, isWrite, logArgs, pressKeyGate, scpiAllowed, scpiParts, validate, validateCall, writesBlocked } from '../src/mcp/tools.ts';
+import { CATALOG, generatorGate, needsDevice, isWrite, logArgs, pressKeyGate, scpiAllowed, scpiParts, validate, validateCall, writesBlocked } from '../src/mcp/tools.ts';
 import {
   captureView, diagnosisView, downsample, fftView, frameSummary, harmonicsView, identifyResult, lineLevel, lineView, logDone, logStats, ltcView, packetsView,
   rangeIndex, rippleView, scopeEdit, scopeView, spectrumColumns, toBase64, topPeaks, uartBaud, uartCfgFromArgs,
@@ -1186,6 +1186,11 @@ for (const [s, want, what] of [
     assert.deepEqual([percent16(0, 0), +percent16(0x7F, 0xFF).toFixed(2), percent16(0xFF, 0xFF)], [0, 50, 100], 'b4lens: 16-bit position as percent');
     checks += 5;
   }
+
+  // Agent access offline (#126): the tools that work without a device are exactly the ones the catalog says so for.
+  assert.deepEqual(CATALOG.filter((t) => !needsDevice(t.name)).map((t) => t.name), ['identify', 'open_capture', 'interpret'], 'mcp: tools that work without a device');
+  assert.ok(CATALOG.filter((t) => needsDevice(t.name)).length === CATALOG.length - 3 && needsDevice('dmm_read') && needsDevice('scpi'), 'mcp: everything else needs the device');
+  checks += 2;
 
   // A frame cut by the record end is dropped, not read past the end.
   const ab = synthUart(text('AB'), sony, fsSony), cut = ab.subarray(0, Math.round(fsSony * (3 + 11 + 6) / 38400));

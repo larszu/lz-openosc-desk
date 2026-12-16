@@ -283,6 +283,8 @@ const NO_STREAMS: { line: string; bytes: never[] }[] = [];
 
 function OfflineShell() {
   const link = useDev((s) => s.link);
+  const agentAvailable = useAgent((s) => s.available);
+  const agentOpen = useAgent((s) => s.open);
   // Offline stays set until the meter is up: a cancelled picker or a failed connect returns here,
   // with the opened capture still in place.
   const connect = async () => {
@@ -300,6 +302,7 @@ function OfflineShell() {
           <span className="h-2 w-2 rounded-full bg-muted" /> Offline - no device
         </span>
         <div className="ml-auto flex items-center gap-2">
+          {agentAvailable && <Btn active={agentOpen} onClick={() => useAgent.setState((s) => ({ open: !s.open }))} title="Agent access (MCP): token, connection command, write lock and call log"><Bot size={13} /> Agent access</Btn>}
           <Btn tone="accent" onClick={() => void connect()} disabled={link === 'connecting' || !('serial' in navigator)}>
             {link === 'connecting' ? <><Loader2 size={13} className="animate-spin" /> Connecting…</> : <><Usb size={13} /> Connect device</>}
           </Btn>
@@ -307,9 +310,12 @@ function OfflineShell() {
           <ThemePicker />
         </div>
       </header>
-      <main className="min-w-0 flex-1 overflow-auto p-4">
-        <ProtocolPanel streams={NO_STREAMS} />
-      </main>
+      <div className="flex min-h-0 flex-1">
+        <main className="min-w-0 flex-1 overflow-auto p-4">
+          <ProtocolPanel streams={NO_STREAMS} />
+        </main>
+        {agentOpen && <AgentPanel />}
+      </div>
       <footer className="flex items-center justify-between border-t border-border bg-panel px-4 py-1 font-mono text-[11px] text-muted">
         <span>Offline - no device</span>
         <span className="max-sm:hidden">panel v{version.trim()}</span>

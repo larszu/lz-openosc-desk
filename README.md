@@ -40,6 +40,7 @@ Then click **Connect device** and choose the meter's serial port.
 
 ### Multimeter
 
+- **Agent access (MCP)** is also in the offline view, which marks the tools that need a device.
 - **B4 lens link** is a Protocol panel decoder (length, function, data, checksum frames at 38400); function names stay "unknown" until the Fujinon L10 table is added to `src/protocol/b4lens.ts`.
 - **Line check** (Analyses) also grades composite video sync: sync width, line period against 625/50 and 525/60, and sync amplitude, with the bandwidth limits stated.
 - **Record tools** (Scope, Analyses): Math traces (sum, difference, product with factor, ratio, invert, integrate, differentiate), up to 4 reference waveforms with RMS deviation and a mask, pass/fail limits on measurements with counters and running statistics.
