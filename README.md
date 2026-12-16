@@ -299,6 +299,21 @@ the build tools too): `"command": "npx", "args": ["-y", "github:larszu/lz-openos
   device, or while the port is busy, it exits at once with the reason. A lost cable or a profile
   switch reconnects by itself.
 
+## Fork notes (lz-openosc-desk) / Hinweise zum Fork
+
+This is a fork of [OpenOSC Panel by Fyfar](https://github.com/Fyfar/openosc-panel) for the OpenOSC firmware by bve. It keeps Fyfar's design and the name OpenOSC Panel. Credit goes to Fyfar (panel) and bve (OpenOSC firmware). Further ideas for the ZT703S live in [docs/MOEGLICHKEITEN.md](docs/MOEGLICHKEITEN.md).
+
+Dies ist ein Fork von OpenOSC Panel (Fyfar) fuer die OpenOSC-Firmware von bve; Design und Name bleiben unveraendert.
+
+**Install (unsigned builds / unsignierte Builds)**
+- macOS: right-click the app, then Open (Rechtsklick, Oeffnen), once.
+- Windows: SmartScreen, More info, Run anyway (Weitere Informationen, Trotzdem ausfuehren).
+- Linux: add your user to the `dialout` group for the serial port (`sudo usermod -aG dialout $USER`, then log in again).
+
+**Desktop only:** serial access over USB works in the desktop app and in Chromium browsers with Web Serial; the MCP stdio server and file access to the instrument need the desktop build.
+
+**Safety:** the USB port and both inputs are not isolated (probe ground = computer ground). Run the laptop on battery or via an isolated USB hub. The Protocol panel shows a hookup guide with pinouts per protocol.
+
 ## What you need
 
 - A **ZOYI ZT703S** with **OpenOSC 0.21.4 or newer** (tested on 0.21.4 to 0.21.19). Older or

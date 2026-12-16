@@ -5,6 +5,7 @@ import type { SerialByte } from '../decode/bytes';
 import * as io from '../io';
 import { EXAMPLES } from '../examples';
 import { captureFirmware, hexBaud } from '../offline';
+import { HOOKUPS, HOOKUP_WARNING } from '../hookup';
 import { packetsCsv } from '../protocol/packetsCsv';
 import { captureLines, openCapture, toCapture } from '../protocol/capture';
 import { dmxSlots } from '../protocol/dmx';
@@ -151,6 +152,7 @@ export const ProtocolPanel = memo(function ProtocolPanel(live: { streams: Stream
           bytes={bytes} baud={baud} current={proto} onPick={setProto} onDiagnose={isPasted || offline ? undefined : live.onDiagnose}
           noDiagnose={live.onDiagnose && (isPasted || offline) ? NO_DIAGNOSE_TEXT : undefined}
         />
+        {info && <HookupGuide id={info.id} />}
         {info && <SetupDecoderButton id={proto} label={info.label} baud={baud} />}
 
         {!info && <ExploreSection bytes={bytes} baud={baud ?? pickBaud} />}
@@ -406,3 +408,19 @@ const TslTable = memo(function TslTable({ packets }: { packets: Packet[] }) {
     </div>
   );
 });
+
+// Pinout and probe placement for the chosen protocol, with the fixed ground warning (#13).
+function HookupGuide({ id }: { id: keyof typeof HOOKUPS }) {
+  const h = HOOKUPS[id];
+  return (
+    <details className="rounded-md border border-border bg-panel px-3 py-2 text-xs">
+      <summary className="cursor-pointer text-muted">Hookup: {h.connector}</summary>
+      <p className="mt-2 rounded border border-danger/40 bg-danger/10 px-2 py-1 text-danger">{HOOKUP_WARNING}</p>
+      <table className="mt-2 w-full text-left">
+        <thead className="text-muted"><tr><th className="pr-3">Pin</th><th className="pr-3">Signal</th><th>Probe</th></tr></thead>
+        <tbody>{h.pins.map((p) => <tr key={p.pin + p.signal}><td className="pr-3 whitespace-nowrap">{p.pin}</td><td className="pr-3">{p.signal}</td><td>{p.probe}</td></tr>)}</tbody>
+      </table>
+      <p className="mt-2 text-muted">{h.note}</p>
+    </details>
+  );
+}

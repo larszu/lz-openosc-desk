@@ -19,6 +19,7 @@ import { autoBaud, autoLevels, decodeLine, decodeUart, differential, fmtByte, LI
 import { diagnoseWiring, fixText, needsDiagnosis } from '../src/decode/diagnose.ts';
 import type { SerialByte } from '../src/decode/bytes.ts';
 import type { Packet, PacketKind } from '../src/protocol/types.ts';
+import { HOOKUPS, HOOKUP_WARNING } from '../src/hookup.ts';
 import { packetsCsv } from '../src/protocol/packetsCsv.ts';
 import { dmxSlots, parseDmx } from '../src/protocol/dmx.ts';
 import { dmxGlitches, dmxWatch, WATCH_MAX } from '../src/protocol/dmxwatch.ts';
@@ -1062,6 +1063,17 @@ for (const [s, want, what] of [
   const csvAll = packetsCsv([pk('command', 'a, "b"'), pk('reply', 'x')]).trim().split('\n');
   assert.deepEqual([csvAll.length, csvAll[1].includes('"a, ""b"""'), packetsCsv([pk('command', 'a'), pk('reply', 'x')], 'reply').trim().split('\n').length], [3, true, 2], 'packets csv');
   checks += 1;
+
+  // Hookup guide: every protocol has a pinout, no pin is listed twice, the warning is fixed text.
+  for (const p of PROTOCOLS) {
+    const h = HOOKUPS[p.id];
+    assert.ok(h && h.pins.length >= 2, `${p.id} has a pinout`);
+    const keys = h.pins.map((x) => x.pin);
+    assert.equal(new Set(keys).size, keys.length, `${p.id}: no pin assigned twice`);
+    checks += 2;
+  }
+  assert.ok(/not isolated/.test(HOOKUP_WARNING), 'hookup warning');
+  checks++;
 
   // A frame cut by the record end is dropped, not read past the end.
   const ab = synthUart(text('AB'), sony, fsSony), cut = ab.subarray(0, Math.round(fsSony * (3 + 11 + 6) / 38400));
