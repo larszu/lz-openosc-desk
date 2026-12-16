@@ -24,6 +24,8 @@ import { addPart, dBm, dBu, dBV, emptyBins, inLimits, parseSi, sortPart, tolLimi
 import { buildReport, esc } from '../src/report.ts';
 import { addRecord, emptySession, patternBytes, totalsText } from '../src/protocol/session.ts';
 import { detectEdges, edgeLatency, latencyCsv, latencyHistogram } from '../src/analysis/edgelatency.ts';
+import { mathTrace, traceStats } from '../src/analysis/mathtrace.ts';
+import { alignRef, checkLimits, diffTrace, maskCheck, runAdd, runEmpty, runSigma, tallyAdd } from '../src/analysis/reference.ts';
 import { packetsCsv } from '../src/protocol/packetsCsv.ts';
 import { dmxSlots, parseDmx } from '../src/protocol/dmx.ts';
 import { dmxGlitches, dmxWatch, WATCH_MAX } from '../src/protocol/dmxwatch.ts';
@@ -1136,6 +1138,35 @@ for (const [s, want, what] of [
     assert.deepEqual([pre.pairs.length, +(pre.pairs[0].latencyS * 1000).toFixed(1)], [1, 21], 'edge latency: hex prefix filter');
     assert.deepEqual([latencyHistogram([{ latencyS: 0.01 }, { latencyS: 0.02 }, { latencyS: 0.02 }], 2), latencyCsv(res).split('\n')[0]], [[0, 3], 'edge_s,message_s,latency_ms,message'], 'edge latency: histogram and csv');
     checks += 5;
+  }
+
+  // Math traces, references, mask and limits (#141-#144, pure functions).
+  {
+    const fr = (ch: 0 | 1, vals: number[], xinc = 1): Frame => ({ ch, seq: 1, xinc, xorig: 0, volts: Float32Array.from(vals) });
+    const a = fr(0, [1, 2, 3, 4]), b = fr(1, [2, 2, 2, 0]);
+    assert.deepEqual([...mathTrace('add', a, b).volts, ...mathTrace('sub', a, b).volts, ...mathTrace('mul', a, b, 0.5).volts], [3, 4, 5, 4, -1, 0, 1, 4, 1, 2, 3, 0], 'math: add, sub, mul with factor');
+    assert.deepEqual([mathTrace('div', a, b).volts[3], mathTrace('mul', a, b, 1, 'V', 'A').unit, mathTrace('int', a, null).unit], [NaN, 'V·A', 'V·s'], 'math: division by zero and units');
+    assert.deepEqual([...mathTrace('int', a, null).volts, ...mathTrace('inv', a, null).volts], [1, 3, 6, 10, -1, -2, -3, -4], 'math: integrate and invert');
+    assert.deepEqual([...mathTrace('diff', fr(0, [0, 2, 4, 6], 2), null).volts], [1, 1, 1, 1], 'math: derivative of a ramp');
+    assert.throws(() => mathTrace('add', a, null), 'math: needs both channels');
+    const ts = traceStats(Float32Array.from([1, NaN, 3]));
+    assert.deepEqual([ts?.min, ts?.max, ts?.mean, ts?.pp], [1, 3, 2, 2], 'trace stats ignore NaN');
+    const ref = { name: 'r', xinc: 1, volts: Float32Array.from([0, 1, 2, 3]) };
+    assert.deepEqual([...alignRef(ref, 3, 2)].map((x) => (Number.isNaN(x) ? 'nan' : x)), [0, 2, 'nan'], 'reference resampled by time, outside is NaN');
+    const live = Float32Array.from([0, 1.5, 2, 3]);
+    const d = diffTrace(live, 1, ref);
+    near(d.rms!, Math.sqrt(0.25 / 4), 1e-9, 'reference: rms deviation');
+    const mk = maskCheck(live, 1, ref, 0.4), ok = maskCheck(live, 1, ref, 0.6);
+    assert.deepEqual([mk.pass, mk.failed, mk.regions, ok.pass], [false, 1, [[1, 2]], true], 'mask: failing region marked, tolerance widens it');
+    const lim = checkLimits({ vpp: 5.05, freq: 1000 }, [{ key: 'vpp', lo: 4.9, hi: 5.1 }, { key: 'freq', nominal: 1000, pct: 1 }, { key: 'rms', lo: 1 }, { key: 'vpp', hi: 5 }]);
+    assert.deepEqual(lim.map((r) => r.pass), [true, true, false, false], 'limits: window, nominal +-%, missing value, upper only');
+    const t = tallyAdd(tallyAdd({ tested: 0, passed: 0, failed: 0 }, true), false);
+    assert.deepEqual(t, { tested: 2, passed: 1, failed: 1 }, 'tally');
+    let r = runEmpty();
+    for (const x of [2, 4, 4, 4, 5, 5, 7, 9]) r = runAdd(r, x);
+    near(r.mean, 5, 1e-12, 'running mean'); near(runSigma(r), Math.sqrt(32 / 7), 1e-12, 'running sigma (n-1)');
+    assert.deepEqual([r.min, r.max, runAdd(r, NaN).n], [2, 9, 8], 'running min/max, NaN skipped');
+    checks += 14;
   }
 
   // A frame cut by the record end is dropped, not read past the end.

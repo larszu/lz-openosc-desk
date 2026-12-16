@@ -10,10 +10,11 @@ import { FFT_WINDOWS, type FftWindow, type Frame } from '../dsp';
 import * as io from '../io';
 import { useDev } from '../store';
 import { Btn, M, Row, Seg, Select } from '../ui';
+import { LimitsTab, MathTab, ReferenceTab } from './RecordTools';
 import { ScopePhy } from './ScopePhy';
 
-type Tab = 'harm' | 'ripple' | 'ltc' | 'phy';
-const TABS: { id: Tab; label: string }[] = [{ id: 'harm', label: 'Harmonics' }, { id: 'ripple', label: 'Ripple' }, { id: 'ltc', label: 'LTC' }, { id: 'phy', label: 'Line check' }];
+type Tab = 'harm' | 'ripple' | 'ltc' | 'phy' | 'math' | 'ref' | 'limits';
+const TABS: { id: Tab; label: string }[] = [{ id: 'harm', label: 'Harmonics' }, { id: 'ripple', label: 'Ripple' }, { id: 'ltc', label: 'LTC' }, { id: 'phy', label: 'Line check' }, { id: 'math', label: 'Math' }, { id: 'ref', label: 'Reference' }, { id: 'limits', label: 'Limits' }];
 const WINDOWS: Record<FftWindow, string> = { RECT: 'Rect', HANN: 'Hann', HAMM: 'Hamming', BLACK: 'Blackman' };
 // A long record of LTC holds hundreds of frames; the newest are what the list is for.
 const MAX_LTC_ROWS = 200;
@@ -50,7 +51,7 @@ export function ScopeAnalysis() {
       <button onClick={() => setOpen(!open)} aria-expanded={open} className="flex w-full items-center gap-2 px-3 py-2.5 text-left text-sm font-semibold">
         <ChevronRight size={14} className={clsx('shrink-0 text-muted transition-transform', open && 'rotate-90')} />
         <FlaskConical size={14} className="text-muted" /> Analyses (record)
-        {!open && <span className="ml-auto truncate font-mono text-[11px] font-normal text-muted">THD · SINAD · ripple · LTC · line check</span>}
+        {!open && <span className="ml-auto truncate font-mono text-[11px] font-normal text-muted">THD · SINAD · ripple · LTC · line check · math · reference · limits</span>}
       </button>
       {open && (
         <div className="space-y-3 border-t border-border px-4 py-3">
@@ -74,6 +75,9 @@ export function ScopeAnalysis() {
 function TabBody({ rec, f, tab, win, setWin }: { rec: Frame[]; f: Frame; tab: Tab; win: FftWindow; setWin: (w: FftWindow) => void }) {
   const ch = useDev((st) => st.scope.ch[f.ch]);
   if (tab === 'phy') return <ScopePhy rec={rec} />;
+  if (tab === 'math') return <MathTab rec={rec} />;
+  if (tab === 'ref') return <ReferenceTab f={f} />;
+  if (tab === 'limits') return <LimitsTab f={f} />;
   if (tab === 'harm') return <HarmonicsTab f={f} win={win} setWin={setWin} />;
   return tab === 'ripple' ? <RippleTab f={f} vdiv={vdiv(ch)} ac={ch.coup === 'AC'} /> : <LtcTab f={f} />;
 }

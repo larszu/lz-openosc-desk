@@ -40,6 +40,7 @@ Then click **Connect device** and choose the meter's serial port.
 
 ### Multimeter
 
+- **Record tools** (Scope, Analyses): Math traces (sum, difference, product with factor, ratio, invert, integrate, differentiate), up to 4 reference waveforms with RMS deviation and a mask, pass/fail limits on measurements with counters and running statistics.
 - **Edge latency** (Serial decode): time from a contact edge on CH1/CH2 (threshold, debounce) to the first matching message (name or hex prefix), with min/median/p95/max, histogram, edges without a message, messages without an edge, and CSV.
 - **VISCA shading**: iris, gain, shutter, AE mode, white balance, R/B gain and tally commands and inquiry replies decode in the Protocol panel (raw steps, no model-specific conversion) and fill the camera state table.
 - **Sniff** (Serial decode): fetches record after record into one session with dead-time rows, running totals (checksum bad, NAK, errors), an optional hex pattern to stop on, and CSV export.
