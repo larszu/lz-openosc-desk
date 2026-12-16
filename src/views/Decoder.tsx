@@ -13,8 +13,9 @@ import { ProtocolPanel } from './ProtocolPanel';
 // also set up here (DecoderSetup); on 0.21.19 it takes its settings only from Analyze -> Decoder.
 export function Decoder() {
   useDev((s) => s.decodeRev); // io/decode.ts moves it on every change of decodeData
-  const { on, protocol, result, csv, error, setup } = io.decodeData;
+  const { on, unavailable, protocol, result, csv, error, setup } = io.decodeData;
 
+  if (unavailable) return <Empty icon={<Info size={18} />} text="Decoder status unavailable on this firmware" sub="The instrument answers NAN to DEC:STAT?: it has no decoder report." />;
   if (on === null) {
     return <Empty icon={<Loader2 size={18} className="animate-spin" />} text="Reading the instrument's decoder…" />;
   }

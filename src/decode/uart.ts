@@ -215,7 +215,8 @@ export function decodeLine(src: LineSource, cfg: Omit<UartCfg, 'threshold' | 'hy
   const bytes = idle ? [] : decodeUart(levels(src.volts, lv.threshold, lv.hysteresis, cfg.inverted), src.dt, { ...cfg, ...lv }, src.line);
   const errors = { framing: 0, parity: 0, break: 0 };
   for (const b of bytes) if (b.err) errors[b.err]++;
-  const note = idle ? `No traffic: ${src.line} swings under ${MIN_SWING} V` : slowNote(spb);
+  // An idle line at a too-slow record says both: the slow note first, since it explains why even traffic would not decode.
+  const note = idle ? [slowNote(spb), `No traffic: ${src.line} swings under ${MIN_SWING} V`].filter(Boolean).join('. ') : slowNote(spb);
   return { line: src.line, bytes, spb, note, duration, level: lv, auto: !level, errors };
 }
 

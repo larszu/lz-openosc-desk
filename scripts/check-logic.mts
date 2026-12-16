@@ -18,7 +18,8 @@ import { dmxBreaks, dmxTiming, pairLevels, phyCheck, phyValue, serialLine, type 
 import { autoBaud, autoLevels, decodeLine, decodeUart, differential, fmtByte, LINE_CHOICES, lineChoice, lineMode, levels, lineSources, samplesPerBit, slowNote, type UartCfg } from '../src/decode/uart.ts';
 import { diagnoseWiring, fixText, needsDiagnosis } from '../src/decode/diagnose.ts';
 import type { SerialByte } from '../src/decode/bytes.ts';
-import type { Packet } from '../src/protocol/types.ts';
+import type { Packet, PacketKind } from '../src/protocol/types.ts';
+import { packetsCsv } from '../src/protocol/packetsCsv.ts';
 import { dmxSlots, parseDmx } from '../src/protocol/dmx.ts';
 import { dmxGlitches, dmxWatch, WATCH_MAX } from '../src/protocol/dmxwatch.ts';
 import { gapS, hexOf, hx, telegrams } from '../src/protocol/frame.ts';
@@ -1051,7 +1052,16 @@ for (const [s, want, what] of [
   const idle = Float32Array.from({ length: 5000 }, (_, k) => 3.3 + 0.02 * Math.sin(k * 1.7));
   const idleR = decodeLine({ line: 'CH2', volts: idle, dt: 1 / fsSony }, sony, null);
   assert.deepEqual([idleR.bytes.length, idleR.note?.startsWith('No traffic')], [0, true], 'Auto on an idle line');
-  checks += 2;
+  // An idle line at a too-slow record gives both notes, the slow one first.
+  const idleSlow = decodeLine({ line: 'CH1', volts: idle, dt: 1 / 25000 }, { ...sony, baud: 250000 }, null);
+  assert.ok(idleSlow.note?.startsWith('Record too slow') && idleSlow.note.includes('No traffic'), 'slow and idle notes together');
+  checks += 3;
+
+  // Packet CSV: quoting of commas and quotes in detail, and the kind filter.
+  const pk = (kind: PacketKind, detail: string): Packet => ({ t: 1.5, line: 'CH1', bytes: [0xa0, 0x01], proto: 'sony9', kind, name: 'n', detail, check: 'ok' });
+  const csvAll = packetsCsv([pk('command', 'a, "b"'), pk('reply', 'x')]).trim().split('\n');
+  assert.deepEqual([csvAll.length, csvAll[1].includes('"a, ""b"""'), packetsCsv([pk('command', 'a'), pk('reply', 'x')], 'reply').trim().split('\n').length], [3, true, 2], 'packets csv');
+  checks += 1;
 
   // A frame cut by the record end is dropped, not read past the end.
   const ab = synthUart(text('AB'), sony, fsSony), cut = ab.subarray(0, Math.round(fsSony * (3 + 11 + 6) / 38400));

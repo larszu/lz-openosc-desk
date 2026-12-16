@@ -15,7 +15,7 @@ import { alive, ctl, download, errText, fail, get, link, set } from './core';
 // the device sent it, for export. csvKey: the result the CSV belongs to. setup: whether the firmware
 // takes DEC: settings (null until probed for this connection); settings: the last read of them.
 export const decodeData = {
-  on: null as boolean | null, protocol: '', result: null as DecodeResult | null,
+  on: null as boolean | null, unavailable: false, protocol: '', result: null as DecodeResult | null,
   csv: null as DecodeCsv | null, raw: '', csvKey: '', error: '', version: 0,
   setup: null as boolean | null, settings: null as DecSettings | null,
 };
@@ -37,9 +37,9 @@ async function poll() {
   const [stat, prot, res] = await link.texts(['DEC:STAT?', 'DEC:PROT?', 'DEC:RES?', '*CLS']);
   const on = stat === 'NAN' ? null : stat === '1';
   const result = parseDecodeResult(res);
-  const changed = switched(on, prot) || JSON.stringify(result) !== JSON.stringify(decodeData.result);
+  const changed = switched(on, prot) || (stat === 'NAN') !== decodeData.unavailable || JSON.stringify(result) !== JSON.stringify(decodeData.result);
   const moved = switched(on, prot) || result?.settingsHash !== decodeData.result?.settingsHash;
-  Object.assign(decodeData, { on, protocol: prot, result });
+  Object.assign(decodeData, { on, unavailable: stat === 'NAN', protocol: prot, result });
   if (moved && decodeData.setup) await readSetup();
   // No result (decoder switched off, or no record yet): the last CSV belongs to a record that is gone.
   if (!result && decodeData.csvKey) Object.assign(decodeData, { csv: null, raw: '', csvKey: '', error: '' });
@@ -75,7 +75,7 @@ async function fetchCsv(result: DecodeResult) {
 }
 
 export async function decodeLoop(id: number) {
-  Object.assign(decodeData, { on: null, protocol: '', result: null, csv: null, raw: '', csvKey: '', error: '' });
+  Object.assign(decodeData, { on: null, unavailable: false, protocol: '', result: null, csv: null, raw: '', csvKey: '', error: '' });
   bump();
   while (alive(id)) {
     try {

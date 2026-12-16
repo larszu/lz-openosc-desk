@@ -5,6 +5,7 @@ import type { SerialByte } from '../decode/bytes';
 import * as io from '../io';
 import { EXAMPLES } from '../examples';
 import { captureFirmware, hexBaud } from '../offline';
+import { packetsCsv } from '../protocol/packetsCsv';
 import { captureLines, openCapture, toCapture } from '../protocol/capture';
 import { dmxSlots } from '../protocol/dmx';
 import { WATCH_MAX } from '../protocol/dmxwatch';
@@ -137,6 +138,10 @@ export const ProtocolPanel = memo(function ProtocolPanel(live: { streams: Stream
             className="min-w-0 flex-1 rounded-md border border-border bg-canvas px-2 py-1 font-mono text-xs text-fg"
           />
           <Status pasted={!!pasted} offline={!!offline} bytes={bytes.length} lines={streams.length} info={info} baud={baud} packets={packets} />
+          <Btn
+            onClick={() => io.download(`packets-${proto}-${Date.now()}.csv`, new Blob([packetsCsv(packets, want)], { type: 'text/csv' }))}
+            disabled={!packets.length} title="Save the decoded packets (following the kind filter) as CSV"
+          ><Download size={13} /> Export packets</Btn>
           <CaptureBar
             bytes={bytes} pasted={isPasted} streams={streams} baud={baud} pickBaud={pickBaud} proto={proto} offline={offline} onOpen={open} onClose={close}
           />
