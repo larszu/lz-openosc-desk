@@ -21,6 +21,7 @@ export { applyPreset, applySetup, decodeData, ensureSetupProbe, exportDecodeCsv,
 export { discardSaved, restoreSaved } from './saved';
 export { exportScopeCsv, fetchRecord, resetMeasStats, scopeAuto, scopeData, scopeForce, scopeRun, scopeSingle, scopeStop } from './scope';
 export { bodeStop, bodeSweep } from './bode';
+export { awgLoad } from './awg';
 export { deleteFile, gunzip, listFolder, readFile } from './files';
 export { mirrorFrame, pressKey } from './panel';
 

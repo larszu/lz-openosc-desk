@@ -2,6 +2,8 @@
 // The firmware answers one command at a time from a 256-byte reply buffer, so everything
 // goes through one FIFO chain. Replies are text lines or IEEE 488.2 `#<n><len>` blocks.
 
+import { isAwgBlock } from './awg';
+
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -49,8 +51,8 @@ type Reply = { text?: string; bin?: Uint8Array };
 // verbatim, already newline-terminated, and never counts as a query: its bytes may hold any '?'.
 type Line = string | Uint8Array;
 export type Run = (lines: Line[], timeout?: number) => Promise<Reply[]>;
-// A binary line is only ever an MMEM:UPL:DATA block, so it is guarded like its header.
-const guarded = (l: Line) => (typeof l === 'string' ? blockedHeader(l) : true);
+// A binary line is an MMEM:UPL:DATA block (firmware update only) or a SOUR:ARB:DATA table (AWG, src/awg.ts).
+const guarded = (l: Line) => (typeof l === 'string' ? blockedHeader(l) : !isAwgBlock(l));
 const isQuery = (l: Line) => typeof l === 'string' && l.includes('?');
 
 export class Link {

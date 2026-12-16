@@ -28,6 +28,7 @@ import { mathTrace, traceStats } from '../src/analysis/mathtrace.ts';
 import { alignRef, checkLimits, diffTrace, maskCheck, runAdd, runEmpty, runSigma, tallyAdd } from '../src/analysis/reference.ts';
 import { parseB4Lens, percent16 } from '../src/protocol/b4lens.ts';
 import { CUSTOM_FORMAT, draftFromCluster, parseCustom, validateDef, type CustomDef } from '../src/protocol/custom.ts';
+import { awgBlock, checkCodes, isAwgBlock, loadPlan, parseCsv, rateFor, repeatHz, shapeCodes } from '../src/awg.ts';
 import { packetsCsv } from '../src/protocol/packetsCsv.ts';
 import { dmxSlots, parseDmx } from '../src/protocol/dmx.ts';
 import { dmxGlitches, dmxWatch, WATCH_MAX } from '../src/protocol/dmxwatch.ts';
@@ -1213,6 +1214,21 @@ for (const [s, want, what] of [
     const dr = draftFromCluster(tels, { algo: 'sum8', start: 0, end: 5, checkAt: 5, width: 1, hits: 3, total: 3 }, 9600, '8N1');
     assert.deepEqual([validateDef(dr), dr.sync, dr.fields.map((f) => f.offset), dr.length], [[], [0xA5], [1, 2, 3, 4], 6], 'custom: draft from a cluster validates');
     checks += 6;
+  }
+
+  // AWG (#6): the block is the documented IEEE definite-length block of little-endian int16, limits and CSV follow the firmware doc.
+  {
+    const b = awgBlock([500, 4095, 1]);
+    assert.deepEqual([...b], [...new TextEncoder().encode('SOUR:ARB:DATA #16'), 0xF4, 0x01, 0xFF, 0x0F, 0x01, 0x00, 0x0A], 'awg: block bytes');
+    assert.ok(isAwgBlock(b) && !isAwgBlock(new TextEncoder().encode('MMEM:UPL:DATA #10')), 'awg: only the AWG block passes the firmware guard');
+    const lp = loadPlan(shapeCodes('ramp', 20), 20000);
+    assert.deepEqual([lp[0], lp[2], lp[3], lp.length], ['OUTP OFF', 'SOUR:FUNC ARB', 'SOUR:ARB:SRAT 20000', 4], 'awg: load never turns the output on');
+    assert.deepEqual([shapeCodes('sine', 4), shapeCodes('square', 4), shapeCodes('ramp', 4)], [[2048, 4095, 2048, 0], [4095, 4095, 0, 0], [0, 1024, 2048, 3071]], 'awg: shapes');
+    assert.deepEqual([checkCodes([1], 'ZT703S').length, checkCodes(new Array(1025).fill(0), 'ZT703S').length, checkCodes(new Array(19).fill(0), 'ZT706S').length, checkCodes([0, 4096], 'ZT703S').length, checkCodes([0, 4095], 'ZT703S').length], [1, 1, 1, 1, 0], 'awg: limits');
+    assert.deepEqual(parseCsv('\uFEFFcode\r\n# note\r\n500\n\n1000\n').codes, [500, 1000], 'awg: csv');
+    assert.ok(parseCsv('1\nabc\n').error?.startsWith('line 2'), 'awg: csv error names the line');
+    assert.deepEqual([repeatHz(1_024_000, 1024), rateFor(1000, 1024, 'ZT703S'), rateFor(1e6, 1024, 'ZT703S')], [1000, 1_024_000, 6_250_000], 'awg: rate and frequency');
+    checks += 8;
   }
 
   // A frame cut by the record end is dropped, not read past the end.

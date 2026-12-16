@@ -1,10 +1,11 @@
 import { clsx } from 'clsx';
 import { Info, Power } from 'lucide-react';
 import { useEffect, useRef, useState, type RefObject } from 'react';
-import { ampLimit, genHalvesScope, genMaxHz, HALVED_NOTE, MODELS, SHAPES, type Model, type Shape } from '../device';
+import { ampLimit, fwHas, genHalvesScope, genMaxHz, HALVED_NOTE, MODELS, SHAPES, type Model, type Shape } from '../device';
 import { fmtHz, fmtStable, parseHz, startsFreqEntry } from '../format';
 import { useDev, type State } from '../store';
 import { Panel, Row, Seg, SiField, Toggle } from '../ui';
+import { AwgPanel } from './AwgPanel';
 
 // One period of each shape, y in [0,1].
 const WAVE: Record<Shape, (p: number, duty: number) => number> = {
@@ -161,6 +162,7 @@ export function Generator() {
         {g.shape === 'SQU' && <SquarePanel g={g} model={model} set={set} />}
         {spec.levels ? <LevelPanel g={g} set={set} /> : <AmplitudePanel g={g} set={set} />}
 
+        {fwHas(fw, 'v022') && <AwgPanel />}
         <Panel title="Power-on">
           <Toggle label="Restore output at power-on" on={g.startup} onChange={(startup) => set({ startup })} />
         </Panel>
