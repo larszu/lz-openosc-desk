@@ -13,6 +13,7 @@ import { inSerialTime } from '../protocol/sony9ltc';
 import { useDev } from '../store';
 import { Btn, Row, Seg, Select, SiField } from '../ui';
 import { ProtocolPanel } from './ProtocolPanel';
+import { EdgeLatency } from './EdgeLatency';
 import { Sniff } from './Sniff';
 
 // A line's level null is Auto from each record; set by hand it stays. houseLtc: the channel that
@@ -163,6 +164,7 @@ export function SerialDecode() {
           {(shownDiag || (result && needsDiagnosis(result.lines))) && (
             <DiagnoseRow diag={shownDiag} onDiagnose={diagnose} onApply={(fix) => set(fix)} />
           )}
+          <EdgeLatency rec={rec} decode={(r) => (decodeAll(r, s).lines.flatMap((l) => l.bytes)).sort((a, b) => a.t - b.t)} baud={s.baud} />
           <Sniff decode={(r) => (decodeAll(r, s).lines.flatMap((l) => l.bytes)).sort((a, b) => a.t - b.t)} baud={s.baud} />
           {/* The lines' baud sets the idle gap that splits telegrams. Pasted hex works without a record. */}
           <ProtocolPanel streams={streams} baud={s.baud} ltc={ltc} breaks={breaks} onDiagnose={rec ? diagnose : undefined} />

@@ -23,6 +23,7 @@ import { HOOKUPS, HOOKUP_WARNING } from '../src/hookup.ts';
 import { addPart, dBm, dBu, dBV, emptyBins, inLimits, parseSi, sortPart, tolLimits } from '../src/dmmcheck.ts';
 import { buildReport, esc } from '../src/report.ts';
 import { addRecord, emptySession, patternBytes, totalsText } from '../src/protocol/session.ts';
+import { detectEdges, edgeLatency, latencyCsv, latencyHistogram } from '../src/analysis/edgelatency.ts';
 import { packetsCsv } from '../src/protocol/packetsCsv.ts';
 import { dmxSlots, parseDmx } from '../src/protocol/dmx.ts';
 import { dmxGlitches, dmxWatch, WATCH_MAX } from '../src/protocol/dmxwatch.ts';
@@ -1112,6 +1113,28 @@ for (const [s, want, what] of [
     assert.deepEqual([left, capped.dropped, capped.rows[0].kind], [[3, 3, 4, 4], 6, 'packet'], 'session: cap drops the oldest, a leading gap goes too');
     assert.deepEqual([patternBytes(''), patternBytes('90 60 41'), 'error' in (patternBytes('zz') as object)], [null, [0x90, 0x60, 0x41], true], 'session: pattern text');
     assert.ok(totalsText(capped).includes('6 oldest dropped'), 'session: totals line');
+    checks += 5;
+  }
+
+  // Edge latency (#119): debounce of a bouncing relay, filter pairing, both kinds of miss, the edge cut by the record end.
+  {
+    const dtE = 1e-4, n = 10000; // 1 s at 10 kSa/s
+    const v = new Float32Array(n);
+    const hi = (from: number, to: number) => v.fill(3.3, from, to);
+    hi(1000, 1010); hi(1020, 1030); hi(1040, 5000); // a bouncing relay closes at 0.1 s (bounces within 4 ms), opens at 0.5 s
+    hi(9990, n); // an edge in the last millisecond
+    const raw = detectEdges(v, dtE, { threshold: 1.5, hysteresis: 0.2, edge: 'rise', debounceS: 0 });
+    const deb = detectEdges(v, dtE, { threshold: 1.5, hysteresis: 0.2, edge: 'rise', debounceS: 0.005 });
+    const both = detectEdges(v, dtE, { threshold: 1.5, hysteresis: 0.2, edge: 'both', debounceS: 0.005 });
+    assert.deepEqual([raw.length, deb.map((e) => +e.t.toFixed(4)), both.length], [4, [0.1, 0.999], 3], 'edges: relay bounce debounced');
+    const pk = (t: number, name: string, bytes: number[]): Packet => ({ t, line: 'CH2', bytes, proto: 'tsl31', kind: 'data', name, detail: '', check: 'ok' });
+    const res = edgeLatency(deb, [pk(0.112, 'Tally', [0x81, 0x31]), pk(0.113, 'Other', [0x82]), pk(0.7, 'Tally', [0x81, 0x31])], 1, { windowS: 0.05, filter: { name: 'tally' } });
+    assert.deepEqual([res.pairs.length, res.pairs[0] && +(res.pairs[0].latencyS * 1000).toFixed(1), res.noMessage.length, res.noEdge.length, res.cut.length, res.stats?.n], [1, 12, 0, 1, 1, 1], 'edge latency: filter pairing, message without edge, edge at the record end is no miss');
+    const miss = edgeLatency(deb.slice(0, 1), [], 1, { windowS: 0.05 });
+    assert.deepEqual([miss.noMessage.length, miss.stats], [1, null], 'edge latency: edge without a message');
+    const pre = edgeLatency(deb.slice(0, 1), [pk(0.12, 'x', [0x90, 0x41]), pk(0.121, 'x', [0x81])], 1, { windowS: 0.05, filter: { hexPrefix: [0x81] } });
+    assert.deepEqual([pre.pairs.length, +(pre.pairs[0].latencyS * 1000).toFixed(1)], [1, 21], 'edge latency: hex prefix filter');
+    assert.deepEqual([latencyHistogram([{ latencyS: 0.01 }, { latencyS: 0.02 }, { latencyS: 0.02 }], 2), latencyCsv(res).split('\n')[0]], [[0, 3], 'edge_s,message_s,latency_ms,message'], 'edge latency: histogram and csv');
     checks += 5;
   }
 

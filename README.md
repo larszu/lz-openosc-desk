@@ -40,6 +40,7 @@ Then click **Connect device** and choose the meter's serial port.
 
 ### Multimeter
 
+- **Edge latency** (Serial decode): time from a contact edge on CH1/CH2 (threshold, debounce) to the first matching message (name or hex prefix), with min/median/p95/max, histogram, edges without a message, messages without an edge, and CSV.
 - **VISCA shading**: iris, gain, shutter, AE mode, white balance, R/B gain and tally commands and inquiry replies decode in the Protocol panel (raw steps, no model-specific conversion) and fill the camera state table.
 - **Sniff** (Serial decode): fetches record after record into one session with dead-time rows, running totals (checksum bad, NAK, errors), an optional hex pattern to stop on, and CSV export.
 - **Report**: the Scope toolbar saves one self-contained HTML page (printable to PDF) with the plot, settings, measurement table, multimeter statistics, date, serial and firmware.
