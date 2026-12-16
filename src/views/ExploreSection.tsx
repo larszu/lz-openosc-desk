@@ -4,6 +4,7 @@ import * as io from '../io';
 import { ALGOS, analyze, diffCaptures, diffEmpty, ENUM_MAX, exportCsv, exportJson, lineCount, MAX_HUNT_LEN, splitTelegrams, type ChecksumHit, type ClusterDiff, type FieldKind, type Tel } from '../protocol/explore';
 import { hx, type LineFrame } from '../protocol/frame';
 import { Btn, Select } from '../ui';
+import { CustomProtocols } from './CustomProtocols';
 
 // Long captures hold many lengths; the tables show the largest groups, the export holds all.
 const MAX_CLUSTERS = 8;
@@ -101,6 +102,8 @@ export const ExploreSection = memo(function ExploreSection({ bytes, baud }: { by
           </Table>
         </div>
       </div>
+
+      <CustomProtocols bytes={bytes} tels={tels} hit={a.clusters[0]?.checksums[0] ?? null} baud={baud} frame={frame} />
 
       {base && diff && <DiffSection base={base} diff={diff} multi={a.lines > 1} />}
 

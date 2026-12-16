@@ -17,7 +17,7 @@ export function EdgeLatency({ rec, decode, baud }: { rec: Frame[] | null; decode
   const [thr, setThr] = useState(1.5);
   const [debounceMs, setDebounceMs] = useState(5);
   const [windowMs, setWindowMs] = useState(100);
-  const [proto, setProto] = useState<Exclude<ProtoId, 'tsl4'>>('tsl31');
+  const [proto, setProto] = useState<Exclude<ProtoId, 'tsl4' | 'custom'>>('tsl31');
   const [name, setName] = useState('');
   const [hex, setHex] = useState('');
   const res = useMemo(() => {

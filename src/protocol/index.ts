@@ -18,7 +18,7 @@ import { MIDI_LINE, parseMidi } from './midi';
 
 // What the panel offers. TSL 3.1 and 4.0 are one entry: the decoder tells them apart per packet
 // (proto 'tsl31' / 'tsl4'). frame: the line settings the protocol document gives.
-export const PROTOCOLS: { id: Exclude<ProtoId, 'tsl4'>; label: string; defaultBaud: number; frame: LineFrame }[] = [
+export const PROTOCOLS: { id: Exclude<ProtoId, 'tsl4' | 'custom'>; label: string; defaultBaud: number; frame: LineFrame }[] = [
   { id: 'sony9', label: 'Sony 9-pin', defaultBaud: SONY9_LINE.baud, frame: SONY9_LINE.frame },
   { id: 'visca', label: 'VISCA', defaultBaud: VISCA_LINE.baud, frame: VISCA_LINE.frame },
   { id: 'pelcod', label: 'Pelco-D', defaultBaud: PELCOD_LINE.baud, frame: PELCOD_LINE.frame },
@@ -52,5 +52,6 @@ export function interpret(id: ProtoId, bytes: SerialByte[], baud?: number, opts:
     case 'ascii': return parseAscii(bytes, baud, opts.asciiTerm);
     case 'midi': return parseMidi(bytes);
     case 'b4lens': return parseB4Lens(bytes, baud);
+    case 'custom': return [];
   }
 }

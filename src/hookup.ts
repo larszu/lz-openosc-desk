@@ -10,7 +10,7 @@ export const HOOKUP_WARNING =
 
 const diff = 'One direction: CH1 on the + line, CH2 on the − line, decoded as CH1 − CH2. Both directions: one line each against signal ground (TX on CH1, RX on CH2).';
 
-export const HOOKUPS: Record<Exclude<ProtoId, 'tsl4'>, Hookup> = {
+export const HOOKUPS: Record<Exclude<ProtoId, 'tsl4' | 'custom'>, Hookup> = {
   sony9: {
     connector: 'DE-9 (controller side)',
     pins: [

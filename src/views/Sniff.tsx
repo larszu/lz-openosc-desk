@@ -16,7 +16,7 @@ const SHOWN = 200;
 
 export function Sniff({ decode, baud }: { decode: (rec: Frame[]) => SerialByte[]; baud: number }) {
   const connected = useDev((s) => s.link === 'connected');
-  const [proto, setProto] = useState<Exclude<ProtoId, 'tsl4'>>('sony9');
+  const [proto, setProto] = useState<Exclude<ProtoId, 'tsl4' | 'custom'>>('sony9');
   const [pattern, setPattern] = useState('');
   const [running, setRunning] = useState(false);
   const [session, setSession] = useState<SniffSession>(emptySession);

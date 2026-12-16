@@ -27,6 +27,7 @@ import { detectEdges, edgeLatency, latencyCsv, latencyHistogram } from '../src/a
 import { mathTrace, traceStats } from '../src/analysis/mathtrace.ts';
 import { alignRef, checkLimits, diffTrace, maskCheck, runAdd, runEmpty, runSigma, tallyAdd } from '../src/analysis/reference.ts';
 import { parseB4Lens, percent16 } from '../src/protocol/b4lens.ts';
+import { CUSTOM_FORMAT, draftFromCluster, parseCustom, validateDef, type CustomDef } from '../src/protocol/custom.ts';
 import { packetsCsv } from '../src/protocol/packetsCsv.ts';
 import { dmxSlots, parseDmx } from '../src/protocol/dmx.ts';
 import { dmxGlitches, dmxWatch, WATCH_MAX } from '../src/protocol/dmxwatch.ts';
@@ -1191,6 +1192,28 @@ for (const [s, want, what] of [
   assert.deepEqual(CATALOG.filter((t) => !needsDevice(t.name)).map((t) => t.name), ['identify', 'open_capture', 'interpret'], 'mcp: tools that work without a device');
   assert.ok(CATALOG.filter((t) => needsDevice(t.name)).length === CATALOG.length - 3 && needsDevice('dmm_read') && needsDevice('scpi'), 'mcp: everything else needs the device');
   checks += 2;
+
+  // Custom protocols (#33): a definition equivalent to Pelco-D decodes like it, bad ones say what is wrong.
+  {
+    const def: CustomDef = {
+      format: CUSTOM_FORMAT, version: 1, name: 'Pelco-D like', baud: 9600, frame: '8N1', length: 7, sync: [0xFF], nameField: 'cmd2',
+      checksum: { algo: 'sum8', start: 1, end: 6, at: 6 },
+      fields: [{ name: 'addr', offset: 1, size: 1 }, { name: 'cmd1', offset: 2, size: 1 }, { name: 'cmd2', offset: 3, size: 1, values: { '0x02': 'Pan Right', '0x04': 'Pan Left' } }, { name: 'data', offset: 4, size: 2, endian: 'be' }],
+    };
+    assert.deepEqual(validateDef(def), [], 'custom: valid definition');
+    const tb = (hex: string): SerialByte[] => hex.split(' ').map((h, i) => ({ t: i * 10 / 9600, value: parseInt(h, 16), line: 'CH1' }));
+    const ref = parsePelcoD(tb('FF 01 00 02 20 00 23'));
+    const mine = parseCustom(def, tb('FF 01 00 02 20 00 23'));
+    assert.deepEqual([mine.length, mine[0].check, mine[0].name, mine[0].detail, mine[0].bytes], [1, 'ok', 'Pan Right', 'addr 0x01 · cmd1 0x00 · data 0x2000', ref[0].bytes], 'custom: decodes the Pelco-D example');
+    assert.deepEqual(parseCustom(def, tb('FF 01 00 02 20 00 24')).map((p) => [p.check, p.err]), [['bad', 'checksum error']], 'custom: bad checksum');
+    assert.deepEqual(parseCustom(def, tb('12 FF 01 00 04 10 00 15')).map((p) => [p.check, p.name]), [['bad', 'Unknown'], ['ok', 'Pan Left']], 'custom: resync on a bad sync');
+    const bad = validateDef({ ...def, length: 5, fields: [{ name: 'a', offset: 3, size: 2 }, { name: 'b', offset: 4, size: 1 }], checksum: { algo: 'nope', start: 0, end: 1, at: 4 } });
+    assert.deepEqual([bad.some((e) => e.includes('overlaps')), bad.some((e) => e.includes('unknown checksum algorithm')), validateDef({ ...def, fields: [{ name: 'x', offset: 6, size: 2 }] }).some((e) => e.includes('outside'))], [true, true, true], 'custom: validation reports');
+    const tels = [[0xA5, 1, 2, 0x10, 0, 0xB8], [0xA5, 2, 2, 0x10, 0, 0xB9], [0xA5, 3, 4, 0x10, 0, 0xBC]];
+    const dr = draftFromCluster(tels, { algo: 'sum8', start: 0, end: 5, checkAt: 5, width: 1, hits: 3, total: 3 }, 9600, '8N1');
+    assert.deepEqual([validateDef(dr), dr.sync, dr.fields.map((f) => f.offset), dr.length], [[], [0xA5], [1, 2, 3, 4], 6], 'custom: draft from a cluster validates');
+    checks += 6;
+  }
 
   // A frame cut by the record end is dropped, not read past the end.
   const ab = synthUart(text('AB'), sony, fsSony), cut = ab.subarray(0, Math.round(fsSony * (3 + 11 + 6) / 38400));
