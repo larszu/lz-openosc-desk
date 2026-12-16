@@ -115,6 +115,63 @@ function write(name: string, protocol: string, baud: number, frame: LineFrame, w
   write('panasonic-ptz.json', 'panaptz', 9600, '8N1', [ctl, cam], ['CH1', 'CH2']);
 }
 
+// Pelco-D, 2400 8N1 (Pelco "D" Protocol manual: sync FF, address, cmd 1, cmd 2, data 1, data 2,
+// checksum = low byte of the sum of bytes 2-6). CH1 the keyboard to receiver 1: pan right at speed 20,
+// tilt up at speed 10, stop, preset 5 call (cmd 2 = 07, data 2 = preset), and one telegram whose
+// checksum is wrong by one.
+{
+  const kb = wire('CH1', 2400, '8N1');
+  const d = (a: number, c1: number, c2: number, d1: number, d2: number) => [0xFF, ...sum8([a, c1, c2, d1, d2])];
+  let t = 0;
+  for (const v of [d(1, 0, 0x02, 0x14, 0x00), d(1, 0, 0x08, 0x00, 0x0A), d(1, 0, 0, 0, 0), d(1, 0, 0x07, 0x00, 0x05)]) t = kb.send(t, v) + 0.100;
+  const bad = d(1, 0, 0x04, 0x14, 0x00);
+  bad[6] ^= 0x01;
+  kb.send(t, bad);
+  write('pelco-d-pan.json', 'pelcod', 2400, '8N1', [kb], ['CH1']);
+}
+
+// Pelco-P, 4800 8N1 (STX A0, address zero indexed, data 1-4, ETX AF, checksum = XOR of bytes 1-7).
+// CH1 the keyboard to receiver 2 (address 01): zoom tele, zoom stop, zoom wide, stop.
+{
+  const kb = wire('CH1', 4800, '8N1');
+  const p = (a: number, d1: number, d2: number, d3: number, d4: number) => { const v = [0xA0, a, d1, d2, d3, d4, 0xAF]; return [...v, v.reduce((x, y) => x ^ y, 0)]; };
+  let t = 0;
+  for (const v of [p(1, 0, 0x20, 0, 0), p(1, 0, 0, 0, 0), p(1, 0, 0x40, 0, 0), p(1, 0, 0, 0, 0)]) t = kb.send(t, v) + 0.100;
+  write('pelco-p-zoom.json', 'pelcop', 4800, '8N1', [kb], ['CH1']);
+}
+
+// TSL UMD 3.1, 38400 8E1 (address byte 0x80 + n, control byte: tally 1-4 in bits 0-3 and brightness in
+// bits 4-5, then 16 ASCII characters). CH1 a router to two displays: display 1 CAM 1 with tally 1,
+// display 2 CAM 2 with tally 2 on a second cycle, then display 1 off air.
+{
+  const line = wire('CH1', 38400, '8E1');
+  const pad = (s: string) => [...s.padEnd(16)].map((c) => c.charCodeAt(0));
+  const tsl = (n: number, tally: number, text: string) => [0x80 + n, 0x30 | tally, ...pad(text)];
+  let t = 0;
+  for (const v of [tsl(1, 1, 'CAM 1'), tsl(2, 0, 'CAM 2'), tsl(1, 1, 'CAM 1'), tsl(2, 2, 'CAM 2'), tsl(1, 0, 'CAM 1'), tsl(2, 2, 'CAM 2')]) t = line.send(t, v) + 0.010;
+  write('tsl31-tally.json', 'tsl31', 38400, '8E1', [line], ['CH1']);
+}
+
+// TSL UMD 5.0 over a serial line, 38400 8N1: DLE STX, then PBC (16 bit LE byte count of the rest), VER 0,
+// FLAGS 0 (ASCII), SCREEN, and display messages INDEX, CONTROL (RH lamp bits 0-1, text lamp 2-3, LH 4-5,
+// brightness 6-7), LENGTH, TEXT. Every DLE (FE) inside a packet is sent twice: display 254 shows it.
+{
+  const line = wire('CH1', 38400, '8N1');
+  const msg = (index: number, ctrl: number, text: string) => [index & 0xFF, index >> 8, ctrl & 0xFF, ctrl >> 8, text.length, 0, ...[...text].map((c) => c.charCodeAt(0))];
+  const packet = (screen: number, msgs: number[][]) => {
+    const body = [0, 0, screen & 0xFF, screen >> 8, ...msgs.flat()], n = body.length;
+    const stuffed = [n & 0xFF, n >> 8, ...body].flatMap((b) => (b === 0xFE ? [0xFE, 0xFE] : [b]));
+    return [0xFE, 0x02, ...stuffed];
+  };
+  let t = 0;
+  for (const v of [
+    packet(0, [msg(1, 0x0055, 'CAM 1'), msg(2, 0x00C0, 'CAM 2')]),
+    packet(0, [msg(1, 0x0000, 'CAM 1')]),
+    packet(0, [msg(254, 0x0011, 'LIVE')]),
+  ]) t = line.send(t, v) + 0.010;
+  write('tsl5-tally.json', 'tsl5', 38400, '8N1', [line], ['CH1']);
+}
+
 // RDM (ANSI E1.20) on the DMX512 line, 250000 8N2, one half-duplex pair on CH1. The UIDs use 0x7FF0,
 // one of the manufacturer IDs ESTA keeps for prototypes, so they are nobody's real device: a
 // controller 7FF0:00000001 and one fixture 7FF0:12345678. Each request and response opens with a

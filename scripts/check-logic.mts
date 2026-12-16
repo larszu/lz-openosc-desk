@@ -18,7 +18,7 @@ import { dmxBreaks, dmxTiming, pairLevels, phyCheck, phyValue, serialLine, type 
 import { autoBaud, autoLevels, decodeLine, decodeUart, differential, fmtByte, LINE_CHOICES, lineChoice, lineMode, levels, lineSources, samplesPerBit, slowNote, type UartCfg } from '../src/decode/uart.ts';
 import { diagnoseWiring, fixText, needsDiagnosis } from '../src/decode/diagnose.ts';
 import type { SerialByte } from '../src/decode/bytes.ts';
-import type { Packet, PacketKind } from '../src/protocol/types.ts';
+import type { Packet, PacketKind, ProtoId } from '../src/protocol/types.ts';
 import { HOOKUPS, HOOKUP_WARNING } from '../src/hookup.ts';
 import { addPart, dBm, dBu, dBV, emptyBins, inLimits, parseSi, sortPart, tolLimits } from '../src/dmmcheck.ts';
 import { packetsCsv } from '../src/protocol/packetsCsv.ts';
@@ -3445,6 +3445,18 @@ for (const [args, want] of [
     assert.ok(c.streams.reduce((n, s) => n + s.bytes.length, 0) > 0, `example ${name}: holds bytes`);
     assert.ok(PROTOCOLS.some((p) => p.id === c.protocol), `example ${name}: names a panel decoder`);
     checks += 3;
+  }
+  // Identify regression (#125): in every example the file's own protocol ranks first, and every
+  // decoder's packets survive JSON.
+  for (const name of names) {
+    const c = openCapture(readFileSync(new URL(name, dir), 'utf8'), name);
+    if ('error' in c || !c.protocol) continue;
+    const bytes = c.streams.flatMap((x) => x.bytes).sort((x, y) => x.t - y.t);
+    const top = identifyProtocol(bytes, c.baud).candidates[0];
+    assert.equal(top?.id, c.protocol, `example ${name}: identify ranks ${c.protocol} first (got ${top?.id})`);
+    const packets = interpret(c.protocol as ProtoId, bytes, c.baud);
+    assert.deepEqual(JSON.parse(JSON.stringify(packets)), packets, `example ${name}: packets are JSON-serialisable`);
+    checks += 2;
   }
   checks++;
 }

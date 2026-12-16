@@ -158,7 +158,7 @@ Then click **Connect device** and choose the meter's serial port.
   on the captured bytes and ranks the likely protocols, with a note when the line rate looks wrong.
   Paste hex to try it without a device, or **save a capture** with its byte times and open it
   again later: every timing check runs offline. **Work offline** on the connect screen opens the
-  Protocol panel, saved captures and the [`examples/`](examples/) without a device
+  Protocol panel, saved captures and the [`examples/`](examples/) without a device (Sony 9-pin, VISCA, Pelco-D/P, TSL UMD 3.1 and 5.0, DMX512, RDM, Probel, Panasonic PTZ, LANC, MIDI, ASCII; `npm run examples` rewrites them)
   (`ascii-switcher.json`: Extron-style ties, a version query and one unanswered command).
 - **A workbench for undocumented links:** telegram lengths, a field map per shape, a checksum
   hunter (sums, XOR, CRCs) and request/reply latency, exported as JSON or CSV. An A/B diff of two
