@@ -21,6 +21,7 @@ import type { SerialByte } from '../src/decode/bytes.ts';
 import type { Packet, PacketKind, ProtoId } from '../src/protocol/types.ts';
 import { HOOKUPS, HOOKUP_WARNING } from '../src/hookup.ts';
 import { addPart, dBm, dBu, dBV, emptyBins, inLimits, parseSi, sortPart, tolLimits } from '../src/dmmcheck.ts';
+import { buildReport, esc } from '../src/report.ts';
 import { packetsCsv } from '../src/protocol/packetsCsv.ts';
 import { dmxSlots, parseDmx } from '../src/protocol/dmx.ts';
 import { dmxGlitches, dmxWatch, WATCH_MAX } from '../src/protocol/dmxwatch.ts';
@@ -1086,6 +1087,13 @@ for (const [s, want, what] of [
   near(dBV(1)!, 0, 1e-12, 'dBV 1 V'); near(dBu(0.7746)!, 0, 1e-3, 'dBu'); near(dBm(0.7746, 600)!, 0, 1e-3, 'dBm 600 ohm');
   assert.deepEqual([dBV(0), dBm(1, 0)], [null, null], 'dB of zero');
   checks += 10;
+
+  // Measurement report (#81): one self-contained page, text escaped, only a PNG/JPEG data URL becomes an image.
+  const rep = buildReport({ title: 'T <b>', date: new Date('2026-12-16T10:00:00Z'), device: { model: 'ZT703S', serial: 'S1', fw: '0.21.19' }, image: 'data:image/png;base64,AAAA', settings: [['Timebase', '1 ms/div']], meas: { head: ['M', 'CH1', 'CH2'], rows: [['vpp', '3.3', '—']] }, dmm: null });
+  assert.deepEqual([rep.includes('T &lt;b&gt;'), rep.includes('<img alt="Screenshot" src="data:image/png;base64,AAAA">'), rep.includes('2026-12-16 10:00:00 UTC'), rep.includes('ZT703S'), rep.includes('Multimeter statistics'), /<script|https?:\/\//.test(rep)], [true, true, true, true, false, false], 'report page');
+  assert.ok(!buildReport({ title: 'x', date: new Date(0), device: null, image: 'javascript:alert(1)', settings: [], meas: null, dmm: null }).includes('<img'), 'report: foreign image URL dropped');
+  assert.equal(esc('a&"\'<'), 'a&amp;&quot;&#39;&lt;', 'report: escape');
+  checks += 3;
 
   // A frame cut by the record end is dropped, not read past the end.
   const ab = synthUart(text('AB'), sony, fsSony), cut = ab.subarray(0, Math.round(fsSony * (3 + 11 + 6) / 38400));

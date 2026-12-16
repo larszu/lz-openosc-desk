@@ -1,5 +1,5 @@
 import { clsx } from 'clsx';
-import { Binary, ChevronRight, Crosshair, Info, Download, ImageDown, Keyboard, ListChecks, Play, RotateCcw, Sparkles, Square, StepForward, Waves, Zap } from 'lucide-react';
+import { FileText, Binary, ChevronRight, Crosshair, Info, Download, ImageDown, Keyboard, ListChecks, Play, RotateCcw, Sparkles, Square, StepForward, Waves, Zap } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { genHalvesScope, HALVED_NOTE, interleaveBlockers, MEM_DEPTHS, probesFor, TIMEBASES, vdiv, VDIV_MV, XY_TB_MAX } from '../device';
 import { approxFreq } from '../dsp';
@@ -16,6 +16,7 @@ import { SerialDecode } from './SerialDecode';
 import { MeasPicker, MeasTable, useFrameTick } from './ScopeMeas';
 import { useShown, useXyGuard, XyControls } from './ScopeXy';
 import { draw, hasT, hasV, isRolling, timeWindow, type Cur, type CurLine } from './scopeCanvas';
+import { reportDoc } from './scopeReport';
 import { PersistLayer } from './scopeDisplay';
 
 const CURSOR_OPTS: { id: CursorMode; label: string }[] = [{ id: 'OFF', label: 'Off' }, { id: 'T', label: 'Time' }, { id: 'V', label: 'Level' }, { id: 'TV', label: 'Both' }];
@@ -90,7 +91,7 @@ export function Scope() {
           <Btn onClick={() => void auto()}><Sparkles size={13} /> Auto</Btn>
           <span className={clsx('rounded border px-2 py-0.5 font-mono text-xs font-semibold', statClass(stat))}>{stat}</span>
           {toast && <span className="text-xs text-muted">{toast}</span>}
-          <PlotTools onCsv={() => void csv()} onPng={() => savePng(canvas.current!, showFft ? fftCanvas.current : null)} />
+          <PlotTools onReport={() => reportDoc(canvas.current!)} onCsv={() => void csv()} onPng={() => savePng(canvas.current!, showFft ? fftCanvas.current : null)} />
         </div>
 
         <div className="relative overflow-hidden rounded-lg border border-border bg-plot">
@@ -201,7 +202,7 @@ function ChannelLabels({ s, xy }: { s: State['scope']; xy: boolean }) {
 }
 
 // The view tools: Y-T/XY first; cursors, FFT and Decode only in Y-T.
-function PlotTools({ onCsv, onPng }: { onCsv: () => void; onPng: () => void }) {
+function PlotTools({ onCsv, onPng, onReport }: { onCsv: () => void; onPng: () => void; onReport: () => void }) {
   const cursors = useDev((st) => st.cursors);
   const fft = useDev((st) => st.fft);
   const decode = useDev((st) => st.decode);
@@ -222,6 +223,7 @@ function PlotTools({ onCsv, onPng }: { onCsv: () => void; onPng: () => void }) {
       <span role="img" aria-label={KEYS_HELP} title={KEYS_HELP} className="text-muted"><Keyboard size={15} /></span>
       <Btn title="Fetch the full record and save CSV" onClick={onCsv}><Download size={13} /> CSV</Btn>
       <Btn title="Save plot as PNG" onClick={onPng}><ImageDown size={13} /></Btn>
+      <Btn title="Save a printable HTML report: screenshot, settings, measurements, multimeter statistics" onClick={onReport}><FileText size={13} /> Report</Btn>
     </div>
   );
 }
