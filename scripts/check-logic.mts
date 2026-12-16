@@ -26,6 +26,7 @@ import { addRecord, emptySession, patternBytes, totalsText } from '../src/protoc
 import { detectEdges, edgeLatency, latencyCsv, latencyHistogram } from '../src/analysis/edgelatency.ts';
 import { mathTrace, traceStats } from '../src/analysis/mathtrace.ts';
 import { alignRef, checkLimits, diffTrace, maskCheck, runAdd, runEmpty, runSigma, tallyAdd } from '../src/analysis/reference.ts';
+import { parseB4Lens, percent16 } from '../src/protocol/b4lens.ts';
 import { packetsCsv } from '../src/protocol/packetsCsv.ts';
 import { dmxSlots, parseDmx } from '../src/protocol/dmx.ts';
 import { dmxGlitches, dmxWatch, WATCH_MAX } from '../src/protocol/dmxwatch.ts';
@@ -1169,6 +1170,23 @@ for (const [s, want, what] of [
     checks += 14;
   }
 
+  // B4 lens frames (#21): length, function, data, checksum summing to 0; unknown codes stay raw; resync after a bad byte.
+  {
+    const bt = (vals: number[], t0 = 0): SerialByte[] => vals.map((value, i) => ({ t: t0 + i * 10 / 38400, value, line: 'CH1' }));
+    const fr = (code: number, data: number[]) => { const v = [data.length, code, ...data]; return [...v, (256 - (v.reduce((x, y) => x + y, 0) & 0xFF)) & 0xFF]; };
+    const good = parseB4Lens(bt(fr(0x30, [0x80, 0x00])));
+    assert.deepEqual([good.length, good[0].check, good[0].name, good[0].detail], [1, 'ok', 'Function 0x30 (unknown)', 'data 80 00'], 'b4lens: good frame, unknown code stays raw');
+    const bad = fr(0x30, [0x80, 0x00]);
+    bad[4] ^= 0x01;
+    assert.deepEqual([parseB4Lens(bt(bad))[0].check, parseB4Lens(bt(bad))[0].err], ['bad', 'checksum error'], 'b4lens: bad checksum');
+    const two = parseB4Lens(bt([...fr(0x01, []), ...fr(0x02, [0x11])]));
+    assert.deepEqual(two.map((p) => [p.check, p.bytes.length]), [['ok', 3], ['ok', 4]], 'b4lens: two back-to-back frames');
+    const re = parseB4Lens(bt([0xEE, ...fr(0x01, [])]));
+    assert.deepEqual(re.map((p) => p.check), ['bad', 'ok'], 'b4lens: resync after a corrupt byte');
+    assert.deepEqual([percent16(0, 0), +percent16(0x7F, 0xFF).toFixed(2), percent16(0xFF, 0xFF)], [0, 50, 100], 'b4lens: 16-bit position as percent');
+    checks += 5;
+  }
+
   // A frame cut by the record end is dropped, not read past the end.
   const ab = synthUart(text('AB'), sony, fsSony), cut = ab.subarray(0, Math.round(fsSony * (3 + 11 + 6) / 38400));
   assert.deepEqual(run(cut, sony, fsSony).map((x) => x.value), [0x41], 'frame cut by the record end');
@@ -1926,7 +1944,7 @@ for (const [args, want] of [
 
   // Dispatch, paste, table
   assert.equal(interpret('tsl4', sb(`81 03 ${text('X')}`))[0].proto, 'tsl31', 'interpret tsl4 uses the 3.1/4.0 decoder');
-  assert.deepEqual(PROTOCOLS.map((q) => q.id), ['sony9', 'visca', 'pelcod', 'pelcop', 'tsl31', 'tsl5', 'dmx', 'probel', 'panaptz', 'lanc', 'ascii', 'midi'], 'protocol list');
+  assert.deepEqual(PROTOCOLS.map((q) => q.id), ['sony9', 'visca', 'pelcod', 'pelcop', 'tsl31', 'tsl5', 'dmx', 'probel', 'panaptz', 'lanc', 'ascii', 'b4lens', 'midi'], 'protocol list');
   assert.deepEqual(parseHex('0x20,01 2101'), { bytes: [0x20, 0x01, 0x21, 0x01].map((value) => ({ t: 0, value, line: 'paste' })) }, 'paste hex forms');
   assert.deepEqual(parseHex('20 1'), { error: 'not hex bytes: 1' }, 'paste hex: odd digits');
   checks += 4;

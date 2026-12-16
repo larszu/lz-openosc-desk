@@ -3,6 +3,7 @@
 import type { SerialByte } from '../decode/bytes';
 import { parseDmx, DMX_LINE } from './dmx';
 import { type LineFrame } from './frame';
+import { B4LENS_LINE, parseB4Lens } from './b4lens';
 import { parsePelcoD, PELCOD_LINE } from './pelcod';
 import { parsePelcoP, PELCOP_LINE } from './pelcop';
 import { parseProbel, PROBEL_LINE } from './probel';
@@ -29,6 +30,7 @@ export const PROTOCOLS: { id: Exclude<ProtoId, 'tsl4'>; label: string; defaultBa
   { id: 'panaptz', label: 'Panasonic PTZ', defaultBaud: PANAPTZ_LINE.baud, frame: PANAPTZ_LINE.frame },
   { id: 'lanc', label: 'LANC (Control-L)', defaultBaud: LANC_LINE.baud, frame: LANC_LINE.frame },
   { id: 'ascii', label: 'ASCII line (RS-232)', defaultBaud: ASCII_LINE.baud, frame: ASCII_LINE.frame },
+  { id: 'b4lens', label: 'B4 lens (Fujinon L10)', defaultBaud: B4LENS_LINE.baud, frame: B4LENS_LINE.frame },
   { id: 'midi', label: 'MIDI (31250)', defaultBaud: MIDI_LINE.baud, frame: MIDI_LINE.frame },
 ];
 
@@ -49,5 +51,6 @@ export function interpret(id: ProtoId, bytes: SerialByte[], baud?: number, opts:
     case 'lanc': return parseLanc(bytes);
     case 'ascii': return parseAscii(bytes, baud, opts.asciiTerm);
     case 'midi': return parseMidi(bytes);
+    case 'b4lens': return parseB4Lens(bytes, baud);
   }
 }

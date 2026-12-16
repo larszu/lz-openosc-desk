@@ -75,6 +75,11 @@ export const HOOKUPS: Record<Exclude<ProtoId, 'tsl4'>, Hookup> = {
     pins: [{ pin: '3 (DTE TX)', signal: 'TXD', probe: 'CH1 against GND' }, { pin: '2 (DTE RX)', signal: 'RXD', probe: 'CH2 against GND' }, { pin: '5', signal: 'GND', probe: 'probe ground' }],
     note: 'RS-232 swings about ±5 to ±12 V; check the range before clipping.',
   },
+  b4lens: {
+    connector: '12-pin Hirose (B4 lens)',
+    pins: [{ pin: 'serial TX line', signal: 'camera to lens', probe: 'CH1 against GND' }, { pin: 'serial RX line', signal: 'lens to camera', probe: 'CH2 against GND' }, { pin: 'GND', signal: 'signal ground', probe: 'probe ground' }],
+    note: 'Pin numbers are in the lens manual; the lines are TTL or RS-232 level (check with the RS-232 line check before assuming one), and the lens supply is on the same connector: keep the probe off it.',
+  },
   midi: {
     connector: 'DIN-5 (current loop)',
     pins: [{ pin: '4', signal: 'current source (+5 V via 220 Ω)', probe: 'CH1' }, { pin: '5', signal: 'sink', probe: 'CH2 / reference' }, { pin: '2', signal: 'shield', probe: 'probe ground (not tied at the receiver)' }],
