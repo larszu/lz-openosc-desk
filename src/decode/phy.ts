@@ -303,7 +303,7 @@ export function pairLevels(a: Float32Array, b: Float32Array | null, dt: number, 
   return [swingRow('vmark', 'Vdiff MARK (A−B)', lvl[1]), swingRow('vspace', 'Vdiff SPACE (A−B)', lvl[0]), cmRow, ...edges];
 }
 
-export type PhyMode = 'dmx' | 'rs422' | 'rs232';
+export type PhyMode = 'dmx' | 'rs422' | 'rs232' | 'video';
 export type PhyResult = { line: string; rows: PhyRow[] };
 
 type Source = { line: string; v: Float32Array; dt: number; inverted: boolean; a: Float32Array; b: Float32Array | null };
@@ -407,7 +407,47 @@ function rs232Rows(v: Float32Array, dt: number, baud: number): PhyRow[] {
   return rows;
 }
 
+// Analog composite sync (#10): sync width, line period and sync amplitude against SD standards. The
+// scope's ~30 MHz bandwidth cannot judge tri-level edges, burst phase, SCH or jitter, and says so.
+const SD_LINES: [name: string, periodS: number][] = [['625/50 (PAL)', 64e-6], ['525/60 (NTSC)', 1 / 15734.264]];
+const percentile = (v: Float32Array, q: number) => { const s = Float32Array.from(v).sort(); return s[Math.min(s.length - 1, Math.floor(q * s.length))]; };
+
+function videoRows(v: Float32Array, dt: number): PhyRow[] {
+  const caveat = na('bandwidth', 'Not checked', '', '', 'The scope bandwidth (~30 MHz) cannot judge tri-level edges, burst phase, SCH or jitter; this is the SD sync timing and amplitude only');
+  const tip = percentile(v, 0.01);
+  const near = v.filter((x) => x >= tip + 0.15 && x <= tip + 0.45);
+  if (!near.length) return [na('sync', 'Sync', '', '', 'no sync tip and blanking level found: is a composite video signal connected (75 Ω)?'), caveat];
+  const blank = median(near), amp = blank - tip, th = (blank + tip) / 2;
+  // Runs below the half-amplitude line: normal sync pulses are 2…8 µs; broad pulses and the video are skipped.
+  const widths: number[] = [], starts: number[] = [];
+  for (let i = 1, from = -1; i < v.length; i++) {
+    if (v[i] < th && v[i - 1] >= th) from = i;
+    else if (v[i] >= th && v[i - 1] < th && from >= 0) {
+      const w = (i - from) * dt;
+      if (w > 2e-6 && w < 8e-6) { widths.push(w); starts.push(from * dt); }
+      from = -1;
+    }
+  }
+  if (widths.length < 3) return [na('sync', 'Sync', '', '', 'fewer than three sync pulses in the record: use a longer timebase (about 3 lines or more)'), caveat];
+  const periods = starts.slice(1).map((t, i) => t - starts[i]).filter((p) => p > 10e-6 && p < 100e-6);
+  const rows: PhyRow[] = [];
+  const w = median(widths), wErr = Math.abs(w - 4.7e-6);
+  rows.push(row('syncw', 'Sync width (50 %)', w * 1e6, 'µs', '4.7 ± 0.2 µs', wErr <= 0.2e-6 + dt ? 'pass' : wErr <= 0.5e-6 + dt ? 'warn' : 'fail'));
+  if (periods.length) {
+    const hp = median(periods), [std, nom] = SD_LINES.reduce((a, b) => (Math.abs(b[1] - hp) < Math.abs(a[1] - hp) ? b : a));
+    const rel = Math.abs(hp - nom) / nom, tol = Math.max(0.002, 2 * dt / nom);
+    rows.push(row('hperiod', 'Line period', hp * 1e6, 'µs', `${(nom * 1e6).toFixed(3)} µs (${std})`, rel <= tol ? 'pass' : rel <= 0.01 ? 'warn' : 'fail', `nearest standard: ${std}, ${(100 * (hp / nom - 1)).toFixed(2)} % off, median of ${periods.length} lines`));
+  }
+  rows.push(row('syncamp', 'Sync amplitude', amp * 1000, 'mV', '300 mV (PAL) / 286 mV (NTSC), ±10 %', Math.abs(amp - 0.3) <= 0.03 ? 'pass' : Math.abs(amp - 0.3) <= 0.06 ? 'warn' : 'fail', 'terminate the line with 75 Ω: an unterminated source reads double'));
+  return [...rows, caveat];
+}
+
 export function phyCheck(frames: Frame[], mode: PhyMode, baud = 38400): PhyResult {
+  if (mode === 'video') {
+    const one = frames.find((f) => f.ch === 0) ?? frames.find((f) => f.ch === 1);
+    if (!one) throw new Error('No channel is on');
+    return { line: `CH${one.ch + 1} (composite)`, rows: videoRows(one.volts, one.xinc) };
+  }
   if (mode === 'rs232') {
     const one = frames.find((f) => f.ch === 0) ?? frames.find((f) => f.ch === 1);
     if (!one) throw new Error('No channel is on');

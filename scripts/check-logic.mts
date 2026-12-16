@@ -2658,6 +2658,23 @@ for (const [args, want] of [
     checks += 4;
   }
 
+  // Video sync (#10): a synthetic 625/50 line train passes, a 150 mV sync fails the amplitude, too short a record says so.
+  {
+    const dtV = 50e-9, per = Math.round(64e-6 / dtV), sw = Math.round(4.7e-6 / dtV);
+    const lines = (n: number, tipV: number) => {
+      const v = new Float32Array(per * n);
+      for (let k = 0; k < n; k++) for (let i = 0; i < per; i++) v[k * per + i] = i < sw ? tipV : i < 300 ? 0 : 0.35 + 0.35 * Math.sin(i / 40);
+      return v;
+    };
+    const fv = (v: Float32Array): Frame => ({ ch: 0, seq: 1, xinc: dtV, xorig: 0, volts: v });
+    const good = phyCheck([fv(lines(5, -0.3))], 'video').rows;
+    assert.deepEqual([good.find((r) => r.id === 'syncw')?.grade, good.find((r) => r.id === 'hperiod')?.grade, good.find((r) => r.id === 'syncamp')?.grade, good.some((r) => r.id === 'bandwidth')], ['pass', 'pass', 'pass', true], 'video: PAL lines pass, bandwidth caveat shown');
+    near(good.find((r) => r.id === 'hperiod')!.value!, 64, 0.01, 'video: line period');
+    assert.equal(phyCheck([fv(lines(5, -0.15))], 'video').rows.find((r) => r.id === 'syncamp')?.grade, 'fail', 'video: weak sync amplitude fails');
+    assert.equal(phyCheck([fv(lines(2, -0.3))], 'video').rows[0].grade, 'na', 'video: record too short');
+    checks += 4;
+  }
+
   // phyCheck: both channels -> the pair; one -> that wire; CH2 alone is B, read inverted.
   const fr = (ch: 0 | 1, v: Float32Array): Frame => ({ ch, seq: 3, xinc: dtP, xorig: 0, volts: v });
   const both = phyCheck([fr(0, volts(dmxLv, 4.5, 0.5)), fr(1, volts(dmxLv, 0.5, 4.5))], 'dmx');
