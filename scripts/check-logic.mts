@@ -22,6 +22,7 @@ import type { Packet, PacketKind, ProtoId } from '../src/protocol/types.ts';
 import { HOOKUPS, HOOKUP_WARNING } from '../src/hookup.ts';
 import { addPart, dBm, dBu, dBV, emptyBins, inLimits, parseSi, sortPart, tolLimits } from '../src/dmmcheck.ts';
 import { buildReport, esc } from '../src/report.ts';
+import { addRecord, emptySession, patternBytes, totalsText } from '../src/protocol/session.ts';
 import { packetsCsv } from '../src/protocol/packetsCsv.ts';
 import { dmxSlots, parseDmx } from '../src/protocol/dmx.ts';
 import { dmxGlitches, dmxWatch, WATCH_MAX } from '../src/protocol/dmxwatch.ts';
@@ -1094,6 +1095,25 @@ for (const [s, want, what] of [
   assert.ok(!buildReport({ title: 'x', date: new Date(0), device: null, image: 'javascript:alert(1)', settings: [], meas: null, dmm: null }).includes('<img'), 'report: foreign image URL dropped');
   assert.equal(esc('a&"\'<'), 'a&amp;&quot;&#39;&lt;', 'report: escape');
   checks += 3;
+
+  // Sniff session (#96): gaps marked, totals, the pattern stop, the cap drops the oldest.
+  {
+    const pk = (t: number, kind: PacketKind, bytes: number[], check: 'ok' | 'bad' = 'ok'): Packet => ({ t, line: 'CH1', bytes, proto: 'sony9', kind, name: 'n', detail: '', check });
+    const r1 = addRecord(emptySession(), { at: 0, span: 1, packets: [pk(0.1, 'command', [0x20, 0x01]), pk(0.5, 'nak', [0x12, 0x12], 'bad')] }, { pattern: [0x99] });
+    const r2 = addRecord(r1.session, { at: 3, span: 1, packets: [pk(0.2, 'reply', [0x10])] }, { pattern: [0x12, 0x12] });
+    const gaps = r2.session.rows.filter((r) => r.kind === 'gap');
+    assert.deepEqual([r1.hit, r2.hit, gaps.length, gaps[0]?.kind === 'gap' && gaps[0].seconds, r2.session.totals, r2.session.rows.at(-1)?.kind === 'packet' && r2.session.rows.at(-1)!.kind === 'packet' ? (r2.session.rows.at(-1) as { p: Packet }).p.t : null],
+      [false, false, 1, 2, { packets: 3, bad: 1, nak: 1, errors: 0 }, 3.2], 'session: gap row, totals, session time');
+    const hit = addRecord(r1.session, { at: 1, span: 1, packets: [pk(0, 'nak', [0x01, 0x12, 0x12])] }, { pattern: [0x12, 0x12] });
+    assert.equal(hit.hit, true, 'session: pattern inside a packet stops the sniff');
+    let capped = emptySession();
+    for (let k = 0; k < 5; k++) capped = addRecord(capped, { at: k * 2, span: 1, packets: [pk(0, 'command', [k]), pk(0.5, 'command', [k])] }, { cap: 4 }).session;
+    const left = capped.rows.flatMap((r) => (r.kind === 'packet' ? [r.p.bytes[0]] : []));
+    assert.deepEqual([left, capped.dropped, capped.rows[0].kind], [[3, 3, 4, 4], 6, 'packet'], 'session: cap drops the oldest, a leading gap goes too');
+    assert.deepEqual([patternBytes(''), patternBytes('90 60 41'), 'error' in (patternBytes('zz') as object)], [null, [0x90, 0x60, 0x41], true], 'session: pattern text');
+    assert.ok(totalsText(capped).includes('6 oldest dropped'), 'session: totals line');
+    checks += 5;
+  }
 
   // A frame cut by the record end is dropped, not read past the end.
   const ab = synthUart(text('AB'), sony, fsSony), cut = ab.subarray(0, Math.round(fsSony * (3 + 11 + 6) / 38400));

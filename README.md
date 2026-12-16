@@ -40,6 +40,7 @@ Then click **Connect device** and choose the meter's serial port.
 
 ### Multimeter
 
+- **Sniff** (Serial decode): fetches record after record into one session with dead-time rows, running totals (checksum bad, NAK, errors), an optional hex pattern to stop on, and CSV export.
 - **Report**: the Scope toolbar saves one self-contained HTML page (printable to PDF) with the plot, settings, measurement table, multimeter statistics, date, serial and firmware.
 - **Check panel**: nominal value with ±% tolerance and a PASS/FAIL badge (optional beep), a part sorter that counts readings into E24/E12 bins with a reject count, and dBV/dBu/dBm (selectable load) for AC volts.
 - **Up to a week of continuous logging**, 1.8 million readings, with the whole run on the chart
