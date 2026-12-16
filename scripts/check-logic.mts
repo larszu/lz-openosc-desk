@@ -3245,6 +3245,25 @@ for (const [args, want] of [
     { t: 0.0005, value: 0x10, line: 'CH2', err: 'parity' }, { t: 0.1 + 0.2, value: 0, line: 'CH2', err: 'break' },
     { t: 2, value: 255, line: 'paste' },
   ];
+  // A scope capture CSV of a 9600 8N1 line opens as a byte stream: baud found, exact bytes.
+  {
+    const spb = 100, bits: number[] = [];
+    for (const v of [0x55, 0x41, 0x0f, 0xa3, 0x7e]) for (const b of [1, 1, 0, ...Array.from({ length: 8 }, (_, i) => (v >> i) & 1), 1]) for (let k = 0; k < spb; k++) bits.push(b);
+    const rows = bits.map((b, i) => `${i},${(i * 1e-6).toFixed(6)},0,0,${b ? 3.3 : 0},`);
+    const scopeCsv = [
+      '# OpenOSC CSV 1', `# timestamp_us=1,sequence=1,samples=${bits.length},ring=0,origin=0`, '# sample_rate=1000000/1,timing_verified=1,layout=0,triggered=0',
+      '# ch1: enabled=1,mV_div=1000,probe=1/1,coupling=DC,calibrated=1,cal_crc=ABCD,volts_code=0.04,zero_code=0,analog_position=0',
+      '# ch2: enabled=0,mV_div=500,probe=10/1,coupling=AC,calibrated=1,cal_crc=ABCD,volts_code=0.02,zero_code=0,analog_position=0',
+      'index,time_seconds,ch1_code,ch2_code,ch1_volts,ch2_volts', ...rows, '',
+    ].join('\r\n');
+    const o = openCapture(scopeCsv, 'rec.csv');
+    assert.ok(!('error' in o), 'scope csv opens');
+    if (!('error' in o)) {
+      assert.deepEqual([o.baud, o.streams.length, o.streams[0].bytes.map((b) => b.value)], [9600, 1, [0x55, 0x41, 0x0f, 0xa3, 0x7e]], 'scope csv: baud and bytes');
+    }
+    assert.ok('error' in openCapture('# OpenOSC CSV 1\r\nfoo', 'x'), 'scope csv: foreign header rejected');
+    checks += 3;
+  }
   const text = toCapture(bytes, { created: '2026-11-29T00:00:00.000Z', firmware: '0.21.19', protocol: 'sony9', lines: [{ name: 'CH1', baud: 38400, frame: '8O1' }, { name: 'CH2' }] });
   const back = fromCapture(text);
   assert.ok('bytes' in back, `capture: round trip opens (${'error' in back ? back.error : ''})`);

@@ -99,6 +99,7 @@ Then click **Connect device** and choose the meter's serial port.
 - **The device's own decoder on a big screen** (UART, RS-232, RS-485, DMX512 and more): status,
   counters, an event table and timeline, with plain hints when the record can't be decoded.
   Export the result as the same CSV the device writes, or save it on the device.
+  Open capture also reads a scope capture CSV (the Scope view's CSV export): the channels are decoded as UART lines, baud found from the edges, no device needed.
   The Protocol panel exports the decoded packets as CSV (time_s, line, hex, name, detail, check, error), following the kind filter.
 - **Set up the device's decoder from the app** on firmware that takes `DEC:` settings over SCPI
   (bve/OpenOSC a9afd46 and later): protocol, framing, thresholds and presets for Sony 9-pin, VISCA,

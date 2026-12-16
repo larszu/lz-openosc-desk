@@ -7,6 +7,8 @@
 // stays small. t is written as JSON writes a double (shortest exact form), so a save and an open
 // give back the very same times.
 import type { SerialByte } from '../decode/bytes';
+import { autoBaud, autoLevels, decodeLine, levels } from '../decode/uart';
+import { parseDeviceScopeCsv, SCOPE_MAGIC } from '../files';
 import { decodeStreams, csvBaud, DECODE_CSV_FORMAT, parseDecodeCsv } from '../decode/devcsv';
 
 export const CAPTURE_FORMAT = 'lz-openosc-bytes';
@@ -132,10 +134,34 @@ function openCsv(text: string, name: string): Opened | { error: string } {
   }
 }
 
+// A scope capture CSV (the Scope view's CSV export, or a device record file): each enabled channel is
+// read as one UART line, baud found from the record's edges, 8N1 at the auto level.
+function openScopeCsv(text: string, name: string): Opened | { error: string } {
+  try {
+    const frames = parseDeviceScopeCsv(text);
+    if (!frames.length) return { error: 'The capture has no enabled channel with volts' };
+    const streams: Stream[] = [];
+    let baud: number | undefined;
+    for (const f of frames) {
+      const lv = autoLevels(f.volts);
+      const found = autoBaud(levels(f.volts, lv.threshold, lv.hysteresis, false), f.xinc);
+      if (!found) continue;
+      baud ??= found.baud;
+      const r = decodeLine({ line: `CH${f.ch + 1}`, volts: f.volts, dt: f.xinc }, { baud: found.baud, bits: 8, parity: 'N', stop: 1, inverted: false }, null);
+      if (r.bytes.length) streams.push({ line: r.line, bytes: r.bytes });
+    }
+    if (!streams.length) return { error: 'No serial traffic found in this scope capture (no UART edges or an idle line)' };
+    return { streams, baud, name };
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
 // A capture of this app or a decoder CSV of the device (DEC:DATA?, or a DECODE file), told apart by
 // the CSV's first line.
 export function openCapture(text: string, name: string): Opened | { error: string } {
   const body = text.replace(/^﻿/, '');
+  if (body.trimStart().startsWith(SCOPE_MAGIC)) return openScopeCsv(body, name);
   if (body.trimStart().startsWith(`# format=${DECODE_CSV_FORMAT}`)) return openCsv(body, name);
   const c = fromCapture(body);
   if ('error' in c) return c;

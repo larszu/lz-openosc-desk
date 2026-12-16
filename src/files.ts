@@ -118,7 +118,7 @@ function header(lines: string[]) {
   return { meta, sub, at };
 }
 
-const SCOPE_MAGIC = '# OpenOSC CSV 1';
+export const SCOPE_MAGIC = '# OpenOSC CSV 1';
 const SCOPE_COLUMNS = 'index,time_seconds,ch1_code,ch2_code,ch1_volts,ch2_volts';
 
 // A capture CSV as frames for the plot: one per channel that is enabled and has volts (a channel
