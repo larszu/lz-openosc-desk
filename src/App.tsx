@@ -1,7 +1,7 @@
 import { clsx } from 'clsx';
 import {
   Activity, AudioWaveform, Binary, Bot, Camera, ChartSpline, Check, Cpu, Download, Gauge, Heart, Info, Loader2, Lock, LockOpen, LogOut,
-  FolderOpen, Gamepad2, Joystick, MoreVertical, Palette, RefreshCw, RotateCcw, ShieldAlert, SquareTerminal, TriangleAlert, Usb, X,
+  FolderOpen, Gamepad2, Joystick, MoreVertical, Palette, RefreshCw, RotateCcw, ShieldAlert, SquareTerminal, TriangleAlert, Usb, Wifi, X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
@@ -326,6 +326,7 @@ function OfflineShell() {
 
 function ConnectScreen() {
   const link = useDev((s) => s.link);
+  const [host, setHost] = useState('openosc.local');
   const supported = 'serial' in navigator;
   return (
     <div className="flex min-h-dvh items-center justify-center p-4">
@@ -350,6 +351,12 @@ function ConnectScreen() {
             {link === 'connecting' ? <><Loader2 size={15} className="animate-spin" /> Connecting…</> : <><Usb size={15} /> Connect device</>}
           </Btn>
           {!supported && <p className="mt-2 text-xs text-danger">Web Serial is unavailable in this browser. Use Chrome, Edge, Opera or Firefox 151+ on desktop.</p>}
+          <div className="mt-2 flex gap-2">
+            <input value={host} onChange={(e) => setHost(e.target.value)} aria-label="Wi-Fi host" placeholder="openosc.local" className="min-w-0 flex-1 rounded-md border border-border bg-canvas px-2 py-1 font-mono text-xs text-fg" />
+            <Btn className="py-2 text-sm" onClick={() => void io.connectWifi(host)} disabled={link === 'connecting'} title="WebSocket on port 5026: firmware 0.22.5 or newer with the ESP32-C3 module">
+              <Wifi size={15} /> Connect over Wi-Fi
+            </Btn>
+          </div>
           {/* Needs no Web Serial: protocol decoding runs on pasted hex and saved captures. */}
           <Btn className="mt-2 w-full py-2 text-sm" onClick={() => useDev.getState().set({ offline: true })} disabled={link === 'connecting'} title="Protocol panel, saved captures and examples, without a device">
             <FolderOpen size={15} /> Work offline

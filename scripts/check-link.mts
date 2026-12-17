@@ -15,6 +15,8 @@ import { runTool } from '../src/mcp/bridge.ts';
 import { useAgent } from '../src/mcp/state.ts';
 import { probePath, uploadImage } from '../src/io/firmware.ts';
 import { crc32, uploadLine } from '../src/firmware/image.ts';
+import { wsPort, wsUrl } from '../src/wifi.ts';
+import { awgBlock } from '../src/awg.ts';
 
 const dec = new TextDecoder();
 
@@ -1028,6 +1030,31 @@ function blockPort(answer: (cmd: string, block?: Uint8Array) => string | null) {
   assert.equal(await probePath(), 'B', 'probePath: -113 is path B');
   await link.close();
   check(6);
+}
+
+// --- Wi-Fi (#5): the same Link over a WebSocket-shaped port --------------------------------
+{
+  assert.deepEqual(['openosc.local', ' 192.168.1.20:5030 ', 'ws://host/x', 'bad host', 'h:99999', ''].map(wsUrl),
+    ['ws://openosc.local:5026/scpi', 'ws://192.168.1.20:5030/scpi', 'ws://host:5026/scpi', null, null, null], 'wsUrl');
+  const sent: string[] = [];
+  const sock = {
+    binaryType: 'blob' as BinaryType, onopen: null as (() => void) | null, onmessage: null as ((e: { data: ArrayBuffer }) => void) | null,
+    onclose: null as (() => void) | null, onerror: null as (() => void) | null,
+    send(chunk: Uint8Array) {
+      const t = dec.decode(chunk).trim();
+      sent.push(t.startsWith('SOUR:ARB') ? 'ARB' : t);
+      if (t === '*IDN?') queueMicrotask(() => this.onmessage?.({ data: enc.encode('OpenOSC,ZT703S,1,0.22.12\n').buffer as ArrayBuffer }));
+    },
+    close() { this.onclose?.(); },
+  };
+  const l = new Link();
+  await l.open(wsPort('ws://x/scpi', () => { queueMicrotask(() => sock.onopen?.()); return sock as never; }));
+  assert.equal(await l.q('*IDN?'), 'OpenOSC,ZT703S,1,0.22.12', 'wifi: a query round-trips through the socket');
+  await l.run([awgBlock([0, 4095])]);
+  assert.deepEqual(sent, ['*IDN?', 'ARB'], 'wifi: an AWG block passes the guard, other binary lines would not');
+  await assert.rejects(l.run([enc.encode('MMEM:UPL:DATA #11x\n')]), /blocked/, 'wifi: firmware upload stays blocked');
+  await l.close();
+  check(5);
 }
 
 passed('check-link');

@@ -40,6 +40,7 @@ Then click **Connect device** and choose the meter's serial port.
 
 ### Multimeter
 
+- **Wi-Fi** (Connect screen): the same session over a WebSocket (ws://host:5026/scpi), for firmware 0.22.5+ with the ESP32-C3 module; checked against a fake socket only. Raw TCP 5025 and BLE are not built yet.
 - **Status poller** (Generator, Arbitrary waveform): a hex telegram becomes a repeating UART table at the chosen baud and frame; for status inquiries only.
 - **Arbitrary waveform** (Generator, firmware 0.22.x): shape or CSV table (2-1024 points on the ZT703S, codes 0-4095), loaded with the output off through SOUR:ARB:DATA; the Output switch plays it.
 - **Custom protocols** (Unknown protocol workbench): "Save as protocol" turns the largest telegram group into a versioned JSON definition (sync, fixed length, fields with value names, checksum), kept in localStorage, importable and exportable, and decodes with it.

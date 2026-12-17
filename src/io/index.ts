@@ -5,6 +5,7 @@
 import { fwHas, PROFILE_OF, RECONNECT_MS, type Mode, type Profile } from '../device';
 import { stopDmmLog } from '../dmmlog';
 import { matches, noPortText, sleep, VID } from '../link';
+import { wsPort, wsUrl } from '../wifi';
 import { useDev, type State } from '../store';
 import { applying, ctl, current, errText, fail, get, type Key, lastSent, link, localAt, now, on, onOff, runLoop, serves, set, stopLoop } from './core';
 import { decodeLoop } from './decode';
@@ -116,7 +117,7 @@ export function answerFw(ok: boolean) {
 function onLinkClosed() {
   answerFw(false); // a cable pulled while the firmware dialog is open: that connect never starts
   if (switching) return;
-  if (!expectClose && get().link === 'connected') return void reconnect();
+  if (!expectClose && get().link === 'connected' && !wireless) return void reconnect();
   void stopLoop();
   set({ link: 'disconnected' });
   if (!expectClose) fail('Device disconnected (cable, hub or reboot).');
@@ -138,7 +139,26 @@ async function pickPort() {
   await openPort(await navigator.serial!.requestPort({ filters: [{ usbVendorId: VID }] }));
 }
 
+// Wi-Fi (#5): the same session over a WebSocket. A lost socket ends the session (no re-enumeration to wait for).
+let wireless = false;
+export async function connectWifi(host: string) {
+  const url = wsUrl(host);
+  if (!url) return fail(`"${host.trim()}" is not a host: try openosc.local or 192.168.1.20.`);
+  set({ link: 'connecting', error: null });
+  try {
+    wireless = true;
+    await openPort(wsPort(url));
+    if (!(await askFw(get().idn?.fw))) return await closeUnused();
+    await afterOpen();
+  } catch (e) {
+    wireless = false;
+    set({ link: 'disconnected' });
+    fail(`Wi-Fi connect failed: ${errText(e)}. Needs firmware 0.22.5 or newer with the ESP32-C3 module.`);
+  }
+}
+
 export async function connect() {
+  wireless = false;
   if (!navigator.serial) return fail('Web Serial is not available in this browser. Use Chrome, Edge or Firefox 151+.');
   set({ link: 'connecting', error: null });
   try {
