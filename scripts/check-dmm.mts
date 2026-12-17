@@ -1,29 +1,32 @@
 // Self-check for the DMM loop against a fake meter: timeouts, readings, units, charge, thermocouples.
 // Run: `npm run check`.
-import assert from 'node:assert/strict';
+import { assert, passed } from './assert.mts';
 import { sleep } from '../src/link.ts';
 import { link, remote, runLoop, stopLoop } from '../src/io/core.ts';
 import '../src/io/index.ts'; // the store → SCPI subscription, as in the app
 import { dmmRec, liveReading, logMatches, setDmmFunc, setThermocouple, startDmmLog } from '../src/dmmlog.ts';
 import { dmmLoop, flushDmm } from '../src/io/dmm.ts';
+import { clearBatch, setTestRef } from '../src/dmmtest.ts';
 import { useDev } from '../src/store.ts';
-import { check, distinct, dmmCsv, dmmPrefix, fakePort, freshDmm, IDN, passed, recValues, until } from './fake-device.mts';
+import { distinct, dmmCsv, dmmPrefix, fakePort, freshDmm, IDN, recValues, until } from './fake-device.mts';
 
 const DMM_0_21_19 = [
   '*CLS', 'AUTO', 'AUTO?', 'FUNC2', 'FUNC?', 'RANGe', 'SYST:DMM:HOLD:MODE?', 'SYST:DMM:HOLD?', 'SYST:DMM:RANG:LIST?',
   'SYST:DMM:REL?', 'SYST:DMM:RES?', 'SYST:DMM:TEMP:CJUN?', 'SYST:DMM:TEMP:UNIT?', 'SYST:ERR?', 'SYST:REM?',
 ];
 
+// The fake meter's replies to the DMM loop's reads; each test overrides what it is about.
+const dmmCfg = (over: Record<string, string>): Record<string, string> => ({
+  'FUNC?': '"VOLT"', 'SYST:DMM:RANG:LIST?': '0', 'AUTO?': '1', 'SYST:DMM:HOLD?': '0', 'SYST:DMM:REL?': '0', 'SYST:DMM:HOLD:MODE?': 'MAN',
+  'SYST:DMM:TEMP:CJUN?': 'NAN', 'SYST:DMM:TEMP:UNIT?': 'C', 'SYST:ERR?': '0,"No error"', '*IDN?': IDN, 'SYST:REM?': '0', ...over,
+});
+
 // --- the DMM loop keeps polling after a query times out (it used to die silently), and turns
 // on the secondary reading: the firmware reports it only after FUNC2 FREQ (session flag, off at boot)
 {
   let seq = 0, func2 = false;
   const res = () => `1,1.234,0,${func2 ? '50.02' : 'NAN'},${func2 ? 4 : 0},1,1,0,0,${++seq},0`;
-  const cfg: Record<string, string> = {
-    'FUNC?': '"VOLT AC"', 'SYST:DMM:RANG:LIST?': '3,2.5,25,250', 'AUTO?': '1', 'SYST:DMM:HOLD?': '0',
-    'SYST:DMM:REL?': '0', 'SYST:DMM:HOLD:MODE?': 'MAN', '*IDN?': IDN, 'SYST:ERR?': '0,"No error"',
-    'SYST:DMM:TEMP:CJUN?': '22.5', 'SYST:DMM:TEMP:UNIT?': 'C', 'SYST:REM?': '0',
-  };
+  const cfg = dmmCfg({ 'FUNC?': '"VOLT AC"', 'SYST:DMM:RANG:LIST?': '3,2.5,25,250', 'SYST:DMM:TEMP:CJUN?': '22.5' });
   const dev = fakePort((c) => {
     if (c === 'FUNC2 FREQ') func2 = true;
     return c === 'SYST:DMM:RES?' ? (seq === 2 ? { after: 3500, reply: res() } : res()) : cfg[c] ?? null;
@@ -37,12 +40,10 @@ const DMM_0_21_19 = [
   assert.ok((useDev.getState().reading?.seq ?? 0) >= 6, `loop stopped at seq ${useDev.getState().reading?.seq}`);
   assert.equal(useDev.getState().reading?.sec, 50.02, 'secondary (AC frequency) reaches the reading');
   assert.equal(useDev.getState().dmm.cj, 22.5, 'stored manual junction is read back');
-  check(3);
 
   const csv = dmmCsv().trim().split('\n');
   assert.equal(csv[0], 'time,function,value,unit');
   assert.match(csv[1], /^\d{4}-\d\d-\d\dT[\d:.]+Z,AC Voltage,1\.234,V$/);
-  check();
 }
 
 // --- Type K hint: set only by a refused CONF:TEMP (no cold junction), cleared by a function change
@@ -51,10 +52,7 @@ const DMM_0_21_19 = [
   const dev = fakePort((c) => {
     if (c === 'CONF:TEMP') err = refusal;
     if (c === '*CLS') err = '0,"No error"';
-    const cfg: Record<string, string> = {
-      'FUNC?': func, 'SYST:DMM:RANG:LIST?': '3,2.5,25,250', 'AUTO?': '1', 'SYST:DMM:HOLD?': '0', 'SYST:DMM:REL?': '0',
-      'SYST:DMM:HOLD:MODE?': 'MAN', 'SYST:DMM:TEMP:CJUN?': 'NAN', 'SYST:DMM:TEMP:UNIT?': 'C', 'SYST:ERR?': err, '*IDN?': IDN, 'SYST:REM?': '0',
-    };
+    const cfg = dmmCfg({ 'FUNC?': func, 'SYST:DMM:RANG:LIST?': '3,2.5,25,250', 'SYST:ERR?': err });
     return cfg[c] ?? null;
   });
   await link.open(dev.port);
@@ -78,16 +76,12 @@ const DMM_0_21_19 = [
   assert.equal(useDev.getState().junctionNeeded, false, 'any other function change clears it');
   await link.close();
   await freshDmm();
-  check(6);
 }
 
 // --- an overload reading: SYST:DMM:RES? sends NAN with status 6 (not MEAS?'s 1E+9) --------
 {
   let seq = 100;
-  const cfg: Record<string, string> = {
-    'FUNC?': '"RES"', 'SYST:DMM:RANG:LIST?': '2,250,2500', 'AUTO?': '1', 'SYST:DMM:HOLD?': '0', 'SYST:DMM:REL?': '0',
-    'SYST:DMM:HOLD:MODE?': 'MAN', 'SYST:DMM:TEMP:CJUN?': 'NAN', 'SYST:DMM:TEMP:UNIT?': 'C', 'SYST:ERR?': '0,"No error"', '*IDN?': IDN, 'SYST:REM?': '0',
-  };
+  const cfg = dmmCfg({ 'FUNC?': '"RES"', 'SYST:DMM:RANG:LIST?': '2,250,2500' });
   const dev = fakePort((c) => (c === 'SYST:DMM:RES?' ? `2,NAN,6,NAN,0,2,1,0,0,${++seq},0` : cfg[c] ?? null));
   useDev.setState({ reading: null });
   await link.open(dev.port);
@@ -97,7 +91,6 @@ const DMM_0_21_19 = [
   await link.close();
   const r = useDev.getState().reading;
   assert.deepEqual([r?.over, r?.blank, r?.v], [true, false, null], 'overload shows OL, not ----');
-  check();
 }
 
 // --- a hidden tab: READ? (answered at the meter's next reading) paces the loop, not the 100 ms timer,
@@ -105,10 +98,7 @@ const DMM_0_21_19 = [
 // under HOLD (the meter answers -221 at once)
 {
   let seq = 200, hold = '0';
-  const cfg: Record<string, string> = {
-    'FUNC?': '"VOLT"', 'SYST:DMM:RANG:LIST?': '3,2.5,25,250', 'AUTO?': '1', 'SYST:DMM:HOLD?': '0', 'SYST:DMM:REL?': '0',
-    'SYST:DMM:HOLD:MODE?': 'MAN', 'SYST:DMM:TEMP:CJUN?': 'NAN', 'SYST:DMM:TEMP:UNIT?': 'C', 'SYST:ERR?': '0,"No error"', '*IDN?': IDN, 'SYST:REM?': '0',
-  };
+  const cfg = dmmCfg({ 'SYST:DMM:RANG:LIST?': '3,2.5,25,250' });
   const dev = fakePort((c) => {
     if (c === 'READ?') return { after: 30, reply: '1.5' };
     return c === 'SYST:DMM:RES?' ? `0,1.5,0,NAN,0,1,1,${hold},0,${++seq},0` : cfg[c] ?? null;
@@ -139,7 +129,6 @@ const DMM_0_21_19 = [
   assert.equal(visible.read, 0, 'visible: no READ?');
   assert.ok(visible.res >= 2, 'visible: the timed poll goes on');
   assert.equal(held.read, 0, 'under HOLD: no READ?');
-  check(4);
 }
 
 // --- °F: RES? stays in °C (the meter converts only its screen), so the panel converts, without the
@@ -147,11 +136,7 @@ const DMM_0_21_19 = [
 {
   let seq = 200, unit = 'F', rel = 0, value = 25;
   const dev = fakePort((c) => {
-    const cfg: Record<string, string> = {
-      'FUNC?': '"TEMP"', 'SYST:DMM:RANG:LIST?': '0', 'AUTO?': '0', 'SYST:DMM:HOLD?': '0', 'SYST:DMM:REL?': String(rel),
-      'SYST:DMM:HOLD:MODE?': 'MAN', 'SYST:DMM:TEMP:CJUN?': '22.5', 'SYST:DMM:TEMP:UNIT?': unit,
-      'SYST:ERR?': '0,"No error"', '*IDN?': IDN, 'SYST:REM?': '0',
-    };
+    const cfg = dmmCfg({ 'FUNC?': '"TEMP"', 'AUTO?': '0', 'SYST:DMM:REL?': String(rel), 'SYST:DMM:TEMP:CJUN?': '22.5', 'SYST:DMM:TEMP:UNIT?': unit });
     return c === 'SYST:DMM:RES?' ? `12,${value},0,NAN,0,0,-1,0,${rel},${++seq},0` : cfg[c] ?? null;
   });
   const shows = async (v: number, what: string) => {
@@ -177,18 +162,13 @@ const DMM_0_21_19 = [
   await stopLoop();
   await link.close();
   await freshDmm();
-  check(9);
 }
 
 // --- charge: readings under REL (a difference, not the current) add nothing, the total stays -------
 {
   let seq = 300, rel = 0;
   const dev = fakePort((c) => {
-    const cfg: Record<string, string> = {
-      'FUNC?': '"CURR"', 'SYST:DMM:RANG:LIST?': '2,2.5,10', 'AUTO?': '1', 'SYST:DMM:HOLD?': '0', 'SYST:DMM:REL?': String(rel),
-      'SYST:DMM:HOLD:MODE?': 'MAN', 'SYST:DMM:TEMP:CJUN?': 'NAN', 'SYST:DMM:TEMP:UNIT?': 'C',
-      'SYST:ERR?': '0,"No error"', '*IDN?': IDN, 'SYST:REM?': '0',
-    };
+    const cfg = dmmCfg({ 'FUNC?': '"CURR"', 'SYST:DMM:RANG:LIST?': '2,2.5,10', 'SYST:DMM:REL?': String(rel) });
     return c === 'SYST:DMM:RES?' ? `6,0.5,0,NAN,0,1,1,0,${rel},${++seq},0` : cfg[c] ?? null;
   });
   await freshDmm();
@@ -204,7 +184,6 @@ const DMM_0_21_19 = [
   await stopLoop();
   await link.close();
   await freshDmm();
-  check();
 }
 
 // --- thermocouple types the app converts: DC mV + the app's junction → °C; REL blank, out of range OL;
@@ -212,11 +191,7 @@ const DMM_0_21_19 = [
 {
   let seq = 400, rel = 0, value = '0.005269', id = 8, func = 'VOLT';
   const dev = fakePort((c) => {
-    const cfg: Record<string, string> = {
-      'FUNC?': `"${func}"`, 'SYST:DMM:RANG:LIST?': id === 8 ? '2,0.025,0.25' : '0', 'AUTO?': '1', 'SYST:DMM:HOLD?': '0', 'SYST:DMM:REL?': String(rel),
-      'SYST:DMM:HOLD:MODE?': 'MAN', 'SYST:DMM:TEMP:CJUN?': 'NAN', 'SYST:DMM:TEMP:UNIT?': 'C',
-      'SYST:ERR?': '0,"No error"', '*IDN?': IDN, 'SYST:REM?': '0',
-    };
+    const cfg = dmmCfg({ 'FUNC?': `"${func}"`, 'SYST:DMM:RANG:LIST?': id === 8 ? '2,0.025,0.25' : '0', 'SYST:DMM:REL?': String(rel) });
     return c === 'SYST:DMM:RES?' ? `${id},${value},0,NAN,0,1,1,0,${rel},${++seq},0` : cfg[c] ?? null;
   });
   const until = async (ok: () => boolean, what: string) => {
@@ -251,7 +226,6 @@ const DMM_0_21_19 = [
   await link.close();
   useDev.setState({ tc: null, tcCj: 25 });
   await freshDmm();
-  check(11);
 }
 
 // --- a meter whose CONF settles in 1 s (answered through ctl's SYST:ERR?): a type picked meanwhile is
@@ -270,11 +244,7 @@ const DMM_0_21_19 = [
       m.pending = null;
       return { after: 1000, reply: (Object.assign(m, p), '0,"No error"') };
     }
-    const cfg: Record<string, string> = {
-      'FUNC?': `"${m.func}"`, 'SYST:DMM:RANG:LIST?': m.id === 8 ? '2,0.025,0.25' : m.id === 12 ? '0' : '3,250,2500,25000', 'AUTO?': '1',
-      'SYST:DMM:HOLD?': '0', 'SYST:DMM:REL?': '0', 'SYST:DMM:HOLD:MODE?': 'MAN', 'SYST:DMM:TEMP:CJUN?': '25', 'SYST:DMM:TEMP:UNIT?': m.unit,
-      'SYST:ERR?': '0,"No error"', '*IDN?': IDN, 'SYST:REM?': '0',
-    };
+    const cfg = dmmCfg({ 'FUNC?': `"${m.func}"`, 'SYST:DMM:RANG:LIST?': m.id === 8 ? '2,0.025,0.25' : m.id === 12 ? '0' : '3,250,2500,25000', 'SYST:DMM:TEMP:CJUN?': '25', 'SYST:DMM:TEMP:UNIT?': m.unit });
     return c === 'SYST:DMM:RES?' ? `${m.id},${m.value},0,NAN,0,1,1,0,0,${++m.seq},0` : cfg[c] ?? null;
   });
   const s = () => useDev.getState();
@@ -306,7 +276,6 @@ const DMM_0_21_19 = [
   await link.close();
   useDev.setState({ tc: null, tcCj: 25, fahrenheit: false });
   await freshDmm();
-  check(8);
 }
 
 // --- picking a type: K is the meter's TEMP, any other switches to DC mV; any function click drops it -----
@@ -319,7 +288,6 @@ const DMM_0_21_19 = [
   setThermocouple('K');
   assert.deepEqual([useDev.getState().dmm.func, useDev.getState().tc], ['TEMP', null], 'K is the meter\'s own');
   useDev.setState({ dmm: { ...useDev.getState().dmm, func: 'VDC' } });
-  check(3);
 }
 
 // --- 0.22 level: the meter converts every type (SYST:DMM:TEMP:TYPE) with its own junction; the panel
@@ -338,11 +306,7 @@ const DMM_0_21_19 = [
       m.was = m.type;
       return `${m.id},${value},0,NAN,0,1,1,0,0,${++seq},0`;
     }
-    const cfg: Record<string, string> = {
-      'FUNC?': m.func, 'SYST:DMM:RANG:LIST?': '1,1000', 'AUTO?': '1', 'SYST:DMM:HOLD?': '0', 'SYST:DMM:REL?': '0',
-      'SYST:DMM:HOLD:MODE?': 'MAN', 'SYST:DMM:TEMP:CJUN?': m.cj, 'SYST:DMM:TEMP:UNIT?': 'C', 'SYST:DMM:TEMP:TYPE?': m.type,
-      'SYST:REM?': '0', 'SYST:ERR?': '0,"No error"', '*IDN?': IDN,
-    };
+    const cfg = dmmCfg({ 'FUNC?': m.func, 'SYST:DMM:RANG:LIST?': '1,1000', 'SYST:DMM:TEMP:CJUN?': m.cj, 'SYST:DMM:TEMP:TYPE?': m.type });
     return cfg[c] ?? null;
   });
   const s = () => useDev.getState();
@@ -380,7 +344,6 @@ const DMM_0_21_19 = [
   useDev.setState({ tc: null, link: 'disconnected' });
   assert.deepEqual(bare, [], 'no DMM profile command without DMM: on the 0.22 level');
   assert.ok(['DMM:FUNC?', 'DMM:FUNC2 FREQ', 'DMM:AUTO?'].every((c) => dev.written.includes(c)) && dev.written.includes('SYST:DMM:RES?'), 'config and reading reads prefixed, SYST:DMM: as it is');
-  check(8);
   await freshDmm();
 }
 
@@ -401,18 +364,13 @@ const DMM_0_21_19 = [
   assert.ok(performance.now() - t0 > 5500 && useDev.getState().error === null, 'a 6 s range change is waited for, not a timeout');
   assert.equal(await link.q('FUNC?'), '"RES"', 'the next query still pairs with its reply');
   assert.deepEqual([bare, dev.written.filter((c) => /^DMM:(AUTO|RANG)/.test(c))], [['FUNC?'], ['DMM:AUTO OFF', 'DMM:RANGe 3']], 'the panel\'s range change goes out as DMM:AUTO, DMM:RANGe (the bare FUNC? is this check\'s own)');
-  check(3);
   await link.close();
 }
 
 // --- 0.21.19 gets exactly the commands it got before 0.22 support: one loop on temperature, a range change
 {
   let seq = 0;
-  const cfg: Record<string, string> = {
-    'FUNC?': '"TEMP"', 'SYST:DMM:RANG:LIST?': '1,1000', 'AUTO?': '1', 'SYST:DMM:HOLD?': '0', 'SYST:DMM:REL?': '0',
-    'SYST:DMM:HOLD:MODE?': 'MAN', 'SYST:DMM:TEMP:CJUN?': '22.5', 'SYST:DMM:TEMP:UNIT?': 'C', 'SYST:REM?': '0',
-    '*IDN?': IDN, 'SYST:ERR?': '0,"No error"',
-  };
+  const cfg = dmmCfg({ 'FUNC?': '"TEMP"', 'SYST:DMM:RANG:LIST?': '1,1000', 'SYST:DMM:TEMP:CJUN?': '22.5' });
   const dev = fakePort((c) => (c === 'SYST:DMM:RES?' ? `12,25.1,0,NAN,0,1,1,0,0,${++seq},0` : cfg[c] ?? null));
   useDev.setState({ idn: { model: 'XDM1041', serial: 'T', fw: '0.21.19' }, tc: null });
   remote('dmm', { func: 'TEMP' }, true); // as connect leaves it: store and lastSent agree
@@ -424,7 +382,125 @@ const DMM_0_21_19 = [
   await flushDmm({ ...v, auto: true }, { ...v, auto: false, range: 0 });
   await link.close();
   assert.deepEqual(distinct(dev.written), DMM_0_21_19, 'DMM commands on 0.21.19 unchanged');
-  check();
+  await freshDmm();
+}
+
+// --- 0.23 level: the meter's Voltage warning settings (on/off, DC and AC threshold) are read with the config and
+// followed when changed on its keys; an unreadable one leaves the panel's fixed 60 V DC / 30 V AC
+{
+  let seq = 0;
+  const w = { on: '1,"On"', dc: '24', ac: '30' };
+  const { meter } = dmmPrefix();
+  const dev = fakePort((sent) => {
+    const c = meter(sent);
+    if (c === 'SYST:DMM:RES?') return `1,1.234,0,NAN,0,1,1,0,0,${++seq},0`;
+    const cfg = dmmCfg({ 'SYST:DMM:RANG:LIST?': '1,1000', 'SYST:DMM:TEMP:TYPE?': 'K', 'SYST:DMM:CONT? WARNING': w.on, 'SYST:DMM:CONT? WARNDC': w.dc, 'SYST:DMM:CONT? WARNAC': w.ac });
+    return cfg[c] ?? null;
+  });
+  const s = () => useDev.getState();
+  useDev.setState({ idn: { model: 'XDM1041', serial: 'T', fw: '0.23.10' }, tc: null, voltWarn: null });
+  remote('dmm', { func: 'VDC' }, true);
+  await link.open(dev.port);
+  runLoop('dmm', dmmLoop);
+  await until(() => s().voltWarn !== null, '0.23.10: the warning settings are read', 4000);
+  assert.deepEqual(s().voltWarn, { on: true, dc: 24, ac: 30 });
+  Object.assign(w, { on: '0,"Off"', dc: '48' }); // changed on the meter's keys
+  await until(() => s().voltWarn?.on === false && s().voltWarn?.dc === 48, 'a change on the meter is followed', 4000);
+  w.dc = '-113,"Undefined header"';
+  await until(() => s().voltWarn === null, 'an unreadable setting: the fixed thresholds', 4000);
+  await stopLoop();
+  await link.close();
+  await freshDmm();
+}
+
+// --- the Test workspace: one row per part against the reference in force, judged on the shown value (REL
+// too), nothing on Live or another function, a run restarted on return or a link drop, no command of its own,
+// and a running log goes on
+{
+  const m = { id: 2, func: '"RES"', value: 'NAN', status: 6, rel: 0, seq: 500 };
+  const cfg = () => dmmCfg({ 'FUNC?': m.func, 'SYST:DMM:RANG:LIST?': '3,250,2500,25000', 'SYST:DMM:REL?': String(m.rel) });
+  const dev = fakePort((c) => {
+    return c === 'SYST:DMM:RES?' ? `${m.id},${m.value},${m.status},NAN,0,3,1,0,${m.rel},${++m.seq},0` : cfg()[c] ?? null;
+  });
+  const part = (v: string) => Object.assign(m, { value: v, status: 0 });
+  const lift = () => Object.assign(m, { value: 'NAN', status: 6 });
+  const t = () => useDev.getState().test;
+  const readings = async (n: number) => { const at = m.seq; await until(() => m.seq >= at + n, `${n} readings`, Math.max(4000, n * 300)); };
+  clearBatch();
+  setTestRef('RES', { ref: '10k', tol: '1', mode: 'percent' });
+  useDev.setState({ mode: 'dmm', workspace: { dmm: 'test' }, link: 'connected', reading: null, idn: { model: 'ZT703S', serial: 'T', fw: '0.21.19' }, voltWarn: null });
+  await link.open(dev.port);
+  runLoop('dmm', dmmLoop);
+  await until(() => useDev.getState().dmm.func === 'RES', 'the meter is on resistance');
+  startDmmLog();
+
+  part('10020');
+  await until(() => t().captured === 1, 'a settled part is captured');
+  const first = t().rows[0];
+  assert.deepEqual([first.v, first.ref, first.tol, first.verdict, first.dev], [10020, 10000, '1%', 'PASS', 20]);
+  await readings(20);
+  assert.equal(t().captured, 1, 'a part held for 20 readings: one row');
+  setTestRef('RES', { ref: '22k', tol: '1', mode: 'percent' });
+  await readings(3);
+  assert.deepEqual([t().rows[0].ref, t().rows[0].verdict, t().captured], [10000, 'PASS', 1], 'a later edit leaves the row');
+
+  setTestRef('RES', { ref: '10k', tol: '1', mode: 'percent' });
+  lift();
+  await readings(2);
+  part('10400');
+  await until(() => t().captured === 2, 'the next part');
+  assert.deepEqual([t().rows[1].verdict, t().rows[1].dev], ['FAIL', 400]);
+
+  // REL: the shown (relative) value is judged; a REL zero is no part.
+  setTestRef('RES', { ref: '10', tol: '1', mode: 'percent' });
+  Object.assign(m, { rel: 1 });
+  part('0');
+  await readings(6);
+  assert.equal(t().captured, 2, 'REL nulled probes (0): no part');
+  part('10.02');
+  await until(() => t().captured === 3, 'REL: the relative value is a part');
+  assert.deepEqual([t().rows[2].v, t().rows[2].verdict], [10.02, 'PASS'], 'the shown relative value is judged');
+  Object.assign(m, { rel: 0 });
+
+  // Live: nothing captured; back on Test the run starts again (3 readings) and the part counts once.
+  setTestRef('RES', { ref: '10k', tol: '1', mode: 'percent' });
+  lift();
+  await readings(2);
+  useDev.setState({ workspace: { dmm: 'live' } });
+  part('10010');
+  await readings(6);
+  assert.equal(t().captured, 3, 'a part measured on Live is not captured');
+  useDev.setState({ workspace: { dmm: 'test' } });
+  await until(() => t().captured === 4, 'back on Test: captured'); // the run restart itself: check-dmm-test
+  // (before the link drop and the function change below: both end a log, by the logging rules)
+  assert.ok(useDev.getState().logging && dmmRec.length > 40, `the log kept recording through all of it (${dmmRec.length})`);
+
+  // A link drop resets the run: the held part counts again after it.
+  useDev.setState({ link: 'disconnected' });
+  useDev.setState({ link: 'connected' });
+  await until(() => t().captured === 5, 'after a link drop the run starts again');
+
+  // Another function: no row.
+  Object.assign(m, { id: 0, func: '"VOLT"' });
+  part('1.5');
+  await readings(6);
+  assert.equal(t().captured, 5, 'voltage: no row');
+
+  // No command of its own: the same distinct commands on Test as on Live, and the log recorded throughout.
+  Object.assign(m, { id: 2, func: '"RES"' });
+  part('4700');
+  await readings(4);
+  const sentOn = async (ws: 'test' | 'live') => {
+    useDev.setState({ workspace: { dmm: ws } });
+    const at = dev.written.length;
+    await sleep(3200); // past two of the 1.5 s device-side reads (FUNC?, SYST:REM?)
+    return distinct(dev.written.slice(at));
+  };
+  assert.deepEqual(await sentOn('test'), await sentOn('live'), 'Test sends what Live sends');
+
+  await stopLoop();
+  await link.close();
+  useDev.setState({ workspace: {}, link: 'disconnected', idn: null, test: { refs: {}, rows: [], captured: 0, dropped: 0, sound: false, phase: 'none' } });
   await freshDmm();
 }
 

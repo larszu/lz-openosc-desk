@@ -7,7 +7,7 @@ import type { Frame } from '../dsp';
 import * as io from '../io';
 import { interpret, PROTOCOLS } from '../protocol';
 import { packetsCsv } from '../protocol/packetsCsv';
-import { addRecord, emptySession, patternBytes, SESSION_CAP, sessionPackets, totalsText, type SniffSession } from '../protocol/session';
+import { addSessionRecord, emptySession, patternBytes, SESSION_CAP, sessionPackets, totalsText, type SniffSession } from '../protocol/session';
 import type { ProtoId } from '../protocol/types';
 import { useDev } from '../store';
 import { Btn, Select } from '../ui';
@@ -40,7 +40,7 @@ export function Sniff({ decode, baud }: { decode: (rec: Frame[]) => SerialByte[]
         if (!rec.length) continue;
         const now = live.current, span = rec[0].volts.length * rec[0].xinc;
         const packets = interpret(now.proto, now.decode(rec), now.baud);
-        const r = addRecord(s, { at, span, packets }, { cap: SESSION_CAP, pattern: pat ?? undefined });
+        const r = addSessionRecord(s, { at, span, packets }, { cap: SESSION_CAP, pattern: pat ?? undefined });
         s = r.session; setSession(s);
         if (r.hit) { setMsg('Pattern found: sniff stopped on that record.'); break; }
       }

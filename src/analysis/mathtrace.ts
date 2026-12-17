@@ -3,8 +3,8 @@
 // of their own, and the numbers read off any trace. Pure.
 import type { Frame } from '../dsp';
 
-export type MathOp = 'add' | 'sub' | 'mul' | 'div' | 'inv' | 'int' | 'diff';
-export const MATH_OPS: { id: MathOp; label: string; two: boolean }[] = [
+export type MathTraceOp = 'add' | 'sub' | 'mul' | 'div' | 'inv' | 'int' | 'diff';
+export const MATH_OPS: { id: MathTraceOp; label: string; two: boolean }[] = [
   { id: 'add', label: 'CH1 + CH2', two: true }, { id: 'sub', label: 'CH1 − CH2', two: true }, { id: 'mul', label: 'CH1 × CH2', two: true },
   { id: 'div', label: 'CH1 / CH2', two: true }, { id: 'inv', label: 'Invert', two: false }, { id: 'int', label: 'Integrate', two: false }, { id: 'diff', label: 'Differentiate', two: false },
 ];
@@ -13,7 +13,7 @@ type MathTrace = { volts: Float32Array; xinc: number; unit: string };
 
 // a: the first (or only) channel, b: the second; k scales the result (shunt or probe factor, e.g. A/V
 // for power); unitA/unitB are the channel units ('V'), so the result carries the right one.
-export function mathTrace(op: MathOp, a: Frame, b: Frame | null, k = 1, unitA = 'V', unitB = 'V'): MathTrace {
+export function mathTrace(op: MathTraceOp, a: Frame, b: Frame | null, k = 1, unitA = 'V', unitB = 'V'): MathTrace {
   const two = MATH_OPS.find((o) => o.id === op)!.two;
   if (two && !b) throw new Error('This operation needs both channels on');
   const n = two ? Math.min(a.volts.length, b!.volts.length) : a.volts.length, out = new Float32Array(n), dt = a.xinc;

@@ -1,8 +1,11 @@
 // Installable + offline. sw.js only reads the cache; this keeps it equal to what the page just loaded,
 // so superseded hashed assets are dropped on the next online visit.
+import { language, subscribeLanguage } from './i18n';
 import { unsavedData, useDev } from './store';
 
 const CACHE = 'openosc-panel';
+// The chosen language's file: named, as its fetch may finish after `load` (or come with a later pick).
+const languageFile = () => (language() === 'en' ? [] : [new URL(`lang/${language()}.json`, document.baseURI).href]);
 
 async function syncOfflineCache() {
   await navigator.serviceWorker.register('./sw.js');
@@ -10,6 +13,7 @@ async function syncOfflineCache() {
   const urls = new Set([
     new URL('./', location.href).href,
     ...performance.getEntriesByType('resource').map((r) => r.name).filter((u) => u.startsWith(location.origin)),
+    ...languageFile(),
   ]);
   const cache = await caches.open(CACHE);
   await cache.addAll([...urls]);
@@ -37,6 +41,7 @@ async function checkForUpdate() {
 // The single-file download (file://) can't register a SW or fetch './'; the desktop shell (app://) needs none.
 if (import.meta.env.PROD && 'serviceWorker' in navigator && location.protocol !== 'file:' && location.protocol !== 'app:') {
   addEventListener('load', () => void syncOfflineCache().catch(() => {}));
+  subscribeLanguage(() => void caches.open(CACHE).then((c) => c.addAll(languageFile())).catch(() => {}));
   const check = () => void checkForUpdate().catch(() => {});
   setInterval(check, 30 * 60_000);
   document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && check());

@@ -1,8 +1,8 @@
 # OpenOSC Panel
 
-**Your ZOYI ZT703S on OpenOSC firmware, driven from the browser.** Oscilloscope, signal
-generator, Bode plotter and multimeter on a big screen, over one USB cable. No drivers, no
-install, no backend. Your data never leaves your machine.
+**Your ZOYI ZT703S, ZT702S or ZT706S on OpenOSC firmware, driven from the browser.** Oscilloscope, signal
+generator, Bode plotter and multimeter on a big screen, over USB or Wi-Fi, in eight languages. No
+drivers, no install, no backend. Your data never leaves your machine.
 
 [![Build](https://img.shields.io/github/actions/workflow/status/Fyfar/openosc-panel/ci.yml?branch=main&label=build)](https://github.com/Fyfar/openosc-panel/actions/workflows/ci.yml)
 [![Version](https://img.shields.io/github/package-json/v/Fyfar/openosc-panel?label=version&color=3b82f6)](https://github.com/Fyfar/openosc-panel/blob/main/package.json)
@@ -23,7 +23,7 @@ install, no backend. Your data never leaves your machine.
 
 Use the **desktop app** (macOS, Windows, Linux) from the
 [releases](https://github.com/larszu/lz-openosc-desk/releases/latest), or **Chrome, Edge, Opera or
-Firefox 151+** on a desktop. Plug the device in over USB, then pick one:
+Firefox 151+** on a desktop (not Safari) for USB. Plug the device in, then pick one:
 
 1. **Open the [live app](https://fyfar.github.io/openosc-panel/).** Nothing to install. Optional:
    install it from the address bar and it gets its own window and icon, works offline, and
@@ -36,13 +36,27 @@ Firefox 151+** on a desktop. Plug the device in over USB, then pick one:
 
 Then click **Connect device** and choose the meter's serial port.
 
+**Over Wi-Fi** any browser works, Safari and every browser on iPhone and iPad included. You need
+the OpenOSC Wireless Module with **Wi-Fi SCPI** on (*Settings → Wireless Module*). Pick
+**Wi-Fi** in the panel and it opens the panel your module serves,
+[`http://openosc.local/panel/`](http://openosc.local/panel/), which connects over Wi-Fi. One
+wireless client at a time; USB takes priority. A dropped connection comes back by itself, and on
+OpenOSC 0.23.7 or newer the status bar shows the signal level and warns you when it gets weak.
+
+**Over Bluetooth** use Chrome or Edge and **OpenOSC 0.23.20 or newer** on the meter and the Wireless
+Module; older module firmware answers only the first connection after pairing. On iPhone and iPad
+open the [live app](https://fyfar.github.io/openosc-panel/) in the free **Bluefy** browser (Safari has no Bluetooth).
+
+> [!NOTE]
+> Wireless is slower and less precise than USB because of the protocol's limits. Expect roughly
+> 70% of USB's speed, sometimes less, and coarser scope traces and FFT. Bode points are as precise as
+> over USB from OpenOSC 0.23.30. USB still gives the full speed and accuracy the hardware has.
+
 ## Features
 
 ### Multimeter
 
-- **Wi-Fi** (Connect screen): the same session over a WebSocket (ws://host:5026/scpi), for firmware 0.22.5+ with the ESP32-C3 module; checked against a fake socket only. Raw TCP 5025 and BLE are not built yet.
-- **Status poller** (Generator, Arbitrary waveform): a hex telegram becomes a repeating UART table at the chosen baud and frame; for status inquiries only.
-- **Arbitrary waveform** (Generator, firmware 0.22.x): shape or CSV table (2-1024 points on the ZT703S, codes 0-4095), loaded with the output off through SOUR:ARB:DATA; the Output switch plays it.
+- **Status poller** (Generator, Arbitrary workspace): a hex telegram becomes a repeating UART table at the chosen baud and frame; for status inquiries only.
 - **Custom protocols** (Unknown protocol workbench): "Save as protocol" turns the largest telegram group into a versioned JSON definition (sync, fixed length, fields with value names, checksum), kept in localStorage, importable and exportable, and decodes with it.
 - **Agent access (MCP)** is also in the offline view, which marks the tools that need a device.
 - **B4 lens link** is a Protocol panel decoder (length, function, data, checksum frames at 38400); function names stay "unknown" until the Fujinon L10 table is added to `src/protocol/b4lens.ts`.
@@ -63,31 +77,54 @@ Then click **Connect device** and choose the meter's serial port.
   exports them as CSV.
 - **Battery capacity and drain tests**: a DC current log counts the charge in mAh / Ah, by the
   same rule as the meter's own counter.
-- **Thermocouple types B, E, J, N, R, S and T**, besides the meter's own type K: the panel converts
-  the meter's millivolts (NIST ITS-90) with a cold-junction temperature you enter.
-- **Safety reminders**: a red warning above 60 V DC or 30 V AC, and a reminder to move the red lead
-  when you leave the current ranges.
+- **Pass/Fail testing of parts**: check resistors, diodes and capacitors against a reference and a
+  tolerance, with an optional beep. Each part becomes a row, the batch gets its yield and
+  statistics, and the list exports as CSV.
+- **Thermocouple types B, E, J, N, R, S and T**, besides type K. On OpenOSC 0.22.12 or newer the
+  meter converts them itself; on older firmware the panel converts the meter's millivolts
+  (NIST ITS-90) with a cold-junction temperature you enter.
+- **Safety reminders**: a red warning above 60 V DC or 30 V AC (or at the meter's own thresholds on
+  OpenOSC 0.23.7 or newer), and a reminder to move the red lead when you leave the current ranges.
 
 ### Oscilloscope
 
-- The device's own measurements (frequency, Vpp, RMS, duty and more) and the hardware frequency
-  counter on each channel.
+- **Up to 8 readouts of your choice** out of 15 (frequency, Vpp, RMS, duty, pulse widths and more),
+  each with min, max, mean and σ. They come from the device's own measurements, and the hardware
+  frequency counter runs on each channel.
 - **An FFT you can measure on:** peak frequency and level, two markers for differences, and plain
   notes on the panel when a spectrum can't be trusted.
 - **Catch glitches and bad pulses** with Pulse width, Runt and Rise/fall triggers: set the
   polarity, the levels and a time limit like `50us` (OpenOSC 0.21.19 or newer).
-- **Decoded serial data in a table:** turn on the meter's decoder (Analyze → Decoder: UART, RS-232,
-  RS-485, DMX512, I2C, SPI, LIN or CAN), then **Decode** in the panel lists every decoded event with its time,
-  hex, ASCII and error flags. Off by default; while off the panel doesn't ask the meter for anything extra.
-- Export the full capture record as CSV, not just what's on screen.
+- **Protocol decoder:** pick the protocol and its settings in the panel's Decoder workspace (UART,
+  I²C, SPI, CAN and CAN FD, LIN, RS-232, RS-485/422, DMX512, and from OpenOSC 0.23.7 also 1-Wire,
+  Modbus RTU, WS2812, IR and MDIO). Every decoded event lands in a table you can filter (WS2812 LEDs
+  show their number and colour), and you can save the meter's own CSV. Needs OpenOSC 0.22.12 or newer; on older firmware you set the decoder up
+  on the meter and the panel shows its results. The desktop app's **Decoder** tab also sets the decoder up from presets (Sony 9-pin, VISCA, Pelco, TSL, DMX512).
 - **Analyses on the full record:** harmonics with THD, SINAD and ENOB, supply ripple (mean, rms,
   peak-to-peak) and LTC timecode, drop-frame included.
-- **sin(x)/x and persistence:** at fast timebases, with few samples across the screen, draw the
-  band-limited reconstruction between them instead of straight lines; keep earlier traces on screen
-  and let them fade (0.5 s, 2 s or never) to catch rare glitches and jitter. Both are remembered.
+- **Step back through the last 100 frames** while stopped, with readouts and MATH for each, or keep old
+  traces fading on screen with persistence, as on the meter.
+- **Two reference traces:** freeze the trace on screen, or load a CSV you exported earlier, and
+  compare it with the live signal.
+- **Export the full capture record**, not just what's on screen: as CSV, or as a PulseView (.sr)
+  session that opens in PulseView and sigrok-cli as is. A PNG of the screen, with the readouts and
+  cursor values, is one click too.
+- **Peak, HD mean or Auto**, as the meter's *Samples* setting (Acquisition → Samples, OpenOSC 0.23.28 or
+  newer): Peak keeps every glitch, HD mean draws a clean, thin trace of a noisy signal, and Auto picks
+  between them as the meter does. HD mean is best over USB; over Wi-Fi it updates a few times a second.
+- **Guided scope calibration** (More → Scope calibration, OpenOSC 0.23.28 or newer): runs the meter's own
+  gain calibration one channel and range at a time, and its hardware zero, with the error before and after
+  and what the meter has stored for each range.
+- **Smooth fast traces:** when samples are wider apart than a pixel, the trace is drawn with Sinc as
+  on the meter, or Spline or Linear if you prefer (Acquisition → Interpolation).
 - **XY mode:** plot CH2 against CH1 for Lissajous figures, component curves or vector art. Anything with
   two analog outputs can draw on it, like a clock face from an ESP32 driving its two DACs into CH1 and CH2.
-  Dots or lines; needs both channels on and OpenOSC 0.21.9 or newer.
+  Dots or lines; needs both channels on and OpenOSC 0.21.9 or newer. Each axis can show CH1, CH2 or MATH,
+  and hovering (or tapping) the curve reads its values there.
+- **Curve tracer:** one click turns XY into a component tester. With a resistor between CH1 and CH2, the
+  generator sweeps a diode, LED or resistor and the panel plots its current against its voltage, with
+  V ÷ I at any point. The bare generator is enough (about 0–2.6 V on the ZT703S); an external amplifier is
+  optional for larger sweeps. MATH ÷ R also turns CH1−CH2 into a current in Y-T.
 - **Keyboard shortcuts**, so your hands can stay on the probes: Space Run/Stop, S Single, ←/→ time/div,
   ↑/↓ volts/div, 1/2 pick the channel the arrows change. The keyboard icon on the scope lists them.
 
@@ -95,10 +132,16 @@ Then click **Connect device** and choose the meter's serial port.
 
 - **One click sweeps the generator** and re-ranges each channel as the gain changes, so small signals
   in a filter's stopband are still measured properly.
+- **The meter measures each point itself** from OpenOSC 0.23.30, from every sample of the capture:
+  faster over USB (168 points from 100 Hz to 223 kHz in about 45 s), and as precise over Wi-Fi and
+  Bluetooth as over USB.
 - **The same results as the device's own Bode:** peak or notch, both −3 dB corners and the
   bandwidth, gain and phase margin, and the roll-off in dB per decade.
 - **A and B cursors** that snap to measured points and read frequency, gain and phase at each, plus
   the difference between them. Hover for any point, drag to zoom, export every point as CSV.
+- **Impedance analyzer:** with a known resistor in series, the same sweep measures a capacitor, inductor or
+  resistor: |Z| and phase, ESR, C with D or L with Q, and the series resonance. It suggests a better resistor
+  when yours is far off, and shows low losses as limits rather than made-up values.
 - Sets the scope up for the sweep itself, whatever you left it at, and puts your scope and
   generator settings back when it's done, trigger included.
 
@@ -106,6 +149,12 @@ Then click **Connect device** and choose the meter's serial port.
 
 - Type frequencies the way you say them: `10k`, `2.5 MHz`, `500 mHz`.
 - Keeps running while you work in another view.
+- **Arbitrary waveforms (AWG):** build a table from a CSV file, a preset (sinc, exponential decay,
+  staircase, noise, a heartbeat and more) or a scope trace, preview it, upload it and set its sample
+  rate (OpenOSC 0.22.12 or newer, ZT703S and ZT706S).
+- For fun, Heart, Duck and Shark presets draw filled pictures on the scope:
+
+  ![The Duck, Shark and Heart AWG presets drawn on the scope](./images/awg-art.png)
 
 ### Serial decoding and broadcast protocols
 
@@ -206,9 +255,11 @@ Then click **Connect device** and choose the meter's serial port.
 - **No accidental firmware commands.** Outside that dialog the panel refuses firmware upload and
   restart-into-Recovery commands in any spelling, from the console or from a script or AI agent
   driving the panel, so nobody can brick a device by accident.
-- **Four colour themes** for the whole app, charts included: Dark and Carbon, Datasheet and
-  Front Panel. By default the panel follows your system's dark/light setting (Dark or Datasheet)
-  and switches when the system does; pick a theme with the palette button to override it.
+- Dark and light colour themes, and Dark and Carbon, Datasheet and Front Panel for the desktop app. By default the panel follows your system's setting.
+- **Languages:** English, German, Spanish, French, Italian, Russian, Ukrainian and Simplified
+  Chinese (globe button next to the theme button; the browser's language is the default). The text
+  of commands (SCPI), units, file exports and the device-style readouts stay English. The desktop
+  app's own additions (Decoder, Files, Agent access, firmware update, Games) are English only.
 - Install it as an app from the browser's address bar: no installer, and it works offline once
   you've opened it online.
 
@@ -331,15 +382,25 @@ Dies ist ein Fork von OpenOSC Panel (Fyfar) fuer die OpenOSC-Firmware von bve; D
 
 ## What you need
 
-- A **ZOYI ZT703S** with **OpenOSC 0.21.4 or newer** (tested on 0.21.4 to 0.21.19). Older or
-  unrecognised firmware gets a warning before connecting, and features it lacks stay off. The
-  **ZT706S** should work too, but nobody has tried it on real hardware yet. Reports welcome.
-- **OpenOSC 0.21.9 or newer is recommended:** the scope updates about three times faster,
+- A **ZOYI ZT703S** with **OpenOSC 0.21.4 or newer** (tested on 0.21.4 to 0.21.19, 0.22 and
+  0.23). Older or unrecognised firmware gets a warning before connecting, and features it lacks
+  stay off. The **ZT706S** works too: a ZT706S owner reported it working with the panel. Reports
+  welcome.
+- The one-channel **ZT702S / XE-702S** works with the
+  [ZT702S port of OpenOSC](https://github.com/bve/OpenOSC-ZT702S) (0.23.19-702s or newer): one input, a
+  square-only generator (0.1 Hz to 5 MHz) at a fixed logic level of about 3 V, no Bode. What it lacks stays
+  on screen, greyed out, with a tooltip saying why. Tested by a ZT702S owner; reports welcome.
+- **The latest OpenOSC is recommended.** From 0.21.9 the scope updates about three times faster,
   short glitches stay visible on long captures, and the measurements come from the device
-  itself. Older firmware still works, with measurements computed in the browser.
+  itself. 0.22.12 speeds up the scope again and lets you set up the decoder from the panel.
+  0.23.7 adds more decoder protocols and the Wi-Fi signal level. 0.23.28 adds scope calibration and HD
+  mean, 0.23.30 faster and more precise Bode sweeps.
 - On the device: USB on in *Settings → Files & USB*, and performance profile 200/100 (faster
   profiles switch USB off).
-- **Chrome, Edge, Opera or Firefox 151+ on desktop.** Safari and iOS have no Web Serial.
+- **USB:** Chrome, Edge, Opera or Firefox 151+ on desktop. Safari and iOS have no Web Serial.
+- **Wi-Fi:** the Wireless Module and **OpenOSC 0.22.19 or newer** on both the meter and the
+  module. Any browser, phones and tablets included.
+- **Bluetooth:** the Wireless Module and **OpenOSC 0.23.20 or newer** on both. Chrome or Edge.
 
 > [!CAUTION]
 > **The USB port is not isolated.** Probe ground is tied to your computer's ground. Never
@@ -425,8 +486,8 @@ Starting a game from the app would need a firmware change: a one-shot boot flag 
   device. The generator keeps running across the switch.
 - The multimeter recording is kept until you press **Clear data**. At 1.8 million readings
   logging stops: export the CSV, then clear to start a new one.
-- The panel remembers its own view settings between visits: colour theme, scope cursors and open
-  sidebar sections, FFT window/scale/span, the Bode range and points, and the multimeter chart's time
+- The panel remembers its own view settings between visits: colour theme, scope cursors, trace
+  interpolation and open sidebar sections, FFT window/scale/span, the Bode range and points, and the multimeter chart's time
   window and manual Y range. The device's settings stay on the device. The multimeter recording is
   saved too; scope captures and Bode results start fresh.
 - Each online launch loads the latest version. If a new one comes out while the panel is open,
@@ -457,16 +518,31 @@ On GitHub: fork the repo, set *Settings → Pages → Source* to **GitHub Action
 
 ## Contributing
 
-Issues and pull requests are welcome, ZT706S reports most of all. Before sending code, run
+Issues and pull requests are welcome, ZT702S and ZT706S reports most of all. Before sending code, run
 `npm run build`, `npm run check` and `npx fallow`.
 
 ## Support
 
 OpenOSC Panel is free and will stay free. I build it in my spare time, on my own meter. If it
-saved you some time at the bench, or you just want to say thanks, you can buy me a coffee on
-Ko-fi. It's entirely optional and unlocks nothing; a bug report or a ZT706S test helps too.
+saved you some time at the bench, or you just want to say thanks, you can chip in. It's entirely
+optional and unlocks nothing.
 
-[![Support me on Ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/fyfar)
+Ko-fi doesn't work in my country, so these are the options that do:
+
+| Method | How |
+|---|---|
+| PayPal | Send to `github@fyfar.uk` |
+| Card, Apple Pay, Google Pay | [Monobank jar](https://send.monobank.ua/jar/3AkjJ2Sdzm). Any Visa or Mastercard from any bank works. The jar is in Ukrainian hryvnia and your bank converts it: 200 UAH is about $5, 400 UAH about $10, 600 UAH about $15 |
+| USDT | `TJRxeLnhz9HVtbNYGnABvd7nodz2A7381f` on the TRON network (TRC-20 only; other networks will lose the funds) |
+
+If none of these work for you, that's fine. Money isn't the only way to help:
+
+- Tell me what broke. A bug report with your meter model and firmware version is worth more than a coffee.
+- Tell me how it runs on your ZT706S or ZT702S, or on firmware I haven't tested. My bench only has a ZT703S.
+- Tell other owners of these meters that it exists.
+- Send a small pull request: a typo, a doc fix, anything.
+
+Thanks for using it either way.
 
 ## License
 

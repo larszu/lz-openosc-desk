@@ -10,43 +10,55 @@
     "threshold": 0.01
   },
   "health": {
-    // Cognitive 15 is SonarQube's ceiling; `fallow audit` reports only what a change makes worse.
+    // Cognitive 15 is SonarQube's ceiling; at 10–12 it flags protocol state machines and parsers.
     "maxCyclomatic": 15,
     "maxCognitive": 15,
-    "maxUnitSize": 60,
+    "maxUnitSize": 50,
+    // No file over it since the dsp.ts / io/scope.ts splits (largest: views/Dmm.tsx 757, io/scope.ts 726).
+    "maxFileLines": 800,
+    // Check scripts: dead code and duplication still apply; complexity and coupling would describe the tests.
+    "ignore": ["scripts/**"],
     // Pairs with "complexity-crap": "off" (see rules).
     "maxCrap": 1000000,
     "thresholdOverrides": [
       {
         "files": ["src/**/*.tsx"],
         "maxCognitive": 25,
-        "maxUnitSize": 150,
-        "reason": "JSX && and ?: score as cognitive branches; a cohesive view reads as one unit up to ~150 lines"
+        "maxUnitSize": 110,
+        "reason": "JSX && and ?: score as cognitive branches; a cohesive view reads as one unit"
       }
     ]
   },
   "rules": {
-    // Complexity advises; dead code and duplication block (their default severity).
+    // The fork keeps complexity advisory (protocol parsers and decoders are state machines); dead code, duplication and boundaries block.
     "complexity-cyclomatic": "warn",
     "complexity-cognitive": "warn",
+    "complexity-file-lines": "warn",
     // CRAP needs coverage data; this repo has no tests.
     "complexity-crap": "off",
+    "constant-parameters": "warn",
     "prop-drilling": "warn",
     "duplicate-prop-shape": "warn",
     "thin-wrapper": "warn"
   },
-  // Layering: core (device facts, store, waveform maths) knows nothing about SCPI or React;
-  // io (src/io/*, link.ts) never imports UI. First matching zone wins.
+  // Layering: core (device facts, store, waveform maths, i18n) knows nothing about SCPI or React;
+  // io (src/io/*, link.ts, transports.ts) never imports UI. First matching zone wins; every source file needs a zone.
   "boundaries": {
     "zones": [
-      { "name": "io", "patterns": ["src/io/**", "src/link.ts"] },
-      { "name": "core", "patterns": ["src/device.ts", "src/store.ts", "src/dsp.ts", "src/thermocouple.ts", "src/dmmlog.ts", "src/recording.ts", "src/format.ts"] },
-      { "name": "ui", "patterns": ["src/**/*.tsx", "src/views/**"] }
+      { "name": "io", "patterns": ["src/io/**", "src/link.ts", "src/transports.ts"] },
+      { "name": "core", "patterns": ["src/device.ts", "src/store.ts", "src/frame.ts", "src/bodeMath.ts", "src/meas.ts", "src/fft.ts", "src/stats.ts", "src/thermocouple.ts", "src/dmmlog.ts", "src/dmmtest.ts", "src/recording.ts", "src/format.ts", "src/srzip.ts", "src/persist.ts", "src/arb.ts", "src/decoder.ts", "src/scopeCsv.ts", "src/cal.ts", "src/i18n/index.ts", "src/i18n/loader.ts", "src/i18n/loader-inline.ts", "src/analysis/**", "src/protocol/**", "src/decode/**", "src/firmware/**", "src/games/**", "src/dmmcheck.ts", "src/dsp.ts", "src/examples.ts", "src/files.ts", "src/hookup.ts", "src/offline.ts", "src/panel.ts", "src/report.ts", "src/zoom.ts"] },
+      { "name": "agent", "patterns": ["src/mcp/**"] },
+      { "name": "ui", "patterns": ["src/**/*.tsx", "src/views/**", "src/prefs.ts", "src/theme.ts", "src/pwa.ts", "src/i18n/use.ts"] }
     ],
     "rules": [
-      { "from": "ui", "allow": ["ui", "io", "core"] },
+      { "from": "ui", "allow": ["ui", "io", "core", "agent"] },
       { "from": "io", "allow": ["io", "core"] },
+      { "from": "agent", "allow": ["agent", "io", "core"] },
       { "from": "core", "allow": ["core"] }
-    ]
+    ],
+    "coverage": {
+      "requireAllFiles": true,
+      "allowUnmatched": ["index.html", "src/index.css", "src/*.d.ts", "src/i18n/lang/**", "scripts/**", "vite.config.ts", "vite.mcp.config.ts", "electron/**", "electron-builder.cjs", "public/**"]
+    }
   }
 }

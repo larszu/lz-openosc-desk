@@ -1,17 +1,28 @@
 // Self-check for the pure logic: typed frequency, DMM scaling, Bode maths/plan/restore,
 // scope measurements and generator command order. Run: `npm run check`.
-import assert from 'node:assert/strict';
+import { assert, near, passed } from './assert.mts';
 import { readdirSync, readFileSync } from 'node:fs';
-import { bodeEta, bodePlan, bodeRangeError, bodeSlow, bodeSweepPlan, decidesHigh, dmmFormatter, dmmLimits, dmmScale, hazard, fwAtLeast, fwHas, genMaxHz, interleaveBlockers, probesFor, scaleFor, VDIV_MV, type TrigType } from '../src/device.ts';
-import { dmmRangeText, dmmValueText, fmtCharge, fmtStable, type DmmFormat, parseHz, parseSI, startsFreqEntry } from '../src/format.ts';
-import { addMeas, addStat, approxFreq, bodeResults, emptyStats, FFT_WINDOWS, fftNotes, fftSpanHz, bodeTone, findPeak, histogram, spanAtLeast, unwrapPhase, measure, peakIn, peakNear, spectrum, spectrumOf, stdDev, yFloor, windowExtent, heldIdx, xyAxis, xyPair, type FftWindow, type Frame, type MeasStat } from '../src/dsp.ts';
-import { parseDecCsv, parseDecRes, parseFrame, parseMeas, screenWindow, trigDiff } from '../src/io/scope.ts';
-import { pointCmds, rerange, scopeRestore, sweepScope } from '../src/io/bode.ts';
+import { angleWidth, servoDuty, servoWidth, widthAngle, arbBlocker, genHalvesScope, SQUARE_ONLY, bodeEta, bodePlan, capsData, capsModel, nextSignal, rssiOf, signalText, signalWarning, SIGNAL_NONE, bodeRangeError, bodeSlow, bodeSweepPlan, decidesHigh, dmmFormatter, dmmLimits, dmmScale, hazard, fwAtLeast, fwHas, genMaxHz, interleaveBlockers, probesFor, scaleFor, shownWorkspace, TIMEBASES, VDIV_MV, WORKSPACES, MODELS, ONE_INPUT, oneInput, SHAPES, type TrigType } from '../src/device.ts';
+import { decDiff, parseDecCsv, parseDecRes } from '../src/io/decoder.ts';
+import { DEC_DEFAULTS, DEC_FIELDS, DEC_PROTOCOLS, decArg, decFields, decMatch, decOptions, decProtocols, decReadFields, decRefusal, decValue, sbusChannels, ws2812Led } from '../src/decoder.ts';
+import { dmmRangeText, dmmValueText, fmtCharge, fmtStable, fmtTime, type DmmFormat, parseHz, parseSI, startsFreqEntry } from '../src/format.ts';
+import { addMeas, approxFreq, measure, phaseDelay, type MeasStat } from '../src/meas.ts';
+import { addStat, emptyStats, histogram, spanAtLeast, stdDev, windowExtent, heldIdx } from '../src/stats.ts';
+import { harmonics, FFT_WINDOWS, fftNotes, fftSpanHz, findPeak, peakIn, peakNear, spectrum, spectrumOf, type FftWindow, type Thd } from '../src/fft.ts';
+import { AutoChoice, autoInputs, shownAs, pointTime, triggered, mathFrame, mathScaleNear, MATH_SCALES, mathUnit, interpAt, trigShift, INTERPS, xyAxis, xyPair, xySource, meanNear, xyRatio, type Frame } from '../src/frame.ts';
+import { bodeResults, impedance, rHint, zResonance, bodeTone, unwrapPhase, type ZPt } from '../src/bodeMath.ts';
+import { refsFromCsv, scopeCsv } from '../src/scopeCsv.ts';
+import { loadRefCsv, scopeData } from '../src/io/scopeData.ts';
+import { parseFrame, parseMeas } from '../src/io/scope.ts';
+import { scopeDiff, trigDiff } from '../src/io/scopeSettings.ts';
+import { screenWindow } from '../src/io/scopeZoom.ts';
+import { genRestore, parseTone, pointCmds, frameSpan, rerange, scopeRestore, sweepScope, toneSpans } from '../src/io/bode.ts';
 import { dmmDiff } from '../src/io/dmm.ts';
-import { genDiff } from '../src/io/gen.ts';
-import { initialTheme, resolveTheme, THEMES, unsavedData, useDev } from '../src/store.ts';
-import { parsePrefs } from '../src/prefs.ts';
-import { fadeKeep, SINC_MIN_PX, sincColumns } from '../src/views/scopeDisplay.ts';
+import { curveTracePlan, genDiff, parseGen } from '../src/io/gen.ts';
+import { arbBlock, codesOf, fromTrace, parseArbCsv, PRESETS, presetTable, rateError } from '../src/arb.ts';
+import { initialTheme, mathBlocker, resolveTheme, THEMES, unsavedData, useDev } from '../src/store.ts';
+import { loadPrefs, parsePrefs } from '../src/prefs.ts';
+import { setSound, setTestRef } from '../src/dmmtest.ts';
 import { decimate, flushPlan, Recording, REC_MAX } from '../src/recording.ts';
 import { csvBaud, decodeStreams, eventBytes, lineRoles, parseDecodeCsv, parseDecodeResult, saveState } from '../src/decode/devcsv.ts';
 import { dmxBreaks, dmxTiming, pairLevels, phyCheck, phyValue, serialLine, type PhyRow } from '../src/decode/phy.ts';
@@ -22,13 +33,12 @@ import type { Packet, PacketKind, ProtoId } from '../src/protocol/types.ts';
 import { HOOKUPS, HOOKUP_WARNING } from '../src/hookup.ts';
 import { addPart, dBm, dBu, dBV, emptyBins, inLimits, parseSi, sortPart, tolLimits } from '../src/dmmcheck.ts';
 import { buildReport, esc } from '../src/report.ts';
-import { addRecord, emptySession, patternBytes, totalsText } from '../src/protocol/session.ts';
+import { addSessionRecord, emptySession, patternBytes, totalsText } from '../src/protocol/session.ts';
 import { detectEdges, edgeLatency, latencyCsv, latencyHistogram } from '../src/analysis/edgelatency.ts';
 import { mathTrace, traceStats } from '../src/analysis/mathtrace.ts';
 import { alignRef, checkLimits, diffTrace, maskCheck, runAdd, runEmpty, runSigma, tallyAdd } from '../src/analysis/reference.ts';
 import { parseB4Lens, percent16 } from '../src/protocol/b4lens.ts';
 import { CUSTOM_FORMAT, draftFromCluster, parseCustom, validateDef, type CustomDef } from '../src/protocol/custom.ts';
-import { awgBlock, checkCodes, isAwgBlock, loadPlan, parseCsv, rateFor, repeatHz, shapeCodes } from '../src/awg.ts';
 import { pollerTable, uartBits } from '../src/protocol/poller.ts';
 import { packetsCsv } from '../src/protocol/packetsCsv.ts';
 import { dmxSlots, parseDmx } from '../src/protocol/dmx.ts';
@@ -74,12 +84,12 @@ import { viscaState } from '../src/protocol/viscastate.ts';
 import { pelcoState, type PelcoAddrState } from '../src/protocol/pelcostate.ts';
 import { rdmParam, rdmResponders } from '../src/protocol/rdmparam.ts';
 import { viscaTiming, viscaTimingBad, viscaTimingLine } from '../src/protocol/viscatiming.ts';
-import { dubAnswer, rdmMessage, uidBytes } from './rdm-frames.mts';
+import { dubAnswer, h2, rdmMessage, uidBytes } from './rdm-frames.mts';
 import { rdmTiming, rdmTimingBad, rdmTimingLine, RDM_TIMEOUT_S, type RdmTiming } from '../src/protocol/rdmtiming.ts';
 import { PANAPTZ_LINE, parsePanaPtz } from '../src/protocol/panaptz.ts';
 import { panaPtzState } from '../src/protocol/panaptzstate.ts';
 import { PANAPTZ_REPLY_S, panaPtzTiming, panaTimingBad, panaTimingLine } from '../src/protocol/panaptztiming.ts';
-import { HARMONIC_NOTE, harmonics, minPeriods } from '../src/analysis/harmonics.ts';
+import { HARMONIC_NOTE, harmonicTable, minPeriods } from '../src/analysis/harmonics.ts';
 import { decodeLtc, LTC_NOTE } from '../src/analysis/ltc.ts';
 import { ripple, RIPPLE_AC_HINT } from '../src/analysis/ripple.ts';
 import { assess, BOARD_IDS, crc32, defaultRelease, deviceName, errCode, expectedSha, parseImage, parseShaBlock, parseUplEnd, pickAsset, runsImage, sha256Hex, updatePath, uploadLine, uploadPlan, uplError, type Release } from '../src/firmware/image.ts';
@@ -87,15 +97,11 @@ import { CHANNEL_KEY, CHANNELS, channelReleases, defaultFor, installedBuild, ins
 import { allowedUrl, REPOS, repoOf, RETROGO_REPOS, retroGoRepoOf } from '../electron/firmware-repos.cjs';
 import { catQuery, dataQuery, delCmd, fileKind, fmtBytes, nextStart, parseCatalog, parseDeviceScopeCsv, parseSessionCsv, skippedName, type Catalog } from '../src/files.ts';
 import { BIOS, biosCheck, CORE_MAX, CORES, coresFor, destPath, expectedCoreSha, libraryStatus, parseShaSums, retroGoImageName, romFiles, romProblems, ROM_MAX, safeGameName, loadRetroGo, parseRetroGoTag, pickBuild, retroGoBuilds, retroGoState, saveRetroGo } from '../src/games/library.ts';
-import { argText, asProtocol, choiceEdits, choiceOf, choiceProtocol, DEC_CHOICES, DEC_DEFAULTS, FIELDS, RS422_HINT, parseFieldInput, parseSetupReplies, PRESETS, presetEdits, presetForProtocol, probeSupports, SETUP_ARGS, setupCommands, setupError, setupFromArgs, setupQueries, shownFields, validateSetup, type DecSettings } from '../src/decode/setup.ts';
+import { argText, asProtocol, choiceEdits, choiceOf, choiceProtocol, DEC_CHOICES, SETUP_DEFAULTS, FIELDS, RS422_HINT, parseFieldInput, parseSetupReplies, SETUP_PRESETS, presetEdits, presetForProtocol, probeSupports, SETUP_ARGS, setupCommands, setupError, setupFromArgs, setupQueries, shownFields, validateSetup, type DecSettings } from '../src/decode/setup.ts';
 import { junctionWindow, tcCelsius, tcEmf, tcOf } from '../src/thermocouple.ts';
 import { measuredAs } from '../src/dmmlog.ts';
-
-let checks = 0;
-const near = (got: number, want: number, tol: number, what: string) => {
-  assert.ok(Math.abs(got - want) <= tol, `${what}: got ${got}, want ${want} ± ${tol}`);
-  checks++;
-};
+import { addRecord, clearPersistence, colourize, newPersistence, PERSIST_COLS, PERSIST_ROWS } from '../src/persist.ts';
+import { dragPatch, plotHandles } from '../src/views/plotHandles.ts';
 
 // --- parseHz: k/K kilo, m milli, M mega; junk is null --------------------------------------
 for (const [text, hz] of [
@@ -103,17 +109,15 @@ for (const [text, hz] of [
   ['1.0000 kHz', 1e3], ['.5k', 500], ['50', 50], ['1.2.3', null], ['abc', null], ['', null], ['0', null], ['-5', null],
 ] as const) {
   assert.equal(parseHz(text), hz, `parseHz("${text}")`);
-  checks++;
 }
 
 // --- parseSI: the one notation for typed numbers; unit optional, any case; m milli, M mega -----
 for (const [text, unit, v] of [
   ['50us', 's', 50e-6], ['50 µs', 's', 50e-6], ['50 μs', 's', 50e-6], ['1.2ms', 's', 0.0012], ['2e-6', 's', 2e-6],
   ['1 S', 's', 1], ['5 m', 's', 0.005], ['3Ms', 's', 3e6], ['-1.5 V', 'V', -1.5], ['1G', 'Hz', 1e9], ['7 ns', 's', 7e-9],
-  ['5 Hz', 's', null], ['5 ss', 's', null], ['5 x', 's', null], ['us', 's', null], ['1e', 's', null], ['5 constructor', 's', null],
+  ['38.4k', '', 38400], ['2M', '', 2e6], ['5 Hz', 's', null], ['5 ss', 's', null], ['5 x', 's', null], ['us', 's', null], ['1e', 's', null], ['5 constructor', 's', null],
 ] as const) {
   assert.equal(parseSI(text, unit), v, `parseSI("${text}", ${unit})`);
-  checks++;
 }
 
 // --- startsFreqEntry: a digit or "." typed on the Generator view goes to the frequency field;
@@ -124,7 +128,6 @@ for (const [key, mods, starts] of [
   ['1', { ctrlKey: true }, false], ['1', { metaKey: true }, false], ['1', { altKey: true }, false],
 ] as const) {
   assert.equal(startsFreqEntry({ key, ctrlKey: false, metaKey: false, altKey: false, ...mods }), starts, `startsFreqEntry("${key}", ${JSON.stringify(mods)})`);
-  checks++;
 }
 
 // --- scaleFor: every range of the meter, unit and decimals as its screen shows them (OpenOSC
@@ -142,7 +145,6 @@ for (const [base, ranges] of [
     const s = scaleFor(ref, base);
     assert.deepEqual([s.unit, s.dp], [unit, dp], `scaleFor(${ref}, ${base})`);
     near(s.lsd, s.div * 10 ** -dp, 1e-18, `scaleFor(${ref}, ${base}).lsd`);
-    checks++;
   }
 }
 
@@ -154,11 +156,9 @@ for (const [func, rangeMax, unit, dp] of [
   const s = dmmScale(func, rangeMax);
   assert.deepEqual([s.unit, s.dp], [unit, dp], `dmmScale(${func}, ${rangeMax})`);
   near(s.lsd, s.div * 10 ** -dp, 1e-18, `dmmScale(${func}, ${rangeMax}).lsd`);
-  checks++;
 }
 
 assert.deepEqual([dmmScale('TEMP', undefined, true).unit, dmmScale('DIOD', undefined, true).unit], ['°F', 'V'], 'only temperature follows °F');
-checks++;
 
 // --- DMM running stats: match a full rescan, counts keyed by display count -----------------
 {
@@ -169,7 +169,6 @@ checks++;
   near(st.mean, mean, 1e-12, 'stats mean');
   near(stdDev(st), Math.sqrt(vals.reduce((a, v) => a + (v - mean) ** 2, 0) / vals.length), 1e-12, 'stats σ (population)');
   assert.deepEqual([st.n, st.min, st.max, st.counts.size], [6, 1.2344, 1.2391, 4], 'stats n/min/max/distinct');
-  checks++;
   // 1.2345 ×3 is the centre, ±10 bins shown; 1.2391 is 46 counts out, still inside ±100.
   const bins = histogram(st.counts, lsd);
   const at = (v: number) => bins.find((b) => Math.round(b.value / lsd) === Math.round(v / lsd));
@@ -180,7 +179,6 @@ checks++;
   assert.deepEqual([wide.at(-1)?.kind, wide.at(-1)?.count, wide.length], ['over', 1, bins.length + 1], 'histogram over-range bin');
   near(wide.at(-1)!.value - wide.at(-2)!.value, lsd, 1e-12, 'over bin sits one step past the window (unique ordinal x)');
   assert.equal(histogram(new Map(), lsd, 5).length, 21, 'empty histogram frames the live value');
-  checks += 4;
 }
 
 // --- dmmDiff cold junction: a value selects Manual on the meter; NONE (back to DC mV) is never sent
@@ -188,7 +186,6 @@ checks++;
   const base = useDev.getState().dmm;
   assert.deepEqual(dmmDiff({ ...base, func: 'TEMP', cj: null }, { ...base, func: 'TEMP', cj: 21.5 }), ['SYST:DMM:TEMP:CJUN 21.5'], 'cj set');
   assert.deepEqual(dmmDiff({ ...base, func: 'TEMP', cj: 21.5 }, { ...base, func: 'TEMP', cj: null }), [], 'cj cleared sends nothing');
-  checks += 2;
 }
 
 // --- 0.22 level thermocouple type: before CONF:TEMP (the first reading is of that type), never below the level
@@ -199,7 +196,6 @@ checks++;
   assert.deepEqual(dmmDiff(base, { ...base, func: 'TEMP', tcType: 'J' }, false), ['CONF:TEMP'], 'below the level: never TYPE');
   assert.deepEqual(['K', 'j', ' N\n', 'X', 'NAN', undefined].map(tcOf), [null, 'J', 'N', undefined, undefined, undefined], 'TYPE? replies');
   assert.deepEqual((['K', 'B', 'J', 'T'] as const).map(junctionWindow), [null, [0, 100], [-40, 100], [-40, 100]], 'junction windows (SCPI_DESKTOP.md)');
-  checks += 5;
 }
 
 // --- DMM value text: release firmware keeps the range's prefix; the 0.22 level gives each R/C value its own
@@ -220,7 +216,6 @@ checks++;
   assert.deepEqual(
     [dmmFormatter('0.22.12', 'RES'), dmmFormatter('0.22.12', 'CAP'), dmmFormatter('0.22.12', 'CONT'), dmmFormatter('0.22.11', 'RES'), dmmFormatter(undefined, 'CAP')],
     [dmmValueText, dmmValueText, dmmRangeText, dmmRangeText, dmmRangeText], 'per value only for R and C on the 0.22 level');
-  checks += 11;
 }
 
 // --- measuredAs: the panel's type other than K is DC mV below the 0.22 level, the meter's TEMP on it; the
@@ -229,7 +224,6 @@ assert.deepEqual(
   [measuredAs('MVDC', 'J', false), measuredAs('TEMP', 'J', false), measuredAs('TEMP', 'J', true), measuredAs('MVDC', 'J', true), measuredAs('TEMP', null, true)],
   [{ func: 'TEMP', tc: 'J' }, { func: 'TEMP', tc: null }, { func: 'TEMP', tc: 'J' }, { func: 'MVDC', tc: null }, { func: 'TEMP', tc: null }],
 );
-checks++;
 
 // --- heldIdx: the point a stepped line draws under the cursor, not the nearest one ---------------
 {
@@ -241,16 +235,6 @@ checks++;
   assert.equal(heldIdx(t, 4, 30), 4, 'on the last point');
   assert.equal(heldIdx(t, 0, -1), null, 'before the line starts');
   assert.equal(heldIdx(t, 4, 31), null, 'past its end');
-  checks += 7;
-}
-
-// --- yFloor: ±20-count floor on a steady reading, real spread kept as is --------------------
-{
-  const [lo, hi] = yFloor(1.2345, 1.2346, 1e-4);
-  near(hi - lo, 40e-4, 1e-12, 'yFloor on a steady reading');
-  assert.deepEqual(yFloor(0, 1, 1e-4), [0, 1], 'yFloor keeps a real spread');
-  assert.deepEqual(yFloor(Infinity, -Infinity, 1e-4), [-20e-4, 20e-4], 'yFloor with no data');
-  checks += 3;
 }
 
 // --- windowExtent: what a stepped trend draws inside the window, including the value held into it ---
@@ -261,7 +245,6 @@ checks++;
   assert.deepEqual(windowExtent(t, v, -5, 0.5), [5, 5], 'later readings are outside');
   assert.deepEqual(windowExtent([0, 1, 1], [5, 5, null], 10, 20), [Infinity, -Infinity], 'a gap holds nothing');
   assert.deepEqual(windowExtent([], [], 0, 1), [Infinity, -Infinity], 'no data');
-  checks += 5;
 }
 
 // --- bodePlan: log-spaced, both ends included ---------------------------------------------
@@ -282,7 +265,29 @@ checks++;
   assert.match(bodeRangeError(5000, 1000)!, /must be below Stop/, 'Start above Stop');
   assert.match(bodeRangeError(1000, 1000)!, /must be below Stop/, 'Start equal to Stop');
   assert.match(bodeRangeError(40_000, 40_300)!, /1 % above Start: 40\.400 kHz/, 'under 1 %');
-  checks += 7;
+}
+
+// --- WAV:TONE? (bve#614): the meter's reply, its gate and the range it asks for -----------------------
+{
+  // replies from a ZT703S on 0.23.31 (RC band-pass, owner bench 0.50.0)
+  const ok = parseTone('17356,-2.36807156e+1,-7.99584427e+1,3.77423239e+0,0,4.42587398e+1,2.20449941e+1')!;
+  assert.deepEqual([ok.seq, +ok.db.toFixed(3), +ok.ph.toFixed(3), ok.flags], [17356, -23.681, -79.958, 0]);
+  const weak = parseTone('17278,-5.45240517e+1,NAN,3.74683881e+0,8,4.5787028e+1,2.70682424e+1')!;
+  assert.ok(weak.flags === 8 && Number.isNaN(weak.ph) && Number.isFinite(weak.db), 'flag 8: gain kept, phase NAN');
+  assert.equal(parseTone('NAN'), null, 'no record in time: not a reply');
+  const caps = 'MODEL=ZT703S,FW=0.23.31,CHAN=2,REC=524288,GEN=DAC,DMM=25000,INTL=SEL,PAR=1,UPL=1,INST=1,DATA=WAVE;ENV;VIEW;MEAS;SPEC;BODE;DEC;CONT;MENU;LOOKS;BODECTL;TONE,CAL=ZERO;GAIN;INT';
+  assert.deepEqual([capsData(caps, 'TONE'), capsData(caps, 'TON'), capsData(caps.replace(';TONE', ''), 'TONE'), capsData('', 'TONE')], [true, false, false, false]);
+  // 25 codes a division at 1 V/div: 12.5 codes peak = 1 div p-p, under 1.5 → one range finer; flag 2 → coarser
+  const tone = { seq: 1, db: -6, ph: -45, flags: 0, peaks: [50, 12.5] };
+  assert.deepEqual(rerange(toneSpans(tone, [1, 1], 25), [1, 1], [1, 1]), [1, 0.5]);
+  assert.deepEqual(rerange(toneSpans({ ...tone, flags: 2, peaks: [50, 125] }, [1, 1], 25), [1, 1], [1, 1]), [1, 2], 'CH2 clip flag');
+  assert.deepEqual(rerange(toneSpans({ ...tone, peaks: [NaN, NaN] }, [1, 1], 25), [1, 1], [1, 1]), [1, 1], 'no peaks: no range change');
+  // the tone estimate follows the bench (USB 1 Hz 17.7 s, 13 Hz 1.72 s) and is shorter than the record reads'
+  near(bodeEta([1], 'ZT703S', 'usb', true), 17.7, 0.5, '1 Hz tone point');
+  near(bodeEta([13], 'ZT703S', 'usb', true), 1.72, 0.1, '13 Hz tone point');
+  const low = bodePlan(1, 100_000, 10);
+  assert.ok(bodeEta(low, 'ZT703S', 'usb', true) < bodeEta(low, 'ZT703S'), 'tone sweep estimated faster than records');
+  near(bodeEta(bodePlan(100, 223_214, 50), 'ZT703S', 'usb', true), 45, 45 * 0.3, 'owner bench: 100 Hz–223 kHz at 50 a decade took ~45 s');
 }
 
 // --- bodeSweepPlan: Custom spreads a total, Presets keep points a decade, Stop capped -------
@@ -294,7 +299,6 @@ checks++;
   near(c[0], 38_000, 1e-9, 'custom start');
   near(c.at(-1)!, 76_000, 1e-6, 'custom stop');
   near(bodeSweepPlan({ ...b, custom: true }, 50_000).at(-1)!, 50_000, 1e-6, 'Stop capped at the ceiling');
-  checks += 5;
 }
 
 const frame = (ch: 0 | 1, n: number, xinc: number, fn: (t: number) => number): Frame =>
@@ -306,7 +310,13 @@ const frame = (ch: 0 | 1, n: number, xinc: number, fn: (t: number) => number): F
   assert.ok(slow > eta / 2, `points below 10 Hz dominate: ${slow} of ${eta} s`);
   assert.ok(bodeEta(bodePlan(1000, 100_000, 10), 'ZT703S') < 120, 'a 1 kHz–100 kHz sweep stays under 2 min');
   assert.ok(bodeEta([1000], 'ZT706S') > bodeEta([1000], 'ZT703S'), 'ZT706S waits for its module');
-  checks += 3;
+  // Wi-Fi, 0.22.20, ZT703S (2048-sample points): measured sweeps within 15 %.
+  const wifi = (plan: number[], s: number, what: string) => near(bodeEta(plan, 'ZT703S', 'wifi') / s, 1, 0.15, `Wi-Fi ETA, ${what} (${s} s)`);
+  wifi(bodeSweepPlan({ start: 100, stop: 223_214, custom: false, ppd: 50, count: 0 }, 223_214), 49, '100 Hz–223 kHz, 50 a decade');
+  wifi(bodeSweepPlan({ start: 10, stop: 223_214, custom: false, ppd: 10, count: 0 }, 223_214), 19.2, '10 Hz–223 kHz, 10 a decade');
+  wifi([1, 2, 4, 8], 34.4, '1, 2, 4, 8 Hz');
+  wifi(bodeSweepPlan({ start: 30_000, stop: 66_000, custom: true, ppd: 10, count: 50 }, 223_214), 14.8, '30–66 kHz, 50 points');
+  assert.equal(bodeEta([1000], 'ZT703S', 'ble'), bodeEta([1000], 'ZT703S', 'wifi'), 'Bluetooth as Wi-Fi');
 }
 
 // --- bodeSlow: the plan's 10 Hz point is slow, the next ones up aren't -------------------
@@ -315,7 +325,6 @@ const frame = (ch: 0 | 1, n: number, xinc: number, fn: (t: number) => number): F
   assert.ok(p10[10] > 10 && bodeSlow(p10[10]), `the 10 Hz point (${p10[10]}) is slow`);
   assert.ok(!bodeSlow(p10[11]) && !bodeSlow(p50[51]), `${p10[11]} and ${p50[51]} Hz are not slow`);
   assert.ok(bodeSlow(1), '1 Hz is slow');
-  checks += 3;
 }
 
 // --- bodeResults: the meter's rules, on responses whose answers are known in closed form ----
@@ -383,7 +392,67 @@ const frame = (ch: 0 | 1, n: number, xinc: number, fn: (t: number) => number): F
   const rcDb = (f: number) => -10 * Math.log10(1 + (f / 1000) ** 2);
   near(bodeResults(lp(1000)).slope!, rcDb(100_000) - rcDb(10_000), 0.05, 'roll-off to 100 kHz');
   near(bodeResults(sweep(bodePlan(10, 2000, 10), rcDb, () => 0)).slope!, rcDb(2000) - rcDb(200), 0.05, 'roll-off ending at 2 kHz');
-  checks += 17;
+}
+
+// --- impedance: Z = R·H/(1 − H) recovers a known part; series model, the reliable range, the resonance -----
+{
+  // The point the sweep would store for part Z (re + j·im) behind R: H = Z / (R + Z).
+  const pt = (f: number, re: number, im: number, r: number) => {
+    const dr = r + re, d2 = dr * dr + im * im, hr = (re * dr + im * im) / d2, hi = (im * dr - re * im) / d2;
+    return { f, db: 20 * Math.log10(Math.hypot(hr, hi)), ph: (Math.atan2(hi, hr) * 180) / Math.PI };
+  };
+  const w = (f: number) => 2 * Math.PI * f;
+  const c1 = impedance(pt(1592, 0, -1 / (w(1592) * 1e-6), 100), 100);
+  near(c1.z, 100, 0.1, '1 µF at 1592 Hz: |Z|');
+  near(c1.th, -90, 0.01, '1 µF: phase');
+  near(c1.c, 1e-6, 1e-9, '1 µF: C');
+  assert.ok(Number.isNaN(c1.l) && c1.ok, '1 µF: no L, reliable');
+  const esr = impedance(pt(1592, 0.5, -100, 100), 100);
+  near(esr.rs, 0.5, 1e-6, 'ESR 0.5 Ω');
+  near(1 / esr.q, 0.005, 1e-6, 'D 0.005');
+  const ind = impedance(pt(10_000, 2, w(10_000) * 1e-3, 10), 10);
+  near(ind.l, 1e-3, 1e-7, '1 mH at 10 kHz: L');
+  near(ind.q, (w(10_000) * 1e-3) / 2, 0.01, '1 mH + 2 Ω: Q');
+  assert.ok(Number.isNaN(ind.c), 'inductive: no C');
+  const res = impedance(pt(1000, 100, 0, 100), 100);
+  assert.ok(Math.abs(res.z - 100) < 1e-6 && Math.abs(res.th) < 1e-6, `100 Ω behind 100 Ω: ${res.z} Ω ${res.th}°`);
+  assert.equal(impedance(pt(1000, 10_000, 0, 10), 10).ok, false, '10 kΩ behind 10 Ω: over 10 R, unreliable');
+  assert.equal(impedance({ f: 1000, db: -45, ph: 0 }, 100).ok, false, 'a −45 dB point is unreliable');
+  // Series RLC: 1 µF, 1 mH, 0.3 Ω → 5033 Hz, |Z| = 0.3 Ω there.
+  const fs = bodePlan(100, 100_000, 50), zs = fs.map((f) => impedance(pt(f, 0.3, w(f) * 1e-3 - 1 / (w(f) * 1e-6), 10), 10));
+  const sr = zResonance(zs), f0 = 1 / (2 * Math.PI * Math.sqrt(1e-9));
+  assert.ok(sr && Math.abs(sr.f / f0 - 1) < 0.01, `series RLC resonance ${sr?.f} vs ${f0}`);
+  assert.ok(sr && Math.abs(sr.z - 0.3) < 1e-3, `|Z| at resonance is R (${sr?.z})`);
+  assert.equal(zResonance(fs.map((f) => impedance(pt(f, 0.1, -1 / (w(f) * 1e-6), 100), 100))), null, 'a capacitor alone: no crossing');
+  const at = (f: number, x: number) => ({ f, x, rs: 2 }) as ZPt;
+  assert.deepEqual(zResonance([at(1e3, -1), at(2e3, 0)]), { f: 2e3, z: 2 }, 'X = 0 on the last point is the resonance');
+
+  // Loss floor |x|·(tan 1° + 2 %·|x|/r): good L, unresolvable ESR, a point still `ok`.
+  const coil = impedance(pt(10_000, -1, 371, 371), 371);
+  assert.ok(coil.ok && !coil.lossOk, 'coil behind 371 Ω: reliable |Z|, loss under the floor');
+  near(coil.floor, 13.9, 0.05, 'coil behind 371 Ω: floor');
+  const far = impedance(pt(10_000, 40, 371, 10), 10);
+  assert.ok(!far.lossOk, '40 Ω ESR read behind 10 Ω: under the floor');
+  near(far.floor, 282, 0.5, 'coil behind 10 Ω: floor');
+  const cap = impedance(pt(1592, 5, -100, 100), 100);
+  assert.ok(cap.lossOk, '5 − j100 behind 100 Ω: loss resolved');
+  near(cap.floor, 3.75, 0.01, '5 − j100 behind 100 Ω: floor');
+  // The bound holds inside the window: at 5 R, CH2 0.16 dB low and 1° late move a 2 Ω ESR by less than the floor
+  // (at the 10 R edge, both errors at their worst, it is ~at the floor: an "about", not a guarantee).
+  const p0 = pt(10_000, 2, 500, 100), skewed = impedance({ ...p0, db: p0.db - 0.16, ph: p0.ph - 1 }, 100);
+  assert.ok(skewed.ok && Math.abs(skewed.rs - 2) > 10 && Math.abs(skewed.rs - 2) < skewed.floor, `5 R, 0.16 dB + 1°: rs ${skewed.rs} within floor ${skewed.floor}`);
+  // Past the window the floor fails (2 % low at 37 R: ESR 2 → ~174 Ω, floor ~113 Ω), so the point claims no loss.
+  const p1 = pt(10_000, 2, 371, 10), past = impedance({ ...p1, db: p1.db + 20 * Math.log10(0.98) }, 10);
+  assert.ok(past.rs > past.floor && !past.lossOk, `37 R: rs ${past.rs} over floor ${past.floor}, yet no loss claimed`);
+
+  // rHint: split past the 1000× window, else the median moved so every point is ok, only when r is off.
+  const zl = (...z: number[]) => z.map((v) => ({ z: v }) as ZPt);
+  assert.deepEqual(rHint([impedance(pt(1000, 10_000, 0, 10), 10)], 10), { r: 10_000 }, '10 kΩ behind 10 Ω: try 10 kΩ');
+  assert.deepEqual(rHint(zl(10, 1e3, 1e5), 100), { split: true }, '10 Ω…100 kΩ: split');
+  assert.deepEqual(rHint(zl(10, 180, 3200), 10), { r: 320 }, 'median 180 moved up to 3.2k/10');
+  assert.deepEqual(rHint(zl(240, 240, 240), 30), { r: 240 }, 'all ok at 8 R: try 240 Ω');
+  assert.equal(rHint(zl(50, 120, 300), 100), null, 'R near |Z|: no hint');
+  assert.equal(rHint([], 100), null, 'nothing swept: no hint');
 }
 
 // --- bodeTone: −6 dB / −45° with DC, non-whole periods, generator 0.1 % off the request ----
@@ -412,15 +481,13 @@ assert.deepEqual(unwrapPhase([10, -20, -90, -150]), [10, -20, -90, -150]);
 assert.deepEqual(unwrapPhase([170, -170]), [170, 190]);
 assert.deepEqual(unwrapPhase([]), []);
 assert.deepEqual(unwrapPhase([42]), [42]);
-checks += 5;
 
-// --- spanAtLeast: Bode axes never magnify noise, never cut data ---------------------------
+// --- spanAtLeast: Bode and DMM axes never magnify noise, never cut data --------------------------
 {
   const [lo, hi] = spanAtLeast(-0.12, -0.03, 6);
   assert.ok(hi - lo >= 6 - 1e-9 && lo <= -0.12 && hi >= -0.03, `flat gain axis ${lo}…${hi}`);
   assert.deepEqual(spanAtLeast(-40, 0, 6), [-40, 0]);
   assert.deepEqual(spanAtLeast(Number.NaN, Number.NaN, 90), [-45, 45]);
-  checks += 3;
 }
 
 // --- measure: 1 kHz square, 30 % duty, 0…3.3 V --------------------------------------------
@@ -440,6 +507,153 @@ checks += 5;
   near(measure(ramp).rise, 3.2, 0.25, 'rise time interpolated between samples');
 }
 
+// --- measure: pulse widths at 50 %, interpolated, complete pulses only, noise is not a pulse --------
+{
+  const at = (vals: number[], yinc?: number): Frame =>
+    ({ ch: 0, seq: 1, xinc: 1e-6, xorig: 0, volts: Float32Array.from(vals), ...(yinc ? { scale: { yinc, zero: 0, yref: 128 } } : {}) });
+  const clamp = (x: number) => Math.min(1, Math.max(0, x));
+  const len = (n: number, fn: (i: number) => number) => Array.from({ length: n }, (_, i) => fn(i));
+  // 4-sample ramps off the grid: 50 % at 50.3 and 120.7, so 70.4 samples high.
+  const pulse = len(200, (i) => clamp((i - 48.3) / 4) - clamp((i - 118.7) / 4));
+  let m = measure(at(pulse));
+  near(m.pwid / 1e-6, 70.4, 0.01, '+Width of one pulse, crossings interpolated');
+  near(m.pt, 1e-6, 0, 'time per point of the measured frame, for the "≈" mark');
+  assert.ok(Number.isNaN(m.nwid), `−Width with no complete low pulse: ${m.nwid}`);
+  m = measure(at(pulse.map((v) => 1 - v)));
+  near(m.nwid / 1e-6, 70.4, 0.01, '−Width of one low pulse');
+  assert.ok(Number.isNaN(m.pwid), `+Width with no complete high pulse: ${m.pwid}`);
+  // Cut by the screen edge: high from the start, or still high at the end.
+  for (const cut of [len(200, (i) => (i < 60 ? 1 : 0)), len(200, (i) => (i >= 150 ? 1 : 0))]) {
+    m = measure(at(cut));
+    assert.ok(Number.isNaN(m.pwid) && Number.isNaN(m.nwid), `a cut pulse is not measured: ${m.pwid}, ${m.nwid}`);
+  }
+  // PWM, high 20, 30, 40 samples, low 30 between: means 30 and 30.
+  const highs = [[20, 40], [70, 100], [130, 170]];
+  m = measure(at(len(200, (i) => (highs.some(([r, f]) => i >= r && i < f) ? 1 : 0))));
+  near(m.pwid / 1e-6, 30, 0.01, '+Width mean over three pulses');
+  near(m.nwid / 1e-6, 30, 0.01, '−Width mean over the two complete low pulses');
+  m = measure(at(len(200, () => 0.5)));
+  assert.ok(Number.isNaN(m.pwid) && Number.isNaN(m.nwid), 'flat trace has no widths');
+  // ±3 counts of noise (yinc 10 mV) spans 6 counts: under the 12-count guard. A 32-count (1 div) pulse with
+  // the same noise is measured.
+  const noise = (i: number) => (((i * 7919) % 7) - 3) * 0.01;
+  m = measure(at(len(200, (i) => 0.5 + noise(i)), 0.01));
+  assert.ok(Number.isNaN(m.pwid) && Number.isNaN(m.nwid), `noise read as pulses: ${m.pwid}, ${m.nwid}`);
+  m = measure(at(len(200, (i) => (i >= 50 && i < 100 ? 0.32 : 0) + noise(i)), 0.01));
+  near(m.pwid / 1e-6, 50, 1, '+Width of a 1-div pulse in noise');
+  // PEAK columns: one holding an edge reads 50 % of the real envelope wherever the edge is. A pulse inside
+  // two columns (no column wholly high) is narrower than the trace can show: "—", not two columns (bench:
+  // 93.5 µs read ≈ 417 µs at 10 ms/div). One with whole high columns is still measured.
+  const peakAt = (cols: (0 | 0.5 | 1)[]): Frame => {
+    const lo = Float32Array.from(cols, (c) => (c === 1 ? 3.1 : -0.2)), hi = Float32Array.from(cols, (c) => (c ? 3.1 : -0.2));
+    return { ch: 0, seq: 1, xinc: 1e-6, xorig: 0, volts: lo.map((l, i) => (l + hi[i]) / 2), lo, hi, scale: { yinc: 0.0375, zero: 0, yref: 128 } };
+  };
+  const cols = (edge: number[], full: number[]) => len(100, (i) => (full.includes(i) ? 1 : edge.includes(i) ? 0.5 : 0));
+  m = measure(peakAt(cols([50, 51], [])));
+  assert.ok(Number.isNaN(m.pwid), `a pulse narrower than a column is not measured: ${m.pwid}`);
+  m = measure(peakAt(cols([39, 61], len(21, (i) => 40 + i))));
+  near(m.pwid / 1e-6, 22, 1, '+Width of a PEAK pulse with whole high columns');
+}
+
+// --- phaseDelay: CH2 vs CH1 at rising 50 % crossings; phase as Bode (lag negative), delay in time order ------
+{
+  const T = 1e-3, sine = (deg: number) => (t: number) => Math.sin(2 * Math.PI * (t / T) + (deg * Math.PI) / 180);
+  const pair = (deg: number) => phaseDelay(frame(0, 4096, 1e-6, sine(0)), frame(1, 4096, 1e-6, sine(deg)));
+  let r = pair(-45);
+  near(r.phase, -45, 0.5, 'CH2 lagging 45°: phase −45 (as Bode)');
+  near(r.delay / T, 1 / 8, 0.002, 'CH2 lagging 45°: delay +T/8');
+  r = pair(30);
+  near(r.phase, 30, 0.5, 'CH2 leading 30°: phase +30');
+  near(r.delay / T, -1 / 12, 0.002, 'CH2 leading 30°: delay −T/12');
+  near(pair(-270).phase, 90, 0.5, 'a 270° lag reads +90°');
+  r = phaseDelay(frame(0, 4096, 1e-6, sine(0)), { ...frame(1, 4096, 1e-6, sine(-45)), seq: 2 });
+  assert.ok(Number.isNaN(r.phase) && Number.isNaN(r.delay), `two records are never compared: ${r.phase}, ${r.delay}`);
+  // Near ±180° the per-edge delays straddle ±T/2: averaged as one cluster, never cancelling to 0.
+  near(Math.abs(pair(179).phase), 179, 1, 'phase near 180° does not average to 0');
+  // One edge each, 30 samples (30 ns) apart: a delay, no period, so no phase.
+  const step = (at: number): Frame => ({ ch: 0, seq: 1, xinc: 1e-9, xorig: 0, volts: Float32Array.from({ length: 400 }, (_, i) => Math.min(1, Math.max(0, (i - at) / 4))) });
+  r = phaseDelay(step(100), { ...step(130), ch: 1 });
+  near(r.delay, 30e-9, 1e-11, 'one edge pair: delay 30 ns');
+  assert.ok(Number.isNaN(r.phase), `one CH1 edge has no period: phase ${r.phase}`);
+  // A flat CH2 (±3 counts of noise at 10 mV a count) has no edge to measure.
+  const flat: Frame = { ch: 1, seq: 1, xinc: 1e-6, xorig: 0, volts: Float32Array.from({ length: 4096 }, (_, i) => (((i * 7919) % 7) - 3) * 0.01), scale: { yinc: 0.01, zero: 0, yref: 128 } };
+  r = phaseDelay(frame(0, 4096, 1e-6, sine(0)), flat);
+  assert.ok(Number.isNaN(r.phase) && Number.isNaN(r.delay), `flat CH2: ${r.phase}, ${r.delay}`);
+  // The 45° lag as 1024 PEAK columns of a 65 536-sample record (about 4 periods): within ±2°.
+  const peak = (ch: 0 | 1, deg: number): Frame => {
+    const n = 65536, k = 64, xinc = (4 * T) / n, f = sine(deg), lo = new Float32Array(n / k), hi = new Float32Array(n / k);
+    for (let b = 0; b < n / k; b++) {
+      lo[b] = Infinity; hi[b] = -Infinity;
+      for (let i = b * k; i < (b + 1) * k; i++) { const v = f(i * xinc); lo[b] = Math.min(lo[b], v); hi[b] = Math.max(hi[b], v); }
+    }
+    return { ch, seq: 1, xinc: xinc * k, xorig: 0, lo, hi, volts: lo.map((l, i) => (l + hi[i]) / 2) };
+  };
+  near(phaseDelay(peak(0, 0), peak(1, -45)).phase, -45, 2, 'PEAK columns: 45° lag within ±2°');
+  // Unevenly spaced pulses, CH2 3 samples later: each CH1 rise pairs with its own CH2 rise, not one a period away.
+  const rises = Array.from({ length: 400 }, (_, k) => 40 * k + ((k * 7) % 23));
+  const train = (ch: 0 | 1, shift: number): Frame => {
+    const volts = new Float32Array(40 * 400 + 40);
+    for (const at of rises) volts.fill(1, at + shift, at + shift + 10);
+    return { ch, seq: 1, xinc: 1e-6, xorig: 0, volts };
+  };
+  near(phaseDelay(train(0, 0), train(1, 3)).delay, 3e-6, 1e-12, 'uneven pulses: delay 3 samples');
+}
+
+// --- MATH: sample by sample from one acquisition's pair; its own 1-2-5 scale -------------------------
+{
+  const a = frame(0, 8, 1e-6, (t) => 2 + t * 1e6), b = { ...frame(1, 8, 1e-6, () => 0.5), win: { first: 3, end: 11, interval: 1e-6, start: 3, len: 8 } };
+  const at = (op: 'ADD' | 'SUB' | 'MUL', i: number) => mathFrame(a, b, op).volts[i];
+  assert.deepEqual([at('ADD', 7), at('SUB', 7), at('MUL', 7)], [a.volts[7] + 0.5, a.volts[7] - 0.5, a.volts[7] * 0.5], 'ADD, SUB, MUL per sample');
+  const m = mathFrame(a, b, 'SUB');
+  assert.deepEqual([m.xorig, m.xinc, m.seq, m.volts.length, m.lo], [a.xorig, a.xinc, a.seq, 8, undefined], 'the pair\'s time axis, samples only');
+  // The same square wave on both probes: CH1−CH2 is flat, not a band as wide as the edges.
+  const sq = frame(0, 4096, 1e-6, (t) => (((t * 1000) % 1 + 1) % 1 < 0.5 ? 3.3 : 0));
+  near(measure(mathFrame(sq, { ...sq, ch: 1 }, 'SUB')).vpp, 0, 0, 'common-mode square: CH1−CH2 flat');
+  assert.deepEqual([mathScaleNear(1 * 0.5), mathScaleNear(0.7), mathScaleNear(3.3), mathScaleNear(1e6), mathScaleNear(1e-9)], [0.5, 0.5, 5, 1000, 1e-6], '1-2-5 steps, nearest on a log scale, clamped');
+  assert.deepEqual([MATH_SCALES[0], MATH_SCALES.length, mathScaleNear(1 / 1e6), mathScaleNear(1 / 100)], [1e-6, 28, 1e-6, 0.01], '1 µ … 1 k a division: 1 V ÷ 1 MΩ and ÷ 100 Ω fit');
+  // ÷ R: CH1−CH2 over a series resistor is its current; CH1×CH2 ÷ R a power.
+  const v = (x: number) => frame(0, 4, 1e-6, () => x), cur = mathFrame(v(1.3), { ...v(1), ch: 1 }, 'SUB', 100).volts[2];
+  near(cur, 3e-3, 1e-9, 'SUB 0.3 V ÷ 100 Ω = 3 mA');
+  near(mathFrame(v(2), { ...v(3), ch: 1 }, 'MUL', 10).volts[0], 0.6, 1e-6, 'MUL 2 V × 3 V ÷ 10 Ω = 0.6 W');
+  // X-Y sources: channels with their own scale/offset; MATH from the same pair, on its scale; MATH off → null.
+  const pair: [Frame, Frame] = [v(1.3), { ...v(1), ch: 1 }], chs = [{ scale: 0.5, offsetDiv: 1 }, { scale: 0.2, offsetDiv: -2 }];
+  const mx = { op: 'SUB' as const, scale: 0.01, offsetDiv: 0.5, r: 100 };
+  const y = xySource(pair, 'MATH', chs, mx)!, x = xySource(pair, 'CH2', chs, mx)!;
+  near(y.v[1], 3e-3, 1e-9, 'MATH axis: (CH1 − CH2) ÷ R of the same pair');
+  assert.deepEqual([y.scale, y.offsetDiv, x.v[0], x.scale, x.offsetDiv], [0.01, 0.5, 1, 0.2, -2], 'each axis keeps its own scale and offset');
+  assert.equal(xySource(pair, 'MATH', chs, null), null, 'MATH not shown: no axis');
+  // Redraws of one held pair reuse its MATH; another R or pair computes it again.
+  assert.equal(xySource(pair, 'MATH', chs, mx)!.v, y.v, 'same pair and MATH: the same samples, not recomputed');
+  const r10 = xySource(pair, 'MATH', chs, { ...mx, r: 10 })!.v;
+  assert.ok(r10 !== y.v, 'another R: computed again');
+  near(r10[1], 0.03, 1e-8, 'another R: (CH1 − CH2) ÷ 10 Ω');
+  near(xySource([v(2), { ...v(1), ch: 1 }], 'MATH', chs, { ...mx, r: 10 })!.v[0], 0.1, 1e-7, 'another pair: computed again');
+  // The samples near the pointer, averaged, in pixels on a 100 × 80 canvas (1 V a division, 0 V at the centre).
+  const ax = xyAxis(1, 0, 100, 10), ay = xyAxis(1, 0, 80, 8), px = [0, 2, 2.2, -3], py = [0, 1, 0.8, -2];
+  assert.deepEqual([meanNear(px, py, ax, ay, 80, 50, 40, 5, 0), meanNear(px, py, ax, ay, 80, 21, 61, 5, 0), meanNear(px, py, ax, ay, 80, 95, 5, 5)],
+    [{ x: 0, y: 0, n: 1 }, { x: -3, y: -2, n: 1 }, null], 'k = 0: the nearest sample itself; none within 5 px → null');
+  const two = meanNear(px, py, ax, ay, 80, 71, 30, 5, 1)!;
+  assert.deepEqual([two.n, +two.x.toFixed(2), +two.y.toFixed(2)], [3, 1.4, 0.6], 'k = 1: the nearest (index 1) and its neighbours 0 and 2');
+  // A flat curve with ±2-code flicker (owner bench: diode off, ±0.38 mA): the pointer on the band's top edge must
+  // still read about 0, not the top samples' +2 codes.
+  // At 10 px a volt one code is 0.2 V = 2 px: the band is ±4 px, the radius 5 px, as on the bench (±5 px, 12 px).
+  const n = 400, code = 0.2, bx = Array.from({ length: n }, (_, i) => -4 + (i / n) * 8), by = Array.from({ length: n }, (_, i) => [2, -2, 0, 1, -1][i % 5] * code);
+  const edge = meanNear(bx, by, ax, ay, 80, 50, 40 - 2 * code * 10, 5)!;
+  assert.ok(Math.abs(edge.y) < code / 4, `pointer on the band's top edge: mean ${edge.y.toFixed(3)} V, a code is ${code}`);
+  assert.deepEqual([xyRatio(0.62, 4.8e-3, 1e-4).toFixed(1), Number.isNaN(xyRatio(0.2, 5e-5, 1e-4))], ['129.2', true], 'V ÷ A; under one ADC step of current: NaN');
+  assert.deepEqual([mathUnit('SUB', false), mathUnit('MUL', false), mathUnit('SUB', true), mathUnit('MUL', true), mathUnit('ADD', true)], ['V', 'V²', 'A', 'W', 'A'], 'units with and without ÷ R');
+}
+
+// --- Curve trace plan: both channels DC on one V/div and probe sized for the sweep, a triangle at 20 Hz, ~4 periods
+{
+  const st = useDev.getState(), ch = [{ ...st.scope.ch[0], coup: 'AC' as const, vdivMv: 1000, probe: 1 }, { ...st.scope.ch[1], coup: 'DC' as const, vdivMv: 200, probe: 10 }] as typeof st.scope.ch;
+  const p3 = curveTracePlan({ model: 'ZT703S', scope: { ...st.scope, ch }, gen: st.gen, mathR: 100 });
+  assert.deepEqual(p3.scope.ch.map((c) => [c.coup, c.vdivMv, c.probe, c.offsetDiv]), [['DC', 500, 1, -3], ['DC', 500, 1, -3]], 'ZT703S: 2.6 V in 7 div at ×1 → 500 mV/div, both alike');
+  assert.deepEqual([p3.gen, TIMEBASES[p3.scope.tb], p3.math.scale, p3.xyAxes], [{ shape: 'TRI', freq: 20, prof: 'CUST', low: 0, high: 4095 }, 20e-3, 5e-3, { x: 'CH2', y: 'MATH' }], 'full DAC range, 20 ms/div, 0.5 V ÷ 100 Ω = 5 mA/div');
+  const p6 = curveTracePlan({ model: 'ZT706S', scope: { ...st.scope, ch }, gen: { ...st.gen, amp: 5 }, mathR: 10 });
+  assert.deepEqual([p6.scope.ch[0].vdivMv, p6.gen, p6.math.scale], [1000, { shape: 'TRI', freq: 20 }, 0.1], 'ZT706S: 5 V amplitude → 1 V/div, amplitude left alone');
+}
+
 // --- addMeas: Welford per channel and readout; a clipped level and a missing value are left out and
 // counted, time readouts stand through a clip ----------------------------------------------------
 {
@@ -454,7 +668,6 @@ checks += 5;
   assert.deepEqual([stats.get('1:vpp')!.run.max, stats.get('1:vpp')!.skipped], [4, 1], 'a clipped Vpp is left out, counted');
   assert.deepEqual([stats.get('1:freq')!.run.n, stats.get('1:freq')!.skipped], [5, 1], 'a clip keeps the frequency; NaN is left out, counted');
   assert.equal(stats.get('0:vpp'), undefined, 'channels apart');
-  checks += 4;
 }
 
 // --- spectrum: every sample, mean removed; a bin-centred 1.5 V sine on 2 V reads 1.5 V ------
@@ -469,7 +682,6 @@ checks += 5;
   }
   const tail = Float32Array.from({ length: L }, (_, i) => (i < 2048 ? 0 : Math.sin(phase(i))));
   assert.ok(spectrum(tail, 'RECT')[bin] > 0.2, 'samples past the last power of two contribute');
-  checks++;
 
   const dt = 1 / 6.25e6;
   const amp = spectrum(Float32Array.from({ length: 62_500 }, (_, i) => Math.sin(2 * Math.PI * 150e3 * i * dt)), 'HANN');
@@ -517,16 +729,18 @@ const tonePk = (L: number, periods: number, win: FftWindow, phase = 0) => {
   assert.equal(peakIn(s.amp, 14, 18)!.bin, 18, 'a range on the slope gives its highest bin, not an extrapolation');
   assert.equal(peakIn(Float32Array.of(9, 1, 2, 1), 0, 3)!.bin, 2, 'never bin 0');
   assert.equal(peakIn(s.amp, s.amp.length, s.amp.length + 5), null, 'a range past the end is empty');
-  checks += 9;
 }
 
 // --- fftNotes: one id per condition, in the order the panel lists them -----------------------
 {
   const peak = tonePk(1000, 20.5, 'HANN').p; // 20.5 kHz
-  const fine = { samples: 1000, screen: 1000, clipped: false, swing: 4, vdiv: 1, peak, spanHz: 1e5 };
+  const fine = { samples: 1000, screen: 1000, clipped: false, swing: 4, vdiv: 1, peak, spanHz: 1e5, wireless: false, thd: null };
+  const thd = (why: Thd['why']): Thd => ({ hz: 1e3, rms: 1, top: 10, rel: [], pct: 1, why });
   assert.deepEqual(fftNotes(fine), [], 'nothing wrong, no notes');
   for (const [change, ids] of [
     [{ screen: 2000 }, ['partial']],
+    [{ screen: 2000, wireless: true }, ['partialLink']],
+    [{ wireless: true }, []],
     [{ clipped: true }, ['clipped']],
     [{ swing: 0.25 }, ['small']],
     [{ samples: 63, screen: 63, peak: null }, ['few']],
@@ -535,12 +749,63 @@ const tonePk = (L: number, periods: number, win: FftWindow, phase = 0) => {
     [{ peak: { ...peak, fewPeriods: true } }, ['periods']],
     [{ peak: { ...peak, approxHz: true } }, ['rect']],
     [{ spanHz: 1e4 }, ['beyond']],
+    [{ thd: thd('small') }, ['thdSmall']],
+    [{ thd: thd('limit') }, ['thdLimit']],
+    [{ thd: thd('aperiodic') }, []],
+    [{ thd: thd(null) }, []],
     [{ spanHz: 1e4, peak: { ...peak, withheld: 'none' } }, []],
     [{ spanHz: 1e4, screen: 2000, clipped: true, peak: { ...peak, fewPeriods: true, approxHz: true } }, ['partial', 'clipped', 'periods', 'rect', 'beyond']],
   ] as const) {
     assert.deepEqual(fftNotes({ ...fine, ...change }), ids, ids.join() || 'no signal is not "beyond the view"');
   }
-  checks += 12;
+  // The Wi-Fi case at 2 ms/div: the middle 8 192 of 64 516 samples at 3.2258 MS/s, as the note words its times.
+  const xinc = 1 / 3.2258e6;
+  assert.deepEqual([fmtTime(8192 * xinc), fmtTime(64516 * xinc)], ['2.54 ms', '20 ms']);
+}
+
+// --- harmonics: THD by fit, on 8-bit codes with ~1 code of noise --------------------------------
+{
+  let seed = 7;
+  const noise = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647 - 0.5; }; // ±0.5, σ ≈ 0.29
+  // n codes around 128: a sine of amplitude A codes with `periods` periods, plus harmonics {h: share of A}.
+  const sig = (n: number, periods: number, A: number, hs: Record<number, number>, xinc = 1e-6, extra = (_t: number) => 0): Frame => {
+    const volts = new Float32Array(n);
+    let clipped = false;
+    for (let i = 0; i < n; i++) {
+      const t = (2 * Math.PI * periods * i) / n;
+      let y = A * Math.sin(t + 0.3) + extra(t);
+      for (const [h, r] of Object.entries(hs)) y += A * r * Math.sin(Number(h) * t + Number(h));
+      const c = Math.min(255, Math.max(0, Math.round(128 + y + 3 * noise())));
+      clipped ||= c === 0 || c === 255;
+      volts[i] = c - 128;
+    }
+    return { ch: 0, seq: 1, xinc, xorig: 0, volts, scale: { yinc: 1, zero: 0, yref: 128 }, clipped };
+  };
+  // The spectrum's guess, 0.3 resolution off (its peak is within 0.1).
+const thdOf = (f: Frame, periods: number) => harmonics(f, (periods + 0.3) / (f.volts.length * f.xinc));
+  const want = 100 * Math.hypot(0.01, 0.005);
+  for (const [n, periods, tol] of [[65536, 20.37, 0.05], [65536, 2.5, 0.1], [8192, 20.37, 0.05], [4000, 2.53, 0.1]] as const) {
+    const t = thdOf(sig(n, periods, 100, { 3: 0.01, 5: 0.005 }), periods);
+    near(t.pct, want, tol, `1 % H3 + 0.5 % H5, ${n} samples, ${periods} periods`);
+    near(t.rel[3], 0.01, 0.0005, `H3 alone, ${n} samples, ${periods} periods`);
+    assert.equal(t.why, null);
+    near(t.hz * n * 1e-6, periods, 0.001, 'the fundamental, refined from the guess');
+  }
+  // 300 periods in 65 536: averaged in blocks of 8, H10 at 0.37 cycles per block (gain 0.80, divided out).
+  near(thdOf(sig(65536, 300, 100, { 10: 0.01 }), 300).rel[10], 0.01, 0.0005, 'block averaging is corrected at H10');
+  // A square's odd harmonics to H9 (1/h): 42.9 %, the rest (~22 % of H1) left over but periodic.
+  const square = thdOf(sig(65536, 20.37, 90, {}, 1e-6, (t) => 90 * ((Math.PI / 4) * Math.sign(Math.sin(t + 0.3)) - Math.sin(t + 0.3))), 20.37);
+  near(square.pct, 100 * Math.hypot(1 / 3, 1 / 5, 1 / 7, 1 / 9), 1.5, 'square wave');
+  assert.equal(square.why, null, 'a square is one periodic signal');
+  assert.equal(thdOf(sig(65536, 20.37, 55, {}, 1e-6, (t) => 55 * Math.sin(1.37 * t)), 20.37).why, 'aperiodic', 'two unrelated equal tones');
+  assert.equal(thdOf(sig(65536, 20.37, 140, {}), 20.37).why, 'clipped', 'a sine past the ADC rails');
+  assert.equal(thdOf(sig(65536, 20.37, 20, {}), 20.37).why, 'small', '40 codes peak-to-peak');
+  assert.equal(thdOf(sig(65536, 20.37, 40, {}), 20.37).why, null, '80 codes peak-to-peak is enough');
+  assert.equal(thdOf(sig(4000, 1.5, 100, {}), 1.5).why, 'periods', '1.5 periods');
+  // 15 kHz at 250 kSa/s: half the rate 125 kHz, 0.9 of it 112.5 kHz → H7 is the last counted.
+  const fast = thdOf(sig(8000, 480, 100, { 3: 0.01 }, 4e-6), 480);
+  assert.deepEqual([fast.top, fast.why, Number.isNaN(fast.rel[8])], [7, null, true], '15 kHz at 250 kSa/s');
+  assert.equal(thdOf(sig(8000, 1900, 100, {}, 4e-6), 1900).why, 'limit', '59.4 kHz: H2 past 0.9 × half the rate');
 }
 
 // --- fftSpanHz: Auto shows 1000 resolution steps, never past half the sample rate ------------
@@ -560,7 +825,6 @@ const tonePk = (L: number, periods: number, win: FftWindow, phase = 0) => {
   near(on.amp, 1, 0.05, 'and its level');
   assert.equal(peakNear(s, 600_000, 1000), null, 'above half the sample rate there is no value');
   assert.equal(peakNear(s, NaN, 1000), null, 'an unplaced marker reads nothing');
-  checks += 2;
   const square = spectrumOf(wave(2000, (i) => ((i % 100) < 50 ? 1 : -1)), 'HANN'); // 10 kHz
   const a = peakNear(square, 10_000, 500)!, b = peakNear(square, 30_000, 500)!;
   near(b.hz - a.hz, 20_000, 50, 'ΔF from the fundamental to the third harmonic');
@@ -580,7 +844,6 @@ const tonePk = (L: number, periods: number, win: FftWindow, phase = 0) => {
   assert.equal(fmtStable(NaN, 'V', 4, -3).text, '—');
   assert.equal(fmtStable(0, 'V', 4).text, '0.000 V', 'zero on the first call (grounded input, cursors together)');
   assert.equal(fmtStable(2e-7, 's', 4).text, '200.0 ns');
-  checks += 6;
 }
 
 // --- firmware gating: version compare and the ZT703S DAC limit from 0.21.8 -------------------
@@ -589,7 +852,6 @@ for (const [fw, min, want] of [
   ['0.21.9-dirty', '0.21.9', true], ['', '0.21.9', false], [undefined, '0.21.8', false],
 ] as const) {
   assert.equal(fwAtLeast(fw, min), want, `fwAtLeast(${fw}, ${min})`);
-  checks++;
 }
 assert.equal(genMaxHz('ZT703S', '0.21.8').SIN, 223_214);
 assert.equal(genMaxHz('ZT703S', '0.21.8').POS, 223_214);
@@ -604,27 +866,102 @@ for (const [fw, f, want] of [
   ['0.21.3', 'min', false], ['0.20.9', 'min', false], ['garbage', 'min', false], [undefined, 'desktop', false],
   ['0.22.12', 'v022', true], ['0.22.15', 'v022', true], ['0.23.0', 'v022', true], ['0.22.11', 'v022', false],
   ['0.21.19', 'v022', false], [undefined, 'v022', false],
+  ['0.23.7', 'v023', true], ['0.23.10', 'v023', true], ['0.23.6', 'v023', false], ['0.22.20', 'v023', false],
 ] as const) {
   assert.equal(fwHas(fw, f), want, `fwHas(${fw}, ${f})`);
-  checks++;
+}
+// SYST:CAP? (0.23 level): the board from MODEL=, nothing for a reply without a model this panel knows.
+const CAP_0_23_10 = 'MODEL=ZT703S,FW=0.23.10,CHAN=2,REC=524288,GEN=DAC,DMM=25000,INTL=SEL,PAR=1,UPL=1,INST=1,DATA=WAVE;ENV;VIEW;MEAS;SPEC;BODE;DEC;CONT;MENU;LOOKS;BODECTL,CAL=ZERO;GAIN;INT';
+assert.equal(capsModel(CAP_0_23_10), 'ZT703S');
+assert.equal(capsModel('FW=0.23.10,MODEL=ZT706S,CHAN=2'), 'ZT706S');
+assert.equal(capsModel('FW=0.23.10,CHAN=2'), null, 'no MODEL field');
+assert.equal(capsModel('MODEL=ZT708X,FW=0.24.0'), null, 'unknown board');
+assert.equal(capsModel('NAN'), null, 'a stale or refused reply');
+// ZT702S (its port's SYST:CAP?): one input, a square-only generator, no Bode.
+assert.equal(capsModel('MODEL=ZT702S,FW=0.23.19-702s-dev.20261207.4,CHAN=1,REC=32768,GEN=PIN,DMM=9999,INTL=NONE,PAR=1,UPL=1,INST=1,DATA=WAVE;ENV;VIEW;MEAS;SPEC;DEC;CONT;MENU;LOOKS,CAL=ZERO;GAIN'), 'ZT702S');
+assert.deepEqual((['ZT702S', 'ZT703S', 'ZT706S'] as const).map(oneInput), [true, false, false]);
+assert.deepEqual(SHAPES.filter((s) => MODELS.ZT702S.maxHz[s.id] > 0).map((s) => s.id), ['SQU'], 'ZT702S: a square only');
+{
+  // MATH: one input is the reason on a ZT702S (its CH2 reads off), ahead of "needs CH1 and CH2 on".
+  const st = useDev.getState(), idn = { ...st.idn!, fw: '0.23.19-702s' }, ch = [st.scope.ch[0], { ...st.scope.ch[1], on: false }] as typeof st.scope.ch;
+  const why = (model: 'ZT702S' | 'ZT703S') => mathBlocker({ model, idn, scope: { ...st.scope, ch } });
+  assert.deepEqual([why('ZT702S'), why('ZT703S')], [ONE_INPUT, 'MATH needs CH1 and CH2 on']);
+}
+// Wireless signal: the meter's own grading (signal_levels.hpp) and the panel's warning (≤ -81 dBm or a stall).
+assert.deepEqual(['-60', '-61', '-75', '-76'].map((d) => signalText(+d)), ['-60 dBm (Good)', '-61 dBm (Fair)', '-75 dBm (Fair)', '-76 dBm (Weak)']);
+assert.deepEqual([rssiOf('-73,NAN,0', 'wifi'), rssiOf('-73,-58,0', 'ble'), rssiOf('-73,NAN,0', 'ble'), rssiOf('NAN,NAN,0', 'wifi'), rssiOf('', 'wifi')], [-73, -58, null, null, null]);
+{
+  const poll = (s: typeof SIGNAL_NONE, ...steps: [number | null, number][]) => steps.reduce((x, [dbm, ms]) => nextSignal(x, dbm, ms), s);
+  assert.equal(poll(SIGNAL_NONE, [-80, 20]).warn, false, '-80 dBm, in time: no warning');
+  assert.equal(poll(SIGNAL_NONE, [-81, 20]).warn, true, '-81 dBm warns');
+  assert.equal(poll(SIGNAL_NONE, [-70, 1500]).warn, true, 'a 1.5 s answer is a stall');
+  assert.equal(poll(SIGNAL_NONE, [null, Infinity]).warn, true, 'no answer is a stall');
+  assert.equal(poll(SIGNAL_NONE, [-73, 20], [null, Infinity]).dbm, -73, 'a lost poll keeps the last level');
+  assert.equal(poll(SIGNAL_NONE, [null, 20]).warn, false, 'no level, in time: no warning');
+  const bad = poll(SIGNAL_NONE, [-84, 20]);
+  assert.equal(poll(bad, [-75, 20]).warn, true, 'one good poll is not recovery');
+  assert.equal(poll(bad, [-75, 20], [-75, 20]).warn, false, 'two good polls clear it');
+  assert.equal(poll(bad, [-75, 20], [-84, 20], [-75, 20]).warn, true, 'good polls must be consecutive');
+  const hidden = { ...bad, hidden: true };
+  assert.equal(poll(hidden, [-84, 20], [-86, 20]).hidden, true, 'hidden stays hidden while it lasts');
+  const back = poll(hidden, [-75, 20], [-75, 20], [-84, 20]);
+  assert.deepEqual([back.warn, back.hidden], [true, false], 'after recovery a new episode shows again');
+  // The warning's text: the level when there is one, the remedy that fits the link; none hidden, none over USB.
+  const weak = { ...SIGNAL_NONE, dbm: -84, warn: true };
+  assert.equal(signalWarning(weak, 'wifi'), 'Wi-Fi link unstable (-84 dBm): the panel may freeze or drop. Move the meter closer to the router, or raise Wi-Fi TX power on the meter (Settings → Wireless Module).');
+  assert.equal(signalWarning({ ...weak, dbm: null }, 'ble'), 'Bluetooth link unstable: the panel may freeze or drop. Move the meter closer to this computer.');
+  assert.deepEqual([signalWarning({ ...weak, hidden: true }, 'wifi'), signalWarning(weak, 'usb'), signalWarning({ ...weak, warn: false }, 'wifi')], [null, null, null]);
 }
 assert.deepEqual(interleaveBlockers(4 | 8 | 64), ['timebase', 'not CH1 alone', 'generator DAC']);
 // Probe picker: 20 and 200 from the 0.22 level only (the firmware refuses them before, -222).
 assert.deepEqual(probesFor('0.22.12'), [1, 10, 20, 50, 100, 200, 500, 1000, 10000]);
 assert.deepEqual(probesFor('0.21.19'), [1, 10, 50, 100, 500, 1000, 10000]);
 assert.deepEqual(probesFor('0.22.11'), probesFor(undefined), '0.22.11 is not the 0.22 level');
-checks += 3;
-checks += 6;
 
 // --- screenWindow: 10 div around the trigger; untriggered (origin 0 or rounding dust) uses TRIG:POS
 {
   const tb = 10; // TIMEBASES[10] = 20 µs/div → 200 µs screen = 2000 samples at 100 MSa/s
   const s = { tb, trig: { src: 1, slope: 'POS', level: 0, nrej: false, pos: 50 } } as const;
-  assert.deepEqual(screenWindow(65536, 1e-7, -1e-7 * 30000, s), { first: 29000, end: 31000 }, 'triggered at 30000');
-  assert.deepEqual(screenWindow(65536, 1e-7, 0, s), { first: 31768, end: 33768 }, 'untriggered: record centre');
-  assert.deepEqual(screenWindow(65536, 1e-7, -1e-21, s), { first: 31768, end: 33768 }, 'origin rounding dust is untriggered');
-  assert.deepEqual(screenWindow(1000, 1e-7, 0, s), { first: 0, end: 1000 }, 'record shorter than the screen');
-  checks += 4;
+  const at = (first: number, end: number) => ({ first, end, start: first, len: end - first });
+  assert.deepEqual(screenWindow(65536, 1e-7, -1e-7 * 30000, s), at(29000, 31000), 'triggered at 30000');
+  assert.deepEqual(screenWindow(65536, 1e-7, 0, s), at(31767, 33767), 'untriggered: the pretrigger point, as a triggered record (32767)');
+  assert.deepEqual(screenWindow(65536, 1e-7, -1e-7 * 32767, s), at(31767, 33767), 'triggered at the pretrigger point: the same window');
+  assert.deepEqual(screenWindow(65536, 1e-7, -1e-21, s), at(31767, 33767), 'origin rounding dust is untriggered');
+  // A reference (trigger-relative time) on an untriggered trace (xorigin 0: time 0 = the record's start): the screen
+  // starts pos·len before the trigger point either way (limitations.md: REF not drawn / blinking with the level off).
+  for (const origin0 of [0, -1e-7 * 30000]) {
+    const w = screenWindow(65536, 1e-7, origin0, s), f = { ch: 0 as const, seq: 1, xinc: 1e-7, xorig: origin0 + 1e-7 * w.first, volts: new Float32Array(w.end - w.first), win: { ...w, interval: 1e-7 } };
+    near(f.xorig + (w.start - w.first) * 1e-7 - trigShift(f, 65536, 50), -1e-4, 1e-12, `screen start in trigger time, origin0 ${origin0}`);
+  }
+  // Bench 0.30.0: a stopped record viewed at a slower timebase: all of it, at its place on the longer screen.
+  const rounded = (w: ReturnType<typeof screenWindow>) => [w.first, w.end, Math.round(w.start * 1e6) / 1e6, Math.round(w.len * 1e6) / 1e6];
+  assert.deepEqual(rounded(screenWindow(1000, 1e-7, 0, s)), [0, 1000, -501, 2000], 'record shorter than the screen: its pretrigger point (499) centred, untriggered');
+  assert.deepEqual(rounded(screenWindow(1000, 1e-7, -1e-7 * 300, s)), [0, 1000, -700, 2000], 'record shorter than the screen: its trigger at TRIG:POS');
+  // Bench, 0.30.0: Single at 500 µs/div (620 ns a sample), then 100 ns/div: 1.6 samples on a 1 µs screen.
+  const z = screenWindow(262144, 6.2e-7, -6.2e-7 * 100000, { ...s, tb: TIMEBASES.indexOf(1e-7) });
+  assert.deepEqual([z.first, z.end], [99999, 100002], 'sparse: the samples around the screen, one past each edge');
+  assert.ok(Math.abs(z.start - (100000 - 0.5 * 1e-6 / 6.2e-7)) < 1e-9 && Math.abs(z.len * 6.2e-7 - 1e-6) < 1e-15, 'sparse: the screen is exactly 1 µs, centred on the trigger');
+}
+
+// --- pointTime: a PEAK bucket sits at the centre of its samples, so a WAV:VIEW? frame of 1-sample buckets (always
+// pairs) draws each sample where a WAV:FRAM? sample frame does: a stopped zoom alternating the two stays put
+{
+  const win = { first: 100, end: 140, interval: 1e-8, start: 100, len: 40 };
+  const plain = { ch: 0, seq: 1, xinc: 1e-8, xorig: 1e-6, volts: new Float32Array(40), win } as Frame;
+  const pairs = { ...plain, lo: new Float32Array(40), hi: new Float32Array(40) } as Frame;
+  assert.equal(pointTime(pairs, 7), pointTime(plain, 7), '1-sample buckets: the sample itself');
+  const four = { ...pairs, xinc: 4e-8 } as Frame; // samples 4i..4i+3 → centre 4i + 1.5
+  assert.ok(Math.abs(pointTime(four, 2) - (1e-6 + 9.5e-8)) < 1e-18, `4-sample bucket: its centre (${pointTime(four, 2)})`);
+}
+
+// --- triggered: a Single stopped under Roll settings keeps its trigger (bench 0.30.0); a rolling record has none
+{
+  const f = (first: number, xorig: number) => ({ ch: 0, seq: 1, xinc: 1e-7, xorig, volts: new Float32Array(4), win: { first, end: first + 4, interval: 1e-7, start: first, len: 4 } }) as Frame;
+  assert.equal(triggered(f(0, -1e-7 * 300)), true, 'whole record, trigger at sample 300');
+  assert.equal(triggered(f(200, -1e-7 * 100)), true, 'a window from sample 200, trigger at 300');
+  assert.equal(triggered(f(0, 0)), false, 'untriggered (a rolling record): origin 0');
+  assert.equal(triggered(f(0, -1e-21)), false, 'origin rounding dust is untriggered');
+  assert.equal(triggered({ ...f(0, -1e-5), win: undefined }), false, 'no window: taken as untriggered');
 }
 
 // --- parseFrame: WAV:FRAM? block with a STR channel and a PEAK channel (bytes may be 0x0a) -----
@@ -641,7 +978,62 @@ checks += 6;
   assert.deepEqual([...fr[1].hi!], [10, 5]);
   assert.deepEqual([...fr[1].volts], [-17.5, 2.5], 'PEAK volts = bucket midpoint');
   assert.throws(() => parseFrame(Uint8Array.from([...head, 1, 2])), /cut short/);
-  checks += 7;
+  // Swap CH1/CH2: the meter's CHAN2 block is the screen's CH1 (its own xinc and samples), whatever order they come in
+  const sw = parseFrame(Uint8Array.from([...head, ...data]), true);
+  assert.deepEqual(sw.map((f) => [f.ch, f.xinc]), [[1, 1e-6], [0, 2e-6]], 'swapped: CHAN1 block is ch 1, CHAN2 block is ch 0');
+  assert.deepEqual([...sw[1].hi!], [10, 5], 'and each keeps its own samples');
+}
+
+// --- MEAN frames (type 2: min, max, int16 LE mean in codes × 256) and the Samples choice --------------
+{
+  const enc = new TextEncoder();
+  const head = enc.encode('7,1\nCHAN1,0,2,2,1,4e-6,0,0,0.5,-28,128\n');
+  // bucket 0: min 100, max 120, mean +2.5 codes (640); bucket 1: min 10, max 12, mean −117 codes (−29952 = 0x8B00)
+  const data = Uint8Array.from([100, 120, 0x80, 0x02, 10, 12, 0x00, 0x8b]);
+  const [f] = parseFrame(Uint8Array.from([...head, ...data]));
+  assert.equal(f.mean, true);
+  assert.deepEqual([...f.lo!], [0, -45], 'MEAN min as PEAK: (code − 128 − (−28)) × 0.5');
+  assert.deepEqual([...f.hi!], [10, -44]);
+  assert.deepEqual([...f.volts], [15.25, -44.5], 'volts = (mean/256 − zero) × yinc, not the midpoint');
+  assert.throws(() => parseFrame(Uint8Array.from([...head, ...data.slice(0, 6)])), /cut short/, 'MEAN is 4 bytes a bucket');
+  const win = { first: 0, end: 8, interval: 1e-6, start: 0, len: 8 };
+  assert.equal(pointTime({ ...f, win }, 0), 1.5e-6, 'a mean sits at its bucket centre');
+  assert.equal(shownAs(f, 'PEAK'), f, 'Peak draws the envelope');
+  assert.equal(shownAs(f, 'MEAN').lo, undefined, 'HD mean draws the means');
+  assert.equal(shownAs({ ...f, mean: undefined }, 'MEAN').lo, f.lo, 'a PEAK frame keeps its envelope under HD');
+  assert.deepEqual(scopeDiff({ ...useDev.getState().scope }, { ...useDev.getState().scope, reduction: 'AUTO' }), ['DISP:CONT REDUCTION,2']);
+}
+
+// --- Auto (HD/Peak): the meter's AdaptiveChoice ----------------------------------------------
+{
+  const noisy = { noise: 6, band: 100, excursion: 8 }, pulse = { noise: 6, band: 100, excursion: 60 };
+  const c = new AutoChoice();
+  const step = (x: typeof noisy, at: number, fresh = true) => c.update(x.noise, x.band, x.excursion, fresh, at);
+  assert.equal(step(noisy, 0), true, 'the first record decides at once (clear of the margin)');
+  assert.equal(step(pulse, 10), false, 'a pulse takes Peak at once');
+  let t = 10;
+  // HD fell back to Peak 10 ms after it began: the hold doubles to 3 s
+  for (let k = 0; k < 7; k++) assert.equal(step(noisy, (t += 400)), false, `clean record ${k + 1} of 8 keeps Peak`);
+  assert.equal(step(noisy, (t += 100)), false, '8 clean records but 3 s not yet past');
+  assert.equal(step(noisy, (t += 300)), true, 'past the doubled hold: HD again');
+  assert.equal(step(pulse, t + 1, false), true, 'a repaint (not fresh) keeps the choice');
+  c.reset();
+  assert.equal(step(pulse, t + 2), false, 'after a reset the next record decides');
+  // inputs from buckets: flat noise of ±3 codes, then one spike
+  const lo = new Float32Array(100).fill(-3), hi = new Float32Array(100).fill(3), volts = new Float32Array(100);
+  const fr = { ch: 0 as const, seq: 1, xinc: 1, xorig: 0, volts, lo, hi, mean: true, scale: { yinc: 1, zero: 0, yref: 128 } };
+  assert.deepEqual(autoInputs(fr), { noise: 6, band: 6, excursion: 6 });
+  hi[50] = 60;
+  assert.equal(autoInputs(fr)!.excursion, 63, 'a spike in one bucket is its excursion');
+  // 1 kHz square, ±50 codes, ±3 codes of noise, an edge inside every 50th bucket (owner bench 0.50.0: the meter's
+  // Auto takes HD here): edges are trend, not excursion
+  const sq = (k: number) => (Math.floor(k / 50) % 2 ? 50 : -50);
+  for (let i = 0; i < 100; i++) { const a = sq(i), b = sq(i + 1); lo[i] = Math.min(a, b) - 3; hi[i] = Math.max(a, b) + 3; volts[i] = (a + b) / 2; }
+  const q = autoInputs(fr)!;
+  assert.ok(new AutoChoice().update(q.noise, q.band, q.excursion, true, 0), `a noisy square wave is HD: ${JSON.stringify(q)}`);
+  hi[20] = 90; // a glitch on the flat top
+  const g = autoInputs(fr)!;
+  assert.equal(new AutoChoice().update(g.noise, g.band, g.excursion, true, 0), false, `a glitch on it is Peak: ${JSON.stringify(g)}`);
 }
 
 // --- parseMeas: WAV:MEAS? field order; NAN stays NaN ----------------------------------------
@@ -654,18 +1046,15 @@ checks += 6;
   // 0.22.0 (#171): CNT? is an approximate count, marked like SPEC; CNT is exact.
   assert.equal(parseMeas('1000,1,1,0.001,0,0,1,1,50,10,NAN,1000,1,1,0,0,CNT?\n')!.src, 'CNT?', 'CNT? survives parsing');
   assert.deepEqual(['SPEC', 'CNT?', 'CNT', 'EDGE', 'NONE', 'HOST'].map(approxFreq), [true, true, false, false, false, false]);
-  checks += 2;
-  checks += 4;
 }
 
 // --- DEC:RES? (18 fields, scpi/decode.cpp) and DEC:DATA? CSV (columns by name, csv_stream.cpp) --------
 {
   const r = parseDecRes('done,UART,2,1,3,0,0,4096,4096,7,812,123456789,32768,0x0BADF00D,0x12345678,100000000,1,5')!;
-  assert.deepEqual(r, { status: 'done', protocol: 'UART', events: 2, lost: 1, dropped: 3, revision: 5 });
+  assert.deepEqual(r, { status: 'done', protocol: 'UART', events: 2, lost: 1, dropped: 3, hash: '0x12345678', revision: 5 });
   for (const bad of ['-230', '0', '', 'done,UART,2,1,3,0,0,4096,4096,7,812,123456789,32768,0x0BADF00D,0x12345678,100000000,1']) {
     assert.equal(parseDecRes(bad), null, `DEC:RES? "${bad}" is no result`);
   }
-  checks += 5;
 
   const head = 'event_index,group,cont,group_last,start_sample,end_sample,start_s,end_s,time_ref,protocol,kind,status,flags,flags_hex,id_hex,id_bits,lin_pid_hex,rw,element_bits,element_count,data_hex,data_ascii,crc_model';
   const uart = [
@@ -682,7 +1071,40 @@ checks += 6;
     'dmx_packet,0.5,,00 FF,,1,2,0.000092,0.000012', ''].join('\n'));
   assert.deepEqual(dmx.map((e) => [e.start, e.kind, e.hex, e.ascii]), [[0.5, 'dmx_packet', '00 FF', '']], 'v3 (more columns, another order) by name, LF endings');
   assert.deepEqual(parseDecCsv('# events=0\r\n' + head + '\r\n'), [], 'no events: header only');
-  checks += 3;
+  // id_hex (0.23: address, ROM command, LED or PHY number; firmware csv_stream.cpp): empty for UART.
+  const modbus = [head, '0,0,0,1,100,900,0.0001,0.0009,trigger,modbus,modbus_frame,ok,,0x0000,11,,,,8,6,03 00 6B 00 03,,crc16_modbus'].join('\n');
+  assert.deepEqual(parseDecCsv(modbus).map((e) => [e.kind, e.id, e.hex]), [['modbus_frame', '11', '03 00 6B 00 03']], 'a Modbus frame keeps its address');
+  assert.deepEqual(parseDecCsv(uart).map((e) => e.id), ['', '', ''], 'UART rows have no ID');
+  // extra: the protocol's own non-empty columns, not the bookkeeping ones (event_index, end_s, status …).
+  assert.deepEqual(parseDecCsv(modbus)[0].extra, { crc_model: 'crc16_modbus' }, 'Modbus: its CRC model in the details');
+  assert.deepEqual(dmx[0].extra, { dmx_first_slot: '1', dmx_slots: '2', break_s: '0.000092', mab_s: '0.000012' }, 'DMX512 v3 columns in the details');
+
+  // The Decoder table's filter: text in any shown cell, case ignored; "flagged only" and text must both pass.
+  const [u0, u1, u2] = parseDecCsv(uart), [mb] = parseDecCsv(modbus);
+  const shown = (text: string, flagged = false) => [u0, u1, u2].map((e) => decMatch(e, text, flagged));
+  assert.deepEqual(shown(''), [true, true, true], 'empty filter: every row');
+  assert.equal(decMatch(mb, '6b', false), true, 'hex byte, case ignored');
+  assert.equal(decMatch(mb, '11', false), true, 'the ID cell');
+  assert.equal(decMatch(mb, 'CRC16', false), true, 'a details value');
+  assert.equal(decMatch(mb, 'model', false), true, 'a details name (shown as name=value)');
+  assert.deepEqual(shown('framing'), [false, true, false], 'a flag, case ignored');
+  assert.deepEqual(shown('uart_data'), [true, true, true], 'the kind');
+  assert.deepEqual(shown('"'), [false, false, true], 'ASCII cell');
+  assert.deepEqual(shown('zz'), [false, false, false], 'text in no cell');
+  assert.deepEqual(shown('', true), [false, true, false], 'flagged only');
+  assert.deepEqual(shown('48', true), [false, false, false], 'flagged only and text must both pass');
+  assert.deepEqual(shown('69', true), [false, true, false], 'flagged row with the text');
+}
+
+// --- scopeDiff interleave: ACQ:INT does not release the panel's held record (0.23.10 scope.cpp, unlike
+// Engine::apply), and a held record makes the meter refuse it (-221): WAV:SNAP goes right before it.
+{
+  const sc = useDev.getState().scope;
+  for (const mode of ['ON', 'OFF', 'AUTO'] as const) {
+    const from = { ...sc, interleave: mode === 'OFF' ? 'AUTO' as const : 'OFF' as const };
+    assert.deepEqual(scopeDiff(from, { ...from, interleave: mode }), ['WAV:SNAP', `ACQ:INT ${mode}`], `interleave ${mode}`);
+  }
+  assert.ok(!scopeDiff(sc, { ...sc, tb: sc.tb + 1 }).includes('WAV:SNAP'), 'other settings release it themselves');
 }
 
 // --- trigDiff: the meter refuses (-222) a band end that crosses the other (measured 0.21.19). Replaying the
@@ -708,7 +1130,6 @@ checks += 6;
       const cmds = trigDiff(at(type, ...from), at(type, ...to), true);
       assert.deepEqual(replay({ lvLow: from[0], lvHigh: from[1] }, cmds), [...to], `${type} band ${what}`);
       assert.ok(!cmds.some((c) => c.startsWith('TRIG:EDGE:LEV')), `${type}: no EDGE:LEV for a band`);
-      checks += 2;
     }
   }
   assert.deepEqual(trigDiff(at('RUNT', 0.5, 1), at('RUNT', 0.5, 1), true), [], 'unchanged band sends nothing');
@@ -718,7 +1139,6 @@ checks += 6;
   assert.deepEqual(trigDiff(at('EDGE', 0, 0), { ...at('PULS', 0, 0), when: 'LESS', level: 2 }, true), ['TRIG:MODE PULS', 'TRIG:WHEN LESS', 'TRIG:EDGE:LEV 2']);
   // Older firmware: whatever the store says, only the Edge settings go out.
   assert.deepEqual(trigDiff(at('EDGE', 0, 0), { ...at('RUNT', 0.5, 1), when: 'ANY', tUpp: 2e-6, level: 1 }, false), ['TRIG:EDGE:LEV 1']);
-  checks += 4;
 }
 
 // --- genDiff: SOUR:FUNC must never be sent while the frequency is over the new shape's limit
@@ -731,28 +1151,89 @@ checks += 6;
   assert.deepEqual(genDiff({ ...g, amp: 3, freq: 8e6 }, { ...g, amp: 5, freq: 1e3 }, 'ZT706S'), ['SOUR:FREQ 1000', 'SOUR:VOLT 5.0']);
   assert.deepEqual(genDiff(g, { ...g, low: 100, out: true }, 'ZT706S'), ['OUTP ON']);
   assert.deepEqual(genDiff(g, { ...g, low: 100, out: true }, 'ZT703S'), ['SOUR:LEV:LOW 100', 'OUTP ON']);
-  checks += 6;
+}
+
+// --- AWG tables: the meter's CSV rules, presets spanning the code range, trace resampling, the block payload
+{
+  const z3 = MODELS.ZT703S.arb!, z6 = MODELS.ZT706S.arb!;
+  const csv = '\uFEFFcode\r\n# ramp\r\n500\r\n\r\n1000\r\n1500\r\n2000\r\n';
+  assert.deepEqual(parseArbCsv(csv, z3), { codes: Uint16Array.from([500, 1000, 1500, 2000]) }, 'docs/AWG.md example, BOM, CRLF, heading, comment');
+  assert.match((parseArbCsv('code\n1\n2\n3\n4\n5\n4096\n', z3) as { error: string }).error, /^Line 7: "4096"/);
+  assert.match((parseArbCsv('1\n2.5\n', z3) as { error: string }).error, /^Line 2/, 'a fraction is refused');
+  assert.match((parseArbCsv('-1\n2\n', z3) as { error: string }).error, /^Line 1/, 'a negative first line is no heading');
+  const lines = Array.from({ length: 300 }, (_, i) => i).join('\n');
+  assert.match((parseArbCsv(lines, z6) as { error: string }).error, /20 to 255/);
+  assert.equal((parseArbCsv(lines, z3) as { codes: Uint16Array }).codes.length, 300);
+  for (const p of PRESETS.filter((x) => x.id !== 'dc')) for (const n of [20, 1024]) {
+    const c = presetTable(p.id, n, 100, 3000)!;
+    assert.deepEqual([c.length, Math.min(...c), Math.max(...c)], [n, 100, 3000], `${p.id} at ${n} spans 100..3000`);
+  }
+  assert.deepEqual(presetTable('noise', 50, 0, 4095), presetTable('noise', 50, 0, 4095), 'noise is stable');
+  assert.deepEqual([...new Set(presetTable('dc', 64, 100, 3000))], [3000], 'DC: the high code throughout');
+  const pulse = presetTable('pulse', 1000, 0, 4095)!;
+  assert.equal(pulse.filter((c) => c === 4095).length, 100, 'pulse: 10 % duty');
+  // Harmonics played 20 periods into the scope: the panel's THD reads √(0.1² + 0.05²) = 11.2 %.
+  const harm = presetTable('harm', 1024, 0, 4095)!;
+  const played = Float32Array.from({ length: 20 * 1024 }, (_, i) => (harm[i % 1024] / 4095) * 200 - 100);
+  near(harmonics({ ch: 0, seq: 1, xinc: 1e-6, xorig: 0, volts: played, scale: { yinc: 1, zero: 0, yref: 128 }, clipped: false }, 20.3 / (played.length * 1e-6)).pct, 100 * Math.hypot(0.1, 0.05), 0.1, 'Harmonics preset THD');
+  assert.ok(PRESETS.filter((x) => x.fine).map((x) => x.id).join() === 'burst,chirp,am', 'the 200-point note: Burst, Chirp, AM');
+  // Silhouettes alternate top and bottom: at the middle of the heart the top dips to 0, the bottom is its point.
+  const h = presetTable('heart', 1024, 0, 4095)!;
+  assert.ok(h[0] === h[1] && h[512] === h[0] && h[513] === 0 && h[300] - h[301] > 2000, 'heart: flat outside, top then bottom inside');
+  const d = presetTable('duck', 1024, 0, 4095)!;
+  assert.ok(d[512] - d[513] > 1500 && Math.abs(d[50] - d[51]) < 100, 'duck: body filled top to bottom, the line into the beak thin');
+  const ramp = Float32Array.from({ length: 1000 }, (_, i) => i / 999 - 0.5);
+  assert.deepEqual([...fromTrace(ramp, 5, 0, 4000)!], [0, 1000, 2000, 3000, 4000], 'a ramp resamples to a ramp spanning low..high');
+  assert.equal(fromTrace(new Float32Array(100).fill(1.2), 10, 0, 4095), null, 'flat trace refused');
+  assert.deepEqual([...arbBlock(Uint16Array.from([1, 4095]))], [1, 0, 0xff, 0x0f]);
+  assert.deepEqual([...codesOf(arbBlock(Uint16Array.from([10, 59, 2560, 4095])))], [10, 59, 2560, 4095]);
+  assert.equal(rateError(6_250_001, z3), null, 'above 6.25 MS/s is the clock\'s call (-222)');
+  assert.match(rateError(10_000_001, z3) ?? '', /1 to 10000000/);
+  assert.match(rateError(1.5, z3) ?? '', /whole/);
+}
+
+// --- AWG: read back as AWG, never sent a frequency, left through the widest shape, restored by Bode
+{
+  const g = { ...useDev.getState().gen, freq: 2500 };
+  const levels = ['Dedicated', '0', '4095', 'FACT'];
+  const r = parseGen(['ARB', 'NAN', '50', '1', 'OFF', ...levels, '48000'], g, 'ZT703S', true);
+  assert.equal(r.shape, 'ARB', 'SOUR:FUNC? ARB reads as AWG');
+  assert.equal(r.freq, 2500, 'the built-in frequency is kept under AWG (FREQ? is AWG repetition or NAN)');
+  assert.equal(r.arbRate, 48000);
+  assert.equal(parseGen(['SIN', '1000', '50', '0', 'OFF', ...levels], g, 'ZT703S', false).arbRate, g.arbRate, 'no AWG query, rate kept');
+  const arb = { ...g, shape: 'ARB' as const };
+  assert.deepEqual(genDiff(g, arb, 'ZT703S'), ['SOUR:FUNC ARBitrary']);
+  assert.deepEqual(genDiff(arb, { ...arb, freq: 9e5 }, 'ZT703S'), [], 'no SOUR:FREQ while AWG plays');
+  assert.deepEqual(genDiff(arb, { ...g, shape: 'SIN', freq: 1e3 }, 'ZT703S'), ['SOUR:FUNC SQUare', 'SOUR:FREQ 1000', 'SOUR:FUNC SINusoid'], 'ZT703S leaves AWG through the square');
+  assert.deepEqual(genDiff(arb, { ...g, shape: 'SIN', freq: 1e3 }, 'ZT706S'), ['SOUR:FUNC SINusoid', 'SOUR:FREQ 1000'], 'ZT706S: the sine is the widest');
+  assert.deepEqual(genDiff(g, { ...arb, arbRate: 5000, out: true }, 'ZT703S'), ['SOUR:FUNC ARBitrary', 'SOUR:ARB:SRAT 5000', 'OUTP ON'], 'AWG and its rate before the output');
+  assert.deepEqual(genRestore({ ...arb, out: true }, 'ZT703S'), ['OUTP ON', 'SOUR:FUNC ARBitrary'], 'Bode puts AWG back, no frequency or rate');
+  assert.equal(genRestore(g, 'ZT703S')[2], 'SOUR:FUNC SINusoid', 'a shape restores as before');
+  assert.equal(genRestore({ ...g, shape: 'SQU', freq: 1e6 }, 'ZT703S')[1], 'SOUR:FREQ 343999', 'the first SOUR:FREQ fits the sweep\'s sine');
+  assert.equal(arbBlocker('ZT702S', '0.23.20'), SQUARE_ONLY);
+  assert.match(arbBlocker('ZT703S', '0.22.11') ?? '', /0\.22\.12/);
+  assert.equal(arbBlocker('ZT706S', '0.23.20'), null);
+  assert.ok(genHalvesScope('ZT703S', { ...arb, out: true }), 'AWG plays through the DAC: scope halved');
 }
 
 // --- Bode re-range: one step up on clipping, straight down when tiny, else exactly unchanged ---
 {
   const sine = (amp: number) => frame(0, 1000, 1e-5, (t) => amp * Math.sin(2 * Math.PI * 1000 * t));
   const steps = VDIV_MV.map((m) => m / 1000), i1v = steps.indexOf(1);
-  assert.deepEqual(rerange([sine(4.5), sine(0.5), sine(2)], [1, 1, 1.0000001], [1, 1, 1]), [steps[i1v + 1], steps[i1v - 1], 1.0000001]);
+  assert.deepEqual(rerange([sine(4.5), sine(0.5), sine(2)].map(frameSpan), [1, 1, 1.0000001], [1, 1, 1]), [steps[i1v + 1], steps[i1v - 1], 1.0000001]);
   // A tiny channel lands in one call where one-step walking would end (≥ 1.5 div p-p, or 20 mV/div).
   for (const amp of [0.0001, 0.004, 0.017, 0.051, 0.13, 0.31, 0.7]) {
     let i = i1v;
     while (i > 0 && (2 * amp) / steps[i] < 1.5) i--;
-    assert.deepEqual(rerange([sine(amp)], [1], [1]), [steps[i]], `${amp} V from 1 V/div`);
+    assert.deepEqual(rerange([sine(amp)].map(frameSpan), [1], [1]), [steps[i]], `${amp} V from 1 V/div`);
   }
   // Under one 8-bit code a signal reads flat: at 5 V/div (0.2 V codes) that is not proof of silence, so
   // the jump goes only where one code would show (0.1 V/div), not on to 20 mV where it could clip.
   const flat = { ...sine(0), scale: { yinc: 0.2, zero: 0, yref: 128 } };
-  assert.deepEqual(rerange([flat], [5], [1]), [0.1]);
+  assert.deepEqual(rerange([flat].map(frameSpan), [5], [1]), [0.1]);
   // Tiny but offset (0.1 V DC): never down into a range its peak would clip, or it steps back up for ever.
   const offset = frame(0, 1000, 1e-5, (t) => 0.1 + 0.01 * Math.sin(2 * Math.PI * 1000 * t));
-  assert.deepEqual([rerange([offset], [1], [1]), rerange([offset], [0.04], [1])], [[0.04], [0.04]]);
-  checks += 4;
+  assert.deepEqual([rerange([offset].map(frameSpan), [1], [1]), rerange([offset].map(frameSpan), [0.04], [1])], [[0.04], [0.04]]);
 }
 
 // --- Bode restore covers everything the sweep touches on the scope -------------------------
@@ -760,7 +1241,6 @@ checks += 6;
   const head = (c: string) => c.split(' ')[0];
   const touched = new Set([...sweepScope(true), ...pointCmds(1000, 1e-3), 'CHAN1:SCAL 1', 'CHAN2:SCAL 1'].map(head).filter((h) => !h.startsWith('SOUR') && h !== 'RUN'));
   assert.deepEqual(pointCmds(1000, 1e-3, 1e-3), ['SOUR:FREQ 1000'], 'an unchanged timebase is not sent again');
-  checks++;
   const saved = {
     tb: '0.001', hoff: '0', swe: 'NORMal', stat: 'STOP', src: 'CHAN2', d1: '1', d2: '0',
     s1: '0.5', s2: '2', o1: '0.1', o2: '-0.4', p1: '10', p2: '1', c1: 'DC', c2: 'GND', roll: '1', mdep: '2.58048e+5',
@@ -776,12 +1256,10 @@ checks += 6;
   // ACQ:MDEP is per enabled channel (firmware RecordBudget::covering): 2 channels on a 64K budget report 32 768.
   const two = (mdep: string) => scopeRestore({ ...saved, d2: '1', mdep }).find((c) => c.startsWith('ACQ:MDEP'));
   assert.deepEqual([two('3.2768e+4'), two('1.26976e+5'), two('2.58048e+5')], ['ACQ:MDEP 32768', 'ACQ:MDEP 131072', 'ACQ:MDEP 262144']);
-  checks += 5;
   for (const h of touched) assert.ok(restore.some((c) => head(c) === h), `restore misses ${h}`);
   assert.ok(restore.includes('TRIG:SWE NORM') && restore.includes('TRIG:EDGE:SOUR CHAN2') && restore.at(-1) === 'STOP', restore.join('; '));
   assert.ok(scopeRestore({ ...saved, swe: 'SINGle', stat: 'WAIT' }).at(-1) === 'SING', 'single is restored with SING');
   assert.ok(!scopeRestore({ ...saved, s1: '' }).some((c) => c.startsWith('CHAN1:SCAL')), 'missing value is skipped');
-  checks += 4;
   // The trigger type: Edge before any channel change, the user's type back only after the channels and the
   // level (in Runt/Rise-fall a V/div or offset change clamps the band's other level to the screen).
   const sweep = sweepScope(true), first = (list: string[], re: RegExp) => list.findIndex((c) => re.test(c));
@@ -793,7 +1271,6 @@ checks += 6;
   assert.ok(lev > last(restore, /^CHAN\d:(SCAL|OFFS|PROB)/) && mode > lev, `restore: channels, then level, then type (${restore.join('; ')})`);
   assert.ok(restore.includes('TRIG:EDGE:LEV 1.44375') && restore.includes('TRIG:MODE RUNT') && restore.includes('TRIG:EDGE:SLOP NEG') && restore.includes('TRIG:EDGE:NREJ ON'));
   assert.ok(!scopeRestore({ ...saved, mode: '' }).some((c) => c.startsWith('TRIG:MODE')), 'no type read (older firmware): none restored');
-  checks += 6;
 }
 
 // --- unsavedData: the reload/close guard fires exactly when a log or Bode result would be lost
@@ -806,7 +1283,6 @@ for (const [s, want, what] of [
   [{ ...s0, bode: { ...s0.bode, points: [{ f: 1, db: 0, ph: 0 }] } }, true, 'Bode result'],
 ] as const) {
   assert.equal(unsavedData(s), want, `unsavedData: ${what}`);
-  checks++;
 }
 
 // --- Recording: chunked columns, one NaN entry per gap, `gen` moves on clear and load ------------
@@ -828,7 +1304,6 @@ for (const [s, want, what] of [
   r.clear();
   assert.deepEqual([r.length, r.valid, r.chunks.length, r.gen !== g], [0, 0, 0, true], 'clear empties and moves gen');
   assert.equal(REC_MAX, 1_800_000);
-  checks += 9;
 }
 
 // --- CSV parts: header once, one row per reading, no row for a break, columns as before --------
@@ -837,7 +1312,6 @@ for (const [s, want, what] of [
   r.push(0, 1.5); r.push(1, 1.25); r.gap(2); r.push(3, 2);
   const csv = r.csvParts('DC Voltage', 'V').join('');
   assert.equal(csv, 'time,function,value,unit\n1970-01-01T00:00:00.000Z,DC Voltage,1.5,V\n1970-01-01T00:00:01.000Z,DC Voltage,1.25,V\n1970-01-01T00:00:03.000Z,DC Voltage,2,V\n');
-  checks++;
 }
 
 // --- flushPlan: what a flush writes; a wrong plan corrupts the saved copy silently ---------------
@@ -856,7 +1330,6 @@ for (const [s, want, what] of [
     [plan({ gen: 7, length: 1502 }, 7, 1502), null, 'just loaded'],
   ] as const) {
     assert.deepEqual(got, want, `flushPlan: ${what}`);
-    checks++;
   }
 }
 
@@ -878,7 +1351,6 @@ for (const [s, want, what] of [
   assert.deepEqual(decimate(new Recording(), 0, 10).t, [], 'empty');
   assert.deepEqual(decimate(rec([1, NaN, 2, NaN, 3, NaN, 4]), 0, 6, 1200).gaps, [1, 3, 5], 'a marker per gap in sparse columns');
   assert.deepEqual(decimate(rec([...Array(300).fill(1), NaN, 1, NaN, ...Array(300).fill(1)]), 0, 600, 2).gaps, [300], 'one marker per wide column, at its first gap');
-  checks += 9;
 
   // The block-summary path equals a plain per-column scan, gaps and ties included.
   const columnPoints = (r: Recording, idx: number[]) => {
@@ -913,7 +1385,6 @@ for (const [s, want, what] of [
   for (let i = 0; i < 200_000; i++) (rnd() < 0.001 ? r.gap(i / 3) : r.push(i / 3, Math.round(rnd() * 50) / 10));
   for (const [x0, x1, cols] of [[0, r.t(r.length - 1), 1200], [100, 5000, 300], [-50, 70_000, 7], [20_000, 20_010, 1200], [1234.5, 60_000, 1200]]) {
     assert.deepEqual(pairs(decimate(r, x0, x1, cols)), naive(r, x0, x1, cols), `summary path = plain scan for [${x0}, ${x1}] / ${cols}`);
-    checks++;
   }
 }
 
@@ -935,7 +1406,6 @@ for (const [s, want, what] of [
   };
   const fast = median(() => decimate(r, 0, x1, cols)), raw = median(rawScan);
   assert.ok(raw / fast >= 2, `decimate ${fast.toFixed(2)} ms vs raw scan ${raw.toFixed(2)} ms`);
-  checks++;
 }
 
 // --- host UART decoder: synthetic lines with known bytes, timing, errors and polarity ------------
@@ -977,12 +1447,10 @@ for (const [s, want, what] of [
   const sony = cfgOf(38400, '8O1'), fsSony = 384000;
   const hello = run(synthUart(text('Hello'), sony, fsSony), sony, fsSony);
   assert.deepEqual(hello.map((b) => [b.value, b.err, b.line]), text('Hello').map((c) => [c, undefined, 'CH1']), 'Hello 8O1');
-  checks++;
   hello.forEach((b, k) => near(b.t, (3 + 11 * k) / 38400, 1 / 38400, `Hello byte ${k} time`));
   // MSB first, for the odd device that sends so.
   const msb = cfgOf(38400, '8N1', { lsbFirst: false });
   assert.deepEqual(run(synthUart([0x01, 0x80], msb, fsSony), msb, fsSony).map((b) => b.value), [0x01, 0x80], 'MSB first');
-  checks++;
 
   // 9600 8N1 with the sender's clock 3 % off either way: sampling from each start edge keeps the drift
   // under half a bit over the frame.
@@ -990,30 +1458,25 @@ for (const [s, want, what] of [
   for (const baudErr of [0.03, -0.03]) {
     const got = run(synthUart(text('Test 123'), visca, 96000, { baudErr }), visca, 96000);
     assert.deepEqual(got.map((b) => [b.value, b.err]), text('Test 123').map((c) => [c, undefined]), `9600 8N1 at ${baudErr * 100} % baud error`);
-    checks++;
   }
 
   // A wrong parity bit keeps the value and marks it; a SPACE stop bit is a framing error.
   const tsl = cfgOf(38400, '8E1');
   assert.deepEqual(run(synthUart([0x41, 0x5a], tsl, fsSony, { badParity: true }), tsl, fsSony).map((b) => [b.value, b.err]), [[0x41, 'parity'], [0x5a, 'parity']], 'parity error');
   assert.deepEqual(run(synthUart([0x41], sony, fsSony, { stopSpace: true }), sony, fsSony).map((b) => [b.value, b.err]), [[0x41, 'framing']], 'framing error');
-  checks += 2;
 
   // A 2 ms SPACE at 9600 (a frame is 1.04 ms) is one break, then the line decodes on.
   const brk = run(synthUart([0x55, { space: 0.002 }, { mark: 0.0005 }, 0x55], visca, 96000), visca, 96000);
   assert.deepEqual(brk.map((b) => [b.value, b.err]), [[0x55, undefined], [0, 'break'], [0x55, undefined]], '2 ms SPACE is one break');
-  checks++;
 
   // Inverted polarity: idle low on the wire, decoded with inverted set.
   const inv = cfgOf(38400, '8N1', { inverted: true });
   assert.deepEqual(run(synthUart(text('Hi'), inv, fsSony), inv, fsSony).map((b) => b.value), text('Hi'), 'inverted polarity');
-  checks++;
 
   // DMX512 at 250 kBd 8N2: break (>= 88 µs), mark after break, start code 00, three slots.
   const dmx = cfgOf(250000, '8N2'), fsDmx = 2.5e6;
   const pkt = run(synthUart([{ space: 100e-6 }, { mark: 12e-6 }, 0x00, 0x10, 0x80, 0xff], dmx, fsDmx), dmx, fsDmx);
   assert.deepEqual(pkt.map((b) => [b.value, b.err]), [[0, 'break'], [0, undefined], [0x10, undefined], [0x80, undefined], [0xff, undefined]], 'DMX break + start code + 3 slots');
-  checks++;
 
   // An RS-422 pair as two single-ended channels: A swings ±2.5 V, B is its complement.
   const pairCfg = cfgOf(38400, '8N1', { threshold: 0, hysteresis: 0.5 });
@@ -1027,7 +1490,6 @@ for (const [s, want, what] of [
   assert.throws(() => differential({ seq: 7, xinc: 1e-6, volts: a }, { seq: 8, xinc: 1e-6, volts: b }), /records differ/, 'mismatched seq throws');
   assert.throws(() => differential({ seq: 7, xinc: 1e-6, volts: a }, { seq: 7, xinc: 2e-6, volts: b }), /intervals differ/, 'mismatched xinc throws');
   assert.throws(() => lineSources([{ ch: 0, seq: 1, xinc: 1e-6, volts: a }], 'duplex'), /Turn on CH2/, 'full duplex needs both channels');
-  checks += 5;
 
   // autoBaud: a mixed-byte stream at 38400 and at 9600, sampled at 1 MSa/s (not a whole number of
   // samples per bit), snaps to the standard rate; a rate far from any standard comes back measured.
@@ -1035,19 +1497,16 @@ for (const [s, want, what] of [
   for (const [baud, msg] of [[38400, 'Hello, world! 0x55'], [9600, 'VISCA 81 01 06 01']] as const) {
     const c = cfgOf(baud, '8N1'), lv = levels(synthUart(text(msg), c, fsAuto), 1.65, 0.3, false);
     assert.equal(autoBaud(lv, 1 / fsAuto)?.baud, baud, `autoBaud ${baud}`);
-    checks++;
   }
   const odd = autoBaud(levels(synthUart(text('UUUU'), cfgOf(14000, '8N1'), fsAuto), 1.65, 0.3, false), 1 / fsAuto);
   near(odd?.baud ?? 0, 14000, 140, 'autoBaud off-standard rate is measured');
   assert.equal(autoBaud(new Uint8Array(100).fill(1), 1e-6), null, 'autoBaud on an idle line');
-  checks++;
 
   // levels(): noise inside the band never flips the state; the first sample's side starts it.
   assert.deepEqual([...levels([0, 1.6, 1.7, 1.6, 1.7, 3.3, 1.6, 1.7, 1.5, 0], 1.65, 0.4, false)], [0, 0, 0, 0, 0, 1, 1, 1, 1, 0], 'Schmitt trigger holds inside the band');
   assert.deepEqual([...levels([2, 3.3, 0], 1.65, 0.4, true)], [0, 0, 1], 'inverted: high is SPACE');
   const noisy = synthUart(text('Noise'), sony, fsSony, { noise: 0.15 });
   assert.deepEqual(run(noisy, sony, fsSony).map((x) => [x.value, x.err]), text('Noise').map((c) => [c, undefined]), 'noise smaller than the band');
-  checks += 3;
   const lvl = autoLevels(synthUart(text('Hello'), sony, fsSony, { hi: 5, lo: 0 }));
   near(lvl.threshold, 2.5, 1e-6, 'autoLevels threshold mid-swing');
   near(lvl.hysteresis, 0.5, 1e-6, 'autoLevels band 10 % of the swing');
@@ -1066,13 +1525,11 @@ for (const [s, want, what] of [
   // An idle line at a too-slow record gives both notes, the slow one first.
   const idleSlow = decodeLine({ line: 'CH1', volts: idle, dt: 1 / 25000 }, { ...sony, baud: 250000 }, null);
   assert.ok(idleSlow.note?.startsWith('Record too slow') && idleSlow.note.includes('No traffic'), 'slow and idle notes together');
-  checks += 3;
 
   // Packet CSV: quoting of commas and quotes in detail, and the kind filter.
   const pk = (kind: PacketKind, detail: string): Packet => ({ t: 1.5, line: 'CH1', bytes: [0xa0, 0x01], proto: 'sony9', kind, name: 'n', detail, check: 'ok' });
   const csvAll = packetsCsv([pk('command', 'a, "b"'), pk('reply', 'x')]).trim().split('\n');
   assert.deepEqual([csvAll.length, csvAll[1].includes('"a, ""b"""'), packetsCsv([pk('command', 'a'), pk('reply', 'x')], 'reply').trim().split('\n').length], [3, true, 2], 'packets csv');
-  checks += 1;
 
   // Hookup guide: every protocol has a pinout, no pin is listed twice, the warning is fixed text.
   for (const p of PROTOCOLS) {
@@ -1080,10 +1537,8 @@ for (const [s, want, what] of [
     assert.ok(h && h.pins.length >= 2, `${p.id} has a pinout`);
     const keys = h.pins.map((x) => x.pin);
     assert.equal(new Set(keys).size, keys.length, `${p.id}: no pin assigned twice`);
-    checks += 2;
   }
   assert.ok(/not isolated/.test(HOOKUP_WARNING), 'hookup warning');
-  checks++;
 
   // DMM checks (#145): tolerance window, SI input, E-series sorting, dB.
   assert.deepEqual([parseSi('4.7k'), parseSi('1.5k'), parseSi('1,5 M'), parseSi('abc'), parseSi('10e3')], [4700, 1500, 1.5e6, null, 10000], 'parseSi');
@@ -1094,32 +1549,29 @@ for (const [s, want, what] of [
   assert.deepEqual([bn.by.get(4700), bn.reject], [2, 1], 'bins and reject');
   near(dBV(1)!, 0, 1e-12, 'dBV 1 V'); near(dBu(0.7746)!, 0, 1e-3, 'dBu'); near(dBm(0.7746, 600)!, 0, 1e-3, 'dBm 600 ohm');
   assert.deepEqual([dBV(0), dBm(1, 0)], [null, null], 'dB of zero');
-  checks += 10;
 
   // Measurement report (#81): one self-contained page, text escaped, only a PNG/JPEG data URL becomes an image.
   const rep = buildReport({ title: 'T <b>', date: new Date('2026-12-16T10:00:00Z'), device: { model: 'ZT703S', serial: 'S1', fw: '0.21.19' }, image: 'data:image/png;base64,AAAA', settings: [['Timebase', '1 ms/div']], meas: { head: ['M', 'CH1', 'CH2'], rows: [['vpp', '3.3', '—']] }, dmm: null });
   assert.deepEqual([rep.includes('T &lt;b&gt;'), rep.includes('<img alt="Screenshot" src="data:image/png;base64,AAAA">'), rep.includes('2026-12-16 10:00:00 UTC'), rep.includes('ZT703S'), rep.includes('Multimeter statistics'), /<script|https?:\/\//.test(rep)], [true, true, true, true, false, false], 'report page');
   assert.ok(!buildReport({ title: 'x', date: new Date(0), device: null, image: 'javascript:alert(1)', settings: [], meas: null, dmm: null }).includes('<img'), 'report: foreign image URL dropped');
   assert.equal(esc('a&"\'<'), 'a&amp;&quot;&#39;&lt;', 'report: escape');
-  checks += 3;
 
   // Sniff session (#96): gaps marked, totals, the pattern stop, the cap drops the oldest.
   {
     const pk = (t: number, kind: PacketKind, bytes: number[], check: 'ok' | 'bad' = 'ok'): Packet => ({ t, line: 'CH1', bytes, proto: 'sony9', kind, name: 'n', detail: '', check });
-    const r1 = addRecord(emptySession(), { at: 0, span: 1, packets: [pk(0.1, 'command', [0x20, 0x01]), pk(0.5, 'nak', [0x12, 0x12], 'bad')] }, { pattern: [0x99] });
-    const r2 = addRecord(r1.session, { at: 3, span: 1, packets: [pk(0.2, 'reply', [0x10])] }, { pattern: [0x12, 0x12] });
+    const r1 = addSessionRecord(emptySession(), { at: 0, span: 1, packets: [pk(0.1, 'command', [0x20, 0x01]), pk(0.5, 'nak', [0x12, 0x12], 'bad')] }, { pattern: [0x99] });
+    const r2 = addSessionRecord(r1.session, { at: 3, span: 1, packets: [pk(0.2, 'reply', [0x10])] }, { pattern: [0x12, 0x12] });
     const gaps = r2.session.rows.filter((r) => r.kind === 'gap');
     assert.deepEqual([r1.hit, r2.hit, gaps.length, gaps[0]?.kind === 'gap' && gaps[0].seconds, r2.session.totals, r2.session.rows.at(-1)?.kind === 'packet' && r2.session.rows.at(-1)!.kind === 'packet' ? (r2.session.rows.at(-1) as { p: Packet }).p.t : null],
       [false, false, 1, 2, { packets: 3, bad: 1, nak: 1, errors: 0 }, 3.2], 'session: gap row, totals, session time');
-    const hit = addRecord(r1.session, { at: 1, span: 1, packets: [pk(0, 'nak', [0x01, 0x12, 0x12])] }, { pattern: [0x12, 0x12] });
+    const hit = addSessionRecord(r1.session, { at: 1, span: 1, packets: [pk(0, 'nak', [0x01, 0x12, 0x12])] }, { pattern: [0x12, 0x12] });
     assert.equal(hit.hit, true, 'session: pattern inside a packet stops the sniff');
     let capped = emptySession();
-    for (let k = 0; k < 5; k++) capped = addRecord(capped, { at: k * 2, span: 1, packets: [pk(0, 'command', [k]), pk(0.5, 'command', [k])] }, { cap: 4 }).session;
+    for (let k = 0; k < 5; k++) capped = addSessionRecord(capped, { at: k * 2, span: 1, packets: [pk(0, 'command', [k]), pk(0.5, 'command', [k])] }, { cap: 4 }).session;
     const left = capped.rows.flatMap((r) => (r.kind === 'packet' ? [r.p.bytes[0]] : []));
     assert.deepEqual([left, capped.dropped, capped.rows[0].kind], [[3, 3, 4, 4], 6, 'packet'], 'session: cap drops the oldest, a leading gap goes too');
     assert.deepEqual([patternBytes(''), patternBytes('90 60 41'), 'error' in (patternBytes('zz') as object)], [null, [0x90, 0x60, 0x41], true], 'session: pattern text');
     assert.ok(totalsText(capped).includes('6 oldest dropped'), 'session: totals line');
-    checks += 5;
   }
 
   // Edge latency (#119): debounce of a bouncing relay, filter pairing, both kinds of miss, the edge cut by the record end.
@@ -1141,7 +1593,6 @@ for (const [s, want, what] of [
     const pre = edgeLatency(deb.slice(0, 1), [pk(0.12, 'x', [0x90, 0x41]), pk(0.121, 'x', [0x81])], 1, { windowS: 0.05, filter: { hexPrefix: [0x81] } });
     assert.deepEqual([pre.pairs.length, +(pre.pairs[0].latencyS * 1000).toFixed(1)], [1, 21], 'edge latency: hex prefix filter');
     assert.deepEqual([latencyHistogram([{ latencyS: 0.01 }, { latencyS: 0.02 }, { latencyS: 0.02 }], 2), latencyCsv(res).split('\n')[0]], [[0, 3], 'edge_s,message_s,latency_ms,message'], 'edge latency: histogram and csv');
-    checks += 5;
   }
 
   // Math traces, references, mask and limits (#141-#144, pure functions).
@@ -1170,7 +1621,6 @@ for (const [s, want, what] of [
     for (const x of [2, 4, 4, 4, 5, 5, 7, 9]) r = runAdd(r, x);
     near(r.mean, 5, 1e-12, 'running mean'); near(runSigma(r), Math.sqrt(32 / 7), 1e-12, 'running sigma (n-1)');
     assert.deepEqual([r.min, r.max, runAdd(r, NaN).n], [2, 9, 8], 'running min/max, NaN skipped');
-    checks += 14;
   }
 
   // B4 lens frames (#21): length, function, data, checksum summing to 0; unknown codes stay raw; resync after a bad byte.
@@ -1187,13 +1637,11 @@ for (const [s, want, what] of [
     const re = parseB4Lens(bt([0xEE, ...fr(0x01, [])]));
     assert.deepEqual(re.map((p) => p.check), ['bad', 'ok'], 'b4lens: resync after a corrupt byte');
     assert.deepEqual([percent16(0, 0), +percent16(0x7F, 0xFF).toFixed(2), percent16(0xFF, 0xFF)], [0, 50, 100], 'b4lens: 16-bit position as percent');
-    checks += 5;
   }
 
   // Agent access offline (#126): the tools that work without a device are exactly the ones the catalog says so for.
   assert.deepEqual(CATALOG.filter((t) => !needsDevice(t.name)).map((t) => t.name), ['identify', 'open_capture', 'interpret'], 'mcp: tools that work without a device');
   assert.ok(CATALOG.filter((t) => needsDevice(t.name)).length === CATALOG.length - 3 && needsDevice('dmm_read') && needsDevice('scpi'), 'mcp: everything else needs the device');
-  checks += 2;
 
   // Custom protocols (#33): a definition equivalent to Pelco-D decodes like it, bad ones say what is wrong.
   {
@@ -1214,22 +1662,6 @@ for (const [s, want, what] of [
     const tels = [[0xA5, 1, 2, 0x10, 0, 0xB8], [0xA5, 2, 2, 0x10, 0, 0xB9], [0xA5, 3, 4, 0x10, 0, 0xBC]];
     const dr = draftFromCluster(tels, { algo: 'sum8', start: 0, end: 5, checkAt: 5, width: 1, hits: 3, total: 3 }, 9600, '8N1');
     assert.deepEqual([validateDef(dr), dr.sync, dr.fields.map((f) => f.offset), dr.length], [[], [0xA5], [1, 2, 3, 4], 6], 'custom: draft from a cluster validates');
-    checks += 6;
-  }
-
-  // AWG (#6): the block is the documented IEEE definite-length block of little-endian int16, limits and CSV follow the firmware doc.
-  {
-    const b = awgBlock([500, 4095, 1]);
-    assert.deepEqual([...b], [...new TextEncoder().encode('SOUR:ARB:DATA #16'), 0xF4, 0x01, 0xFF, 0x0F, 0x01, 0x00, 0x0A], 'awg: block bytes');
-    assert.ok(isAwgBlock(b) && !isAwgBlock(new TextEncoder().encode('MMEM:UPL:DATA #10')), 'awg: only the AWG block passes the firmware guard');
-    const lp = loadPlan(shapeCodes('ramp', 20), 20000);
-    assert.deepEqual([lp[0], lp[2], lp[3], lp.length], ['OUTP OFF', 'SOUR:FUNC ARB', 'SOUR:ARB:SRAT 20000', 4], 'awg: load never turns the output on');
-    assert.deepEqual([shapeCodes('sine', 4), shapeCodes('square', 4), shapeCodes('ramp', 4)], [[2048, 4095, 2048, 0], [4095, 4095, 0, 0], [0, 1024, 2048, 3071]], 'awg: shapes');
-    assert.deepEqual([checkCodes([1], 'ZT703S').length, checkCodes(new Array(1025).fill(0), 'ZT703S').length, checkCodes(new Array(19).fill(0), 'ZT706S').length, checkCodes([0, 4096], 'ZT703S').length, checkCodes([0, 4095], 'ZT703S').length], [1, 1, 1, 1, 0], 'awg: limits');
-    assert.deepEqual(parseCsv('\uFEFFcode\r\n# note\r\n500\n\n1000\n').codes, [500, 1000], 'awg: csv');
-    assert.ok(parseCsv('1\nabc\n').error?.startsWith('line 2'), 'awg: csv error names the line');
-    assert.deepEqual([repeatHz(1_024_000, 1024), rateFor(1000, 1024, 'ZT703S'), rateFor(1e6, 1024, 'ZT703S')], [1000, 1_024_000, 6_250_000], 'awg: rate and frequency');
-    checks += 8;
   }
 
   // Status poller (#11): the AWG table, played back as volts, decodes to the telegram with the real UART decoder.
@@ -1246,19 +1678,16 @@ for (const [s, want, what] of [
     assert.ok('error' in tooLong && tooLong.error.includes('shorten'), 'poller: a telegram that does not fit says so');
     assert.deepEqual(uartBits([0x01], '8E1'), [0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 1], 'poller: even parity bit, LSB first');
     assert.deepEqual(uartBits([0x01], '8O1').slice(9), [0, 1], 'poller: odd parity bit');
-    checks += 6;
   }
 
   // A frame cut by the record end is dropped, not read past the end.
   const ab = synthUart(text('AB'), sony, fsSony), cut = ab.subarray(0, Math.round(fsSony * (3 + 11 + 6) / 38400));
   assert.deepEqual(run(cut, sony, fsSony).map((x) => x.value), [0x41], 'frame cut by the record end');
-  checks++;
 
   // Samples per bit and the slow-record note; byte rendering for the list.
   near(samplesPerBit(1e-6, 250000), 4, 1e-9, 'samples per bit');
   assert.deepEqual([slowNote(4)?.startsWith('Record too slow: 4.0 samples per bit'), slowNote(10)], [true, null], 'slow-record note');
   assert.deepEqual([fmtByte(0x48, 8, false), fmtByte(0x48, 8, true), fmtByte(0x0a, 8, true), fmtByte(0x1ff, 9, false)], ['48', 'H', '.', '1FF'], 'fmtByte');
-  checks += 2;
 
   // --- wiring diagnosis (#133): re-decode the record with A/B swapped, another baud or framing ---
   // Telegrams with an idle gap between them, as a controller sends them.
@@ -1275,7 +1704,6 @@ for (const [s, want, what] of [
   assert.deepEqual([dv?.fix, dv?.protocol?.id, dv?.framingAfter], [{ inverted: true }, 'visca', 0], 'inverted VISCA: fix Inverted on');
   assert.ok(dv!.text.startsWith('The probe is on the B (−) wire, or the line is inverted: decodes cleanly as VISCA with Inverted on'), dv!.text); // one wire vs GND
   assert.ok(dv!.framingBefore > dv!.framingAfter || viscaLines[0].errors.break > 0, 'diagnosis improves the decode');
-  checks += 3;
 
   // An RS-485 pair at the DMX rate with A and B swapped: the difference is negated.
   const dmxTgs: Item[] = [];
@@ -1286,7 +1714,6 @@ for (const [s, want, what] of [
   assert.ok(needsDiagnosis(swapped.map((x) => decodeLine(x, dmxCfg, null))), 'swapped DMX pair needs a diagnosis');
   const dd = diagnoseWiring(swapped, dmxCfg, noLv);
   assert.deepEqual([dd?.fix, dd?.protocol?.id], [{ inverted: true }, 'dmx'], 'swapped DMX pair: fix Inverted on');
-  checks += 2;
 
   // Sony 9-pin at 38400 8O1 read at 9600: Auto baud's measurement is the fix.
   const sonyTgs = [[0x20, 0x01, 0x21], [0x10, 0x01, 0x11], [0x20, 0x00, 0x20], [0x10, 0x01, 0x11], [0x61, 0x0c, 0x01, 0x6e], [0x10, 0x01, 0x11]];
@@ -1296,7 +1723,6 @@ for (const [s, want, what] of [
   const ds = diagnoseWiring(src1(sonyV, fsSony), sony9600, noLv);
   assert.deepEqual([ds?.fix, ds?.protocol?.id], [{ baud: 38400 }, 'sony9'], 'Sony 9-pin at 9600: fix baud 38400');
   assert.ok(ds!.text.startsWith('Baud is 38400, not 9600'), ds!.text);
-  checks += 2;
 
   // TSL UMD 3.1 (8E1) read as 8N1: the parity bit lands on the stop bit.
   const tslPkt = (addr: number, label: string) => [0x80 + addr, 0x03, ...text(label.padEnd(16))];
@@ -1306,7 +1732,6 @@ for (const [s, want, what] of [
   const dt = diagnoseWiring(src1(tslV, fsSony), tsl8n1, noLv);
   assert.deepEqual(dt?.fix, { parity: 'E' }, '8E1 read as 8N1: fix parity E');
   assert.ok(dt!.text.startsWith('Frames carry a parity bit: 8E1'), dt!.text);
-  checks += 2;
 
   // A clean line needs nothing and gets nothing.
   const viscaOk = synthUart(withGaps(viscaTgs, 0.004), cfgOf(9600, '8N1'), 96000);
@@ -1315,7 +1740,6 @@ for (const [s, want, what] of [
   // A clean line Identify cannot place asks for one, but no change decodes it better.
   const textLines = src1(synthUart(text('Hello world, plain text'), cfgOf(9600, '8N1'), 96000), 96000);
   assert.deepEqual([needsDiagnosis(textLines.map((x) => decodeLine(x, uart, null)), { verdict: 'not-enough' }), diagnoseWiring(textLines, uart, noLv)], [true, null], 'clean unknown text: asked, nothing better');
-  checks += 2;
 
   // Both wrong (inverted and a quarter of the rate): the combined candidate; the pass count stays capped.
   const d2 = diagnoseWiring(src1(viscaInv, 96000), plain(cfgOf(2400, '8N1')), noLv);
@@ -1327,7 +1751,6 @@ for (const [s, want, what] of [
   assert.deepEqual([dd2?.fix, dd2!.passes <= 12, dd2!.passes % 2], [{ inverted: true }, true, 0], 'duplex costs two passes a setting');
   // A budget too small for even one candidate after the current setting finds nothing.
   assert.equal(diagnoseWiring(duplex, uart, noLv, 3), null, 'pass budget caps the search');
-  checks += 4;
 
   // decode_uart's diagnosis: the fix in the tool's own argument names; a clean decode adds nothing.
   const mcpDiag = (srcs: ReturnType<typeof src1>, c: typeof uart) => diagnosisView(srcs.map((x) => decodeLine(x, c, null)), srcs, c, noLv);
@@ -1335,13 +1758,11 @@ for (const [s, want, what] of [
   assert.equal(mcpDiag(src1(viscaInv, 96000), uart)?.diagnosis?.protocol?.id, 'visca', 'decode_uart diagnosis names the protocol');
   assert.equal(mcpDiag(src1(viscaOk, 96000), uart), undefined, 'decode_uart: a clean decode has no diagnosis');
   assert.deepEqual(mcpDiag(textLines, uart), { diagnosis: null, diagnosis_reason: 'No wiring change (polarity, baud, framing) decodes this record cleanly' }, 'decode_uart: null with a reason');
-  checks += 4;
 
   // fixText for a combined fix and for framing changes.
   assert.equal(fixText(plain(cfgOf(9600, '8O1')), { baud: 38400, parity: 'N', stop: 2 }), 'Baud is 38400, not 9600; Frame is 8N2, not 8O1', 'fixText combined');
   assert.equal(fixText(plain(cfgOf(250000, '8N1')), { stop: 2 }, { label: 'DMX512' }), 'Two stop bits: 8N2; decodes cleanly as DMX512', 'fixText stop bits');
   assert.equal(fixText(uart, { inverted: true, baud: 38400 }, { label: 'VISCA' }), 'Data+ and Data− are swapped (or the line is inverted): decodes cleanly as VISCA with Inverted on; Baud is 38400, not 9600', 'fixText inverted + baud');
-  checks += 3;
 }
 
 // --- dmmLimits: what the meter can read, so a typed trigger or chart value it never shows is refused.
@@ -1365,30 +1786,124 @@ for (const [args, want] of [
   const got = dmmLimits(...(args as unknown as Parameters<typeof dmmLimits>));
   assert.ok(Math.abs(got[0] - want[0]) < 1e-9 || got[0] === want[0], `dmmLimits(${args}) lo ${got[0]}`);
   assert.ok(Math.abs(got[1] - want[1]) < 1e-9 || got[1] === want[1], `dmmLimits(${args}) hi ${got[1]}`);
-  checks++;
+}
+
+// --- decoder setup (DEC:*, decode_settings.cpp): the protocols each firmware level offers, the settings each
+// uses, the values the meter refuses, and the commands an edit sends ---
+{
+  const ids = (fw: string) => decProtocols(fw).map((p) => p.id);
+  assert.deepEqual(ids('0.22.20'), ['UART', 'I2C', 'SPI', 'LIN', 'CAN', 'RS232', 'RS485', 'DMX512'], '0.22 level: the 8 base protocols');
+  assert.equal(ids('0.23.7').length, 13, '0.23.7: thirteen');
+  assert.deepEqual([ids('0.22.5'), ids('0.23.6').includes('MODBUS')], [[], false], 'none before setup; 0.23.0–0.23.6 count as 0.22');
+  assert.ok(!DEC_PROTOCOLS.some((p) => p.id === 'CANFD'), 'CAN is one entry (CANFD is an alias)');
+  // ZT702S: every source but CH1 stays listed, disabled with the reason (the meter refuses it, -221).
+  const open = (k: 'rs485Src' | 'canSrc', m: 'ZT702S' | 'ZT703S') => decOptions(DEC_FIELDS[k] as never, m).filter((o) => !o.disabled).map((o) => o.id);
+  assert.deepEqual([open('rs485Src', 'ZT702S'), open('canSrc', 'ZT702S'), open('canSrc', 'ZT703S').length], [['CHAN1'], ['CHAN1'], 3]);
+  assert.equal(decOptions(DEC_FIELDS.canSrc as never, 'ZT702S').find((o) => o.id === 'DIFF')?.title, ONE_INPUT);
+  for (const p of DEC_PROTOCOLS) {
+    const read = decReadFields(p);
+    assert.equal(new Set(read).size, read.length, `${p.id}: each setting once`);
+    assert.ok(read.every((k) => k in DEC_FIELDS), `${p.id}: only settings that exist`);
+  }
+  const v = { ...DEC_DEFAULTS };
+  assert.deepEqual(decFields('UART', v), ['src', 'baud', 'bits', 'par', 'stop', 'order', 'pol', 'thr1', 'hystMode'], 'UART: its framing, its source\'s threshold');
+  assert.deepEqual(decFields('RS232', v).filter((k) => k.startsWith('thr')), [], 'RS-232: its own threshold, none per channel');
+  assert.deepEqual(decFields('RS485', v).slice(0, 3), ['rs485Src', 'rs485Pol', 'rs485Thr'], 'RS-485 differential: CH1 − CH2 threshold');
+  assert.ok(decFields('RS485', { ...v, rs485Src: 'CHAN2' }).includes('thr2') && !decFields('RS485', { ...v, rs485Src: 'CHAN2' }).includes('rs485Thr'), 'RS-485 receiver on CH2: CH2 threshold');
+  assert.deepEqual(decFields('SPI', { ...v, spiWord: 'MAN', hystMode: 'MAN' }).filter((k) => /spiP|thr|hyst/.test(k)), ['spiPoint', 'thr1', 'thr2', 'hystMode', 'hyst'], 'SPI point mode, manual hysteresis');
+  assert.deepEqual(decFields('OFF', v), [], 'off: no settings');
+  for (const [k, val, ok] of [
+    ['baud', 49, false], ['baud', 20_000_001, false], ['baud', 50, true], ['baud', 20_000_000, true], ['baud', 9600.5, false],
+    ['thr1', 1.6504, false], ['thr1', 1.65, true], ['thr1', -400, true], ['thr1', 400.001, false], ['rs232Thr', 26, false],
+    ['spiPause', 10e-6, true], ['spiPause', 1.5e-9, false], ['canSamp', 87.5, true], ['canSamp', 87.55, false],
+    ['fdRate', 250_000, false], ['fdRate', 500_000, true], ['canRate', 1_000_000, true], ['canRate', 2_000_000, false],
+  ] as const) {
+    assert.equal(decRefusal(k, val, v) === null, ok, `${k} ${val} ${ok ? 'accepted' : 'refused'}`);
+  }
+  assert.equal(decRefusal('canRate', 1_000_000, { ...v, fdRate: 800_000 })?.includes('FD data rate'), true, 'nominal above the data rate refused');
+  assert.deepEqual([decArg('spiPause', 10e-6), decArg('thr1', 1.65), decArg('canSamp', 75), decArg('baud', 9600), decArg('par', 'ODD')], ['10000NS', '1.650', '75.0', '9600', 'ODD']);
+  assert.deepEqual([decValue('src', 'CHAN2'), decValue('par', 'spac'), decValue('thr1', '-1.650'), decValue('baud', 'NAN'), decValue('par', 'X')], ['CHAN2', 'SPAC', -1.65, undefined, undefined]);
+  const uart = { prot: 'UART', ...DEC_DEFAULTS }, i2c = { ...uart, prot: 'I2C', baud: 9600 };
+  assert.deepEqual(decDiff(uart, i2c), ['DEC:PROT I2C'], 'UART → I2C: the protocol, no UART setting');
+  assert.deepEqual(decDiff(uart, { ...uart, baud: 9600, thr1: 3.3 }), ['DEC:UART:BAUD 9600', 'DEC:THR:CHAN1 3.300'], 'settings in force');
+  assert.deepEqual(decDiff(uart, { ...uart, prot: 'OFF' }), ['DEC:PROT OFF'], 'Off');
+  assert.deepEqual(decDiff(uart, { ...uart }), [], 'unchanged: nothing');
+  assert.ok(!decDiff({ ...uart, prot: 'OFF' }, { ...uart, prot: 'CAN' }).some((c) => c.includes('CANFD')), 'CAN is sent as CAN');
+  // 0.23.20: MAVLink, SBUS, CRSF, DShot; IR names RC-5/RC-6 only there.
+  const irLabel = (fw: string) => decProtocols(fw).find((p) => p.id === 'IR')?.label;
+  assert.deepEqual([ids('0.23.19').length, irLabel('0.23.19'), ids('0.23.19').includes('SBUS')], [13, 'IR (NEC)', false], '0.23.19: thirteen, NEC only');
+  assert.deepEqual([ids('0.23.20').slice(-4), ids('0.23.20').length, irLabel('0.23.20')], [['MAVLINK', 'SBUS', 'CRSF', 'DSHOT'], 17, 'IR (NEC, RC-5, RC-6)'], '0.23.20: seventeen');
+  assert.deepEqual([decFields('MAVLINK', v), decFields('SBUS', v), decFields('CRSF', v), decFields('DSHOT', v)], [
+    ['src', 'baud', 'pol', 'thr1', 'hystMode'], ['src', 'sbusPol', 'thr1', 'hystMode'], ['src', 'pol', 'thr1', 'hystMode'], ['src', 'dshotMode', 'thr1', 'hystMode'],
+  ], 'shared UART settings where used, own SBUS polarity and DShot mode');
+  const sbus = { ...uart, prot: 'SBUS' };
+  assert.deepEqual(decDiff(sbus, { ...sbus, sbusPol: 'NORM' }), ['DEC:SBUS:POL NORM'], 'SBUS polarity, UART polarity untouched');
+  assert.deepEqual(decDiff({ ...uart, prot: 'DSHOT' }, { ...uart, prot: 'DSHOT', dshotMode: 'BID' }), ['DEC:DSHOT:MODE BID'], 'DShot bidirectional');
+  assert.equal(DEC_DEFAULTS.sbusPol, 'INV', 'SBUS idles low by default (inverted UART)');
+}
+
+// --- servo tester: width ↔ duty on a 50 Hz square, angle on a span, 20 µs steps ---
+{
+  assert.deepEqual([servoDuty(1500), servoDuty(1520), servoDuty(1000)], [7.5, 7.6, 5], 'width → duty, 0.1 % steps');
+  assert.deepEqual([angleWidth(45, 'std'), angleWidth(90, 'wide'), angleWidth(0, 'std'), angleWidth(180, 'wide')], [1260, 1500, 1000, 2500], '45° standard → 1.26 ms (rounded), 90° wide → 1.5 ms');
+  assert.deepEqual([servoWidth({ shape: 'SQU', freq: 50.2, duty: 5 }), servoWidth({ shape: 'SQU', freq: 51, duty: 5 }), servoWidth({ shape: 'SIN', freq: 50, duty: 5 })], [1000, null, null], 'width read back only for a ~50 Hz square');
+  assert.deepEqual([widthAngle(1500, 'std'), widthAngle(2400, 'std'), widthAngle(2400, 'wide')], [90, null, 171], 'angle from width, none outside the span');
+}
+
+// --- workspaces (the second row): the saved one if the instrument lists it, else its first ---
+{
+  const list = [{ id: 'live', label: 'Live' }, { id: 'test', label: 'Test' }] as const;
+  for (const [saved, want] of [['test', 'test'], ['live', 'live'], [undefined, 'live'], ['decoder', 'live']] as const) {
+    assert.equal(shownWorkspace(list, saved), want, `shownWorkspace(${saved})`);
+  }
+  for (const m of ['dmm', 'scope', 'gen', 'bode'] as const) {
+    assert.equal(shownWorkspace(WORKSPACES[m], undefined), WORKSPACES[m][0].id, `${m}: first workspace by default`);
+  }
 }
 
 // --- prefs: what a reload restores. A value this build doesn't offer (an old build's, a hand edit)
 // is dropped, never handed to a view that would draw or sweep with it ---
 {
   const good = {
-    cursors: 'TV', fftWin: 'BLACK', fftScale: 'LIN', fftSpan: 'FULL', scopeFolds: ['acq', 'ch1'], trendWin: 600,
+    cursors: 'TV', fftWin: 'BLACK', fftScale: 'LIN', fftSpan: 'FULL', scopeFolds: ['acq', 'ch1'], scopeInterp: 'spline', persist: 65535, trendWin: 600,
     trendY: { key: 'VDC V', lo: -1, hi: 2.5 }, bode: { start: 25, stop: 40_000, custom: true, ppd: 20, count: 50 },
+    workspace: { dmm: 'live', scope: 'trace', bode: 'impedance' }, servo: { angle: true, span: 'wide' }, bodeR: 99.2, mathR: 47,
   };
   assert.deepEqual(parsePrefs(JSON.stringify(good)), { ...good, scopeFolds: ['ch1', 'acq'] }, 'prefs round trip');
-  checks++;
   for (const raw of [null, '', 'not json', '42', 'null', '[]']) {
     assert.deepEqual(parsePrefs(raw), {}, `parsePrefs(${raw})`);
-    checks++;
   }
   const bad = {
-    cursors: 'X', fftWin: 'KAISER', fftScale: 'dB', fftSpan: 'HALF', scopeFolds: ['math'], trendWin: 30,
-    trendY: { key: 'VDC V', lo: 2, hi: 1 },
+    cursors: 'X', fftWin: 'KAISER', fftScale: 'dB', fftSpan: 'HALF', scopeFolds: ['persistence'], scopeInterp: 'cubic', persist: 2000, trendWin: 30,
+    trendY: { key: 'VDC V', lo: 2, hi: 1 }, servo: { angle: true, span: 'huge' }, bodeR: 0, mathR: 0,
   };
   assert.deepEqual(parsePrefs(JSON.stringify(bad)), { scopeFolds: [] }, 'values this build does not offer are dropped');
-  checks++;
   assert.deepEqual(parsePrefs('{"trendY":null}'), { trendY: null }, 'a cleared manual Y stays cleared');
-  checks++;
+  // Workspaces: each instrument's id is kept only if this build lists it for that instrument.
+  const ws = { dmm: 'trace', scope: 'trace', gen: 5, bode: null, logic: 'live' };
+  assert.deepEqual(parsePrefs(JSON.stringify({ workspace: ws })), { workspace: { scope: 'trace' } }, 'workspace ids per instrument');
+  // Test references per function: a good one kept, each bad one dropped alone.
+  const refs = {
+    RES: { ref: '10k', tol: '1', mode: 'percent' }, CAP: { ref: 5, tol: '1', mode: 'percent' },
+    DIOD: { ref: '0.6', tol: '5', mode: 'ppm' }, VDC: { ref: '5', tol: '1', mode: 'percent' },
+  };
+  assert.deepEqual(parsePrefs(JSON.stringify({ testRefs: refs })), { testRefs: { RES: refs.RES } }, 'test references per function');
+  assert.deepEqual(parsePrefs(JSON.stringify({ testRefs: { RES: { ...refs.RES, ref: 'x'.repeat(41) } } })), { testRefs: {} }, 'a reference too long to be typed');
+  // A reload restores the references; the batch rows and Sound are never written.
+  const stored: Record<string, string> = { 'openosc-panel.prefs': JSON.stringify({ testRefs: { CAP: refs.CAP, RES: refs.RES } }) };
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: (k: string) => stored[k] ?? null, setItem: (k: string, v: string) => { stored[k] = v; } } });
+  loadPrefs();
+  assert.deepEqual(useDev.getState().test.refs, { RES: refs.RES }, 'a reload restores the good references');
+  setTestRef('DIOD', { ref: '0.6', tol: '5', mode: 'percent' });
+  setSound(true);
+  useDev.setState((s) => ({ test: { ...s.test, rows: [{ t: 0, func: 'RES', v: 1, ref: 1, tol: '1%', verdict: 'PASS', dev: 0 }], captured: 1 } }));
+  const saved = JSON.parse(stored['openosc-panel.prefs']);
+  assert.deepEqual(saved.testRefs, { RES: refs.RES, DIOD: { ref: '0.6', tol: '5', mode: 'percent' } }, 'an edit is saved');
+  assert.ok(!/"rows"|"sound"|"captured"/.test(stored['openosc-panel.prefs']), 'rows and Sound are not saved');
+  useDev.setState({ test: { refs: {}, rows: [], captured: 0, dropped: 0, sound: false, phase: 'none' } });
+  for (const workspace of ['live', ['live'], null]) {
+    assert.deepEqual(parsePrefs(JSON.stringify({ workspace })), {}, `workspace ${JSON.stringify(workspace)}`);
+  }
   for (const bode of [
     { ...good.bode, start: 0.5 }, // below 1 Hz
     { ...good.bode, stop: 25 }, // Start ≥ Stop
@@ -1398,7 +1913,6 @@ for (const [args, want] of [
     { ...good.bode, stop: '40000' },
   ]) {
     assert.equal(parsePrefs(JSON.stringify({ bode })).bode, undefined, `bode ${JSON.stringify(bode)}`);
-    checks++;
   }
 }
 
@@ -1410,14 +1924,12 @@ for (const [args, want] of [
     ['system', 'system'], [null, 'system'], ['', 'system'], ['solarized', 'system'], ['constructor', 'system'],
   ] as const) {
     assert.equal(initialTheme(saved), id, `initialTheme(${saved})`);
-    checks++;
   }
   // System follows the OS; an explicit pick ignores it.
   for (const [choice, osDark, id] of [
     ['system', true, 'dark'], ['system', false, 'datasheet'], ['carbon', false, 'carbon'], ['datasheet', true, 'datasheet'],
   ] as const) {
     assert.equal(resolveTheme(choice, osDark), id, `resolveTheme(${choice}, ${osDark})`);
-    checks++;
   }
   const src = new URL('../src/', import.meta.url);
   const css = readFileSync(new URL('index.css', src), 'utf8');
@@ -1427,7 +1939,6 @@ for (const [args, want] of [
   assert.ok(base.includes('--color-plot') && base.includes('--glow-text') && base.includes('--trig-alpha'), `default theme tokens: ${base}`);
   for (const { id } of THEMES.slice(1)) {
     assert.deepEqual(tokens(`[data-theme='${id}']`), base, `theme ${id} defines exactly the default's tokens`);
-    checks++;
   }
   // WCAG contrast of text on its background, for pairs that were once unreadable or look alike.
   const lum = (hex: string) => {
@@ -1445,10 +1956,8 @@ for (const [args, want] of [
     for (const [text, on] of [['on-border', 'border'], ['command', 'panel'], ['muted', 'plot']] as const) {
       const ratio = contrast(of(text), of(on));
       assert.ok(ratio >= 4.5, `${id}: ${text} on ${on} is ${ratio.toFixed(2)}:1`);
-      checks++;
     }
     assert.notEqual(of('command'), of('fg'), `${id}: sent console commands stand apart from replies`);
-    checks++;
   }
   // bg-black stays allowed: dialog backdrops and the device screenshot are the same in every theme.
   const hues = 'slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose';
@@ -1468,19 +1977,16 @@ for (const [args, want] of [
     'border-t-black', 'text-red-500', 'bg-sky-400/20', 'fill="white"', "g.fillStyle = 'red'", "'https://x' + '#fff'",
   ]) {
     assert.ok(literals(bad).length, `caught as a literal colour: ${bad}`);
-    checks++;
   }
   for (const fine of [
     '// see issue #123', '{/* #fff */}', 'bg-black/60', 'text-amber bg-amber/10', 'tone="success"', 'colors().ch',
     'color-mix(in srgb, var(--color-ch1) 33%, transparent)',
   ]) {
     assert.deepEqual(literals(fine), [], `not a literal colour: ${fine}`);
-    checks++;
   }
   const found = readdirSync(src, { recursive: true, encoding: 'utf8' }).filter((f) => /\.tsx?$/.test(f))
     .flatMap((f) => literals(readFileSync(new URL(f, src), 'utf8')).map((m) => `${f}: ${m}`));
   assert.deepEqual(found, [], 'colours come from the theme tokens (index.css)');
-  checks += 2;
 }
 
 // --- device decoder CSV: DEC:DATA? (firmware decode/export/csv_stream.cpp) and DEC:RES? ----------
@@ -1495,7 +2001,6 @@ for (const [args, want] of [
   assert.deepEqual(lineRoles(real.meta), ['CH1 = DATA+ thr 0 mV hyst 12 mV auto', 'CH2 = DATA- thr 0 mV hyst 12 mV auto'], 'fixture: source lines');
   const breaks = eventBytes(real, 'CH1-CH2');
   assert.deepEqual(breaks.map((b) => [b.value, b.err, b.line]), [[0, 'break', 'CH1-CH2'], [0, 'break', 'CH1-CH2'], [0, 'break', 'CH1-CH2']], 'fixture: three break markers');
-  checks += 6;
 
   // The 50 v2 columns, in the firmware's order; v3 adds the four DMX512 ones.
   const v2 = ['event_index', 'group', 'cont', 'group_last', 'start_sample', 'end_sample', 'start_s', 'end_s', 'time_ref',
@@ -1506,7 +2011,6 @@ for (const [args, want] of [
     'sbc_value', 'sbc_calculated', 'sbc_parity', 'stop_field', 'crc_delimiter_bits', 'ack_bits'];
   const v3 = [...v2, 'dmx_first_slot', 'dmx_slots', 'break_s', 'mab_s'];
   assert.equal(v2.length, 50, 'v2 has 50 columns');
-  checks++;
   // A row from named cells; data_ascii is quoted like the firmware writes it.
   const row = (cols: string[], cells: Record<string, string>) => cols.map((c) => (c === 'data_ascii' ? `"${(cells[c] ?? '').replaceAll('"', '""')}"` : cells[c] ?? '')).join(',');
   const file = (version: number, protocol: string, cols: string[], rows: Record<string, string>[]) =>
@@ -1523,7 +2027,6 @@ for (const [args, want] of [
   assert.ok(ub[0].t < ub[1].t && ub[1].t < ub[2].t && ub[2].t < ub[3].t, 'v2: byte times increase');
   near(ub[0].t, 0.001, 1e-12, 'v2: the first byte at start_s');
   assert.deepEqual(ub.map((b) => b.err), [undefined, undefined, undefined, 'framing'], 'v2: FRAMING flags its byte');
-  checks += 4;
 
   // A packet of 3 slots split over a CONT row: break, START code, then the slots in order.
   const dmx = parseDecodeCsv(file(3, 'dmx512', v3, [
@@ -1537,7 +2040,6 @@ for (const [args, want] of [
   assert.deepEqual([dmx.events[1].cont, dmx.events[1].dmxSlots, dmx.events[0].dmxSlots], [true, 3, null], 'v3: cont and dmx_slots');
   // A DMX file opened in the workbench must split at 250 kbaud, not at the picker's 9600.
   assert.deepEqual([csvBaud(dmx), csvBaud(uart)], [250_000, undefined], 'csvBaud: DMX512 is fixed, UART files carry no rate');
-  checks += 4;
 
   const res = parseDecodeResult('done,DMX512,3,0,0,0,0,32768,32768,2,13474,1146334648,1072,0x834A0BE5,0x7AF1BF07,100000000,31,5');
   assert.deepEqual(res && [res.status, res.events, res.samples, res.sequence, res.fingerprint, res.fsNumerator / res.fsDenominator, res.revision],
@@ -1549,9 +2051,7 @@ for (const [args, want] of [
   assert.deepEqual(saveState('"/openosc/DECODE/DEC00002.CSV"'), { state: 'saved', path: '/openosc/DECODE/DEC00002.CSV' }, 'DEC:SAVE?: the path');
   assert.equal(saveState('"DECODE CSV CANCELLED: SHUTDOWN"').state, 'failed', 'DEC:SAVE?: the writer error');
   assert.equal(saveState('""').state, 'failed', 'DEC:SAVE?: nothing saved');
-  checks += 4;
   assert.throws(() => parseDecodeCsv('time_s,CH1_V\n0,1.5\n'), /openosc-decode-events-csv-v/, 'a scope CSV is refused, naming the format');
-  checks += 4;
 }
 
 // --- protocol layer: byte sequences from the protocol documents (src/protocol/*) --------------
@@ -1580,7 +2080,6 @@ for (const [args, want] of [
   assert.deepEqual(two.map((q) => [q.name, q.check, q.bytes.length]), [['Current Time Sense', 'ok', 4], ['Stop', 'ok', 3]], 'sony: back-to-back telegrams');
   const resynced = parseSony9(sb('55 20 01 21'));
   assert.deepEqual(resynced.map((q) => [q.name, q.check]), [['Group 5 cmd 0x20', 'bad'], ['Play', 'ok']], 'sony: resync after a stray byte');
-  checks += 7;
 
   // Idle gaps: 38400 8O1 is 286 µs a byte; the gap is 1 ms. 20 01 21 then 2 ms of silence, 20 00 20.
   const bt = 11 / 38400;
@@ -1602,7 +2101,6 @@ for (const [args, want] of [
   hurt[1].err = 'parity';
   p = one(parseSony9(hurt), 'sony parity');
   assert.deepEqual([p.name, p.check, p.err], ['Play', 'bad', 'parity error at byte 2'], 'parity error marks the telegram bad');
-  checks += 7;
 
   // Status Sense then Status Data, controller on TX and deck on RX, 5 ms apart. Checksums are
   // computed: the low byte of the sum of the bytes before them.
@@ -1628,7 +2126,6 @@ for (const [args, want] of [
   assert.deepEqual(parseSony9(twice).map((q) => q.detail), ['status bytes 2..2', 'CUE UP COMPLETE', 'LOCAL · start assumed 0'], 'sony status: sense used once');
   const badSense = [...sb('61 20 21 00', 'TX', 0, bt), ...sb(tg('71 20 01'), 'RX', 0.005, bt)];
   assert.equal(parseSony9(badSense)[1].detail, 'LOCAL · start assumed 0', 'sony status: a bad sense is not used');
-  checks += 11;
 
   // Device Type (#82): 12 11 DATA-1 DATA-2 named from the sourced table, the 525/625 variant in
   // DATA-1's low nibble; an ID the table lacks stays hex; a reply short of two bytes says so.
@@ -1668,7 +2165,6 @@ for (const [args, want] of [
   assert.equal(new Set(ids).size, ids.length, `sony devices: duplicate id ${ids.find((id, i) => ids.indexOf(id) !== i)?.toString(16)}`);
   assert.ok(SONY9_DEVICES.every((d) => d.source.trim() && d.name.trim() && d.id >= 0 && d.id <= 0xFFFF), 'sony devices: every entry has a name, a 16-bit id and a source');
   assert.ok(SONY9_DEVICES.every((d) => !d.unsupported?.length || d.unsupportedPer), 'sony devices: unsupported lists name their source');
-  checks += 14;
 
   // VISCA
   p = one(parseVisca(sb('81 01 04 00 02 FF')), 'visca power');
@@ -1690,7 +2186,6 @@ for (const [args, want] of [
   assert.equal(one(parseVisca(sb('88 30 01 FF')), 'addr').name, 'Address Set', 'visca address set');
   assert.equal(one(parseVisca(sb('88 01 00 01 FF')), 'ifclear').detail, 'broadcast', 'visca IF_Clear broadcast');
   assert.equal(parseVisca(sb('81 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 FF')).map((q) => q.check).join(), 'bad,bad', 'visca: over 16 bytes is bad');
-  checks += 11;
 
   // Pelco-D
   p = one(parsePelcoD(sb('FF 01 00 04 20 00 25')), 'pelco left');
@@ -1701,7 +2196,6 @@ for (const [args, want] of [
   assert.deepEqual([p.name, p.detail], ['Go To Preset', 'address 1 · preset 5'], 'pelco go to preset 5');
   assert.equal(one(parsePelcoD(sb('FF 01 00 00 00 00 01')), 'stop').name, 'Stop', 'pelco all zero = Stop');
   assert.deepEqual(parsePelcoD(sb('00 12 FF 02 00 08 00 3F 49')).map((q) => [q.name, q.check]), [['Unknown', 'bad'], ['Up', 'ok']], 'pelco resync on 0xFF');
-  checks += 5;
 
   // Pelco-P: STX A0, address (0-based), data 1..4, ETX AF, XOR of bytes 0..6. The checksum is
   // computed here, never typed, so a fixture cannot agree with a wrong decoder by construction.
@@ -1737,7 +2231,6 @@ for (const [args, want] of [
   assert.deepEqual([before(rank(pBytes), 'pelcop', 'pelcod'), before(rank(sb('FF 01 00 04 20 00 25 FF 01 00 00 00 00 01')), 'pelcod', 'pelcop'), identifyProtocol(sb(pp(0, 0, 0x04, 0x1F, 0))).verdict],
     [true, true, 'not-enough'], 'identify pelco: two A0 … AF frames rank Pelco-P first, Pelco-D frames Pelco-D, one frame is not enough');
   assert.ok(before(rank(sb(`${pp(0, 0, 0x07, 0, 0xFF)} ${pp(0, 0, 0x03, 0, 0x5F)}`)), 'pelcop', 'pelcod'), 'identify pelco: a 0xFF data byte is not Pelco-D');
-  checks += 18;
 
   // TSL UMD
   const text = (s: string) => [...s.padEnd(16)].map((c) => c.charCodeAt(0).toString(16)).join(' ');
@@ -1758,7 +2251,6 @@ for (const [args, want] of [
   p = one(parseTsl5(sb('FE 02 0B 00 00 00 00 00 01 00 00 00 01 00 FE FE')), 'tsl5 dle');
   assert.deepEqual([p.check, p.bytes.length], ['ok', 16], 'tsl 5.0 DLE stuffing');
   assert.equal(one(parseTsl5(sb('FE 02 0D 00 00 00 00 00 01 00 00 00 02 00 41 42')), 'tsl5 pbc').check, 'bad', 'tsl 5.0 byte count mismatch');
-  checks += 8;
 
   // TSL state table (#49): one telegram per call, t0 = its time, so every packet has its own t.
   const at = (hex: string, t: number) => parseTsl(sb(hex, 'A', t));
@@ -1803,7 +2295,6 @@ for (const [args, want] of [
   // Two lines are two buses: address 1 on A and on B are two rows, neither changes.
   ts = tslState([...parseTsl(sb(v31Of(1, 0x01, 'A1'), 'A', 0)), ...parseTsl(sb(v31Of(1, 0x02, 'B1'), 'B', 0.1)), ...parseTsl(sb(v31Of(1, 0x01, 'A1'), 'A', 0.2))])!;
   assert.deepEqual(ts.map((r) => [r.key, r.label, r.text, r.changes]), [['A:a1', 'A · Address 1', 'A1', 0], ['B:a1', 'B · Address 1', 'B1', 0]], 'tsl state: one table per line');
-  checks += 11;
 
   // Probel SW-P-08 (#117). Sources: SW-P-88 Issue 4b sections 7-8 and Appendix 1 (the four frames
   // below are its own examples), SW-P-08 Issue 32 sections 3.4-3.5 for the extended commands.
@@ -1856,7 +2347,6 @@ for (const [args, want] of [
   assert.equal(one(parseProbel(sb(pb([0x97, 0x14, 0x00, 0x01, 0x05, 0xDC, 0x00, 0x07]))), 'ext dump').detail, 'matrix 20 · level 0 · 1 tally · dest 1500-1500', 'probel: extended tally dump (word)');
   assert.deepEqual([pb([0x15, 0x12]), pb([0x95, 0x14, 0x00])].map((h) => one(parseProbel(sb(h)), 'req').detail), ['matrix 1 · level 2', 'matrix 20 · level 0'], 'probel: dump requests 21 (0x15) and 149 (0x95)');
   assert.equal(interpret('probel', sb('10 02 01 11 00 01 04 E9 10 03'))[0].name, 'Crosspoint Interrogate', 'interpret: probel');
-  checks += 28;
 
   // Probel state: rows per matrix/level/dest; a connect waits PROBEL_CONFIRM_S for its CONNECTED.
   const pAt = (data: number[], t: number, line = 'TX') => parseProbel(sb(pb(data), line, t));
@@ -1875,7 +2365,6 @@ for (const [args, want] of [
   assert.deepEqual(dumped.map((r) => [r.matrix, r.level, r.dest, r.src, r.by]), [[0, 0, 0, 5, 'reported'], [0, 0, 1, 6, 'reported'], [0, 0, 2, 7, 'reported'], [0, 0, 3, 8, 'reported']], 'probel state: tally dump fills rows, bad checksum ignored');
   assert.deepEqual([probelState(pAt([0x15, 0x00], 0)), probelState(parsePelcoD(sb('FF 01 00 04 20 00 25')))], [null, null], 'probel state: no crosspoint yet');
   assert.ok(row([...conn(3, 1, 0), ...conned(3, 1, 0.05)], 3).changed.has('confirm'), 'probel state: recent change highlighted');
-  checks += 9;
 
   // DMX512
   const pk = parseDmx(sb('BRK 00 10 20 30 BRK 00 10 99 30'));
@@ -1891,7 +2380,6 @@ for (const [args, want] of [
   const timed = parseDmx([...sb('BRK 00 01', 'A', 0, 1e-4), ...sb('BRK 00 02', 'A', 0.025, 1e-4), ...sb('BRK 00 03', 'A', 0.05, 1e-4)]);
   near(dmxSlots(timed)!.rate!, 40, 1e-9, 'dmx refresh rate from BREAK times');
   assert.equal(parseDmx(sb('10 20 BRK 00 05'))[0].err, 'no BREAK before these bytes', 'dmx: bytes before the first BREAK');
-  checks += 6;
 
   // DMX slot watch: one point per good NULL-START packet; times from the BREAKs, part numbers dropped.
   const dmxT = (...ps: string[]) => parseDmx(ps.flatMap((h, i) => sb(h, 'A', i * 0.025, 1e-4)));
@@ -1911,7 +2399,6 @@ for (const [args, want] of [
   assert.equal(xZoomed(6.4, 15.5, 0, 40), true, 'xZoomed: a dragged window inside the data');
   assert.equal(xZoomed(-0.5, 0.5, 0, 0), false, 'xZoomed: uPlot pads a single point, no zoom');
   assert.equal(xZoomed(null, null, 0, 40), false, 'xZoomed: no scale yet');
-  checks += 4;
   const vals = (...v: number[]) => dmxT(...v.map((x) => `BRK 00 ${hx(x)}`));
   assert.deepEqual(dmxGlitches(dmxWatch(vals(10, 10, 99, 10, 10), [1], new Set()).series).map((g) => [g.kind, g.i]), [['spike', 2]], 'dmx watch: one-packet spike');
   assert.deepEqual(dmxGlitches(dmxWatch(vals(10, 10, 50, 50), [1], new Set()).series), [], 'dmx watch: a real step is no spike');
@@ -1930,13 +2417,11 @@ for (const [args, want] of [
   dw = dmxWatch(twoLines, [1], new Set());
   assert.deepEqual([dw.line, dw.others, dw.t, dw.series[0].v], ['B', 1, [0.01, 0.03], [0x90, 0x91]], 'dmx watch: one line only, the newest packet\'s');
   assert.ok(dw.t.every((x, i) => i === 0 || x >= dw.t[i - 1]), 'dmx watch: time axis ascending');
-  checks += 17;
 
   // RDM discovery (E1.20 clause 7.5): the responder answers without a BREAK. Checksums are summed
   // here from the bytes, never typed in.
-  const h2 = (v: number[]) => v.map((b) => b.toString(16).padStart(2, '0')).join(' ');
   const withSum = (v: number[]) => { const s = v.reduce((a, b) => a + b, 0) & 0xFFFF; return [...v, s >> 8, s & 0xFF]; };
-  const uidB = (mid: number, dev: number) => [mid >> 8, mid & 0xFF, dev >>> 24, (dev >> 16) & 0xFF, (dev >> 8) & 0xFF, dev & 0xFF];
+  const uidB = uidBytes;
   // CC 01 len, dst, src, TN, port (response type in a response), message count, sub-device, CC, PID, PDL, parameter data.
   const rdmMsg = (dst: number[], src: number[], cc: number, pid: number, pd: number[], port = 1) =>
     withSum([0xCC, 0x01, 24 + pd.length, ...dst, ...src, 0x00, port, 0x00, 0x00, 0x00, cc, pid >> 8, pid & 0xFF, pd.length, ...pd]);
@@ -1981,7 +2466,6 @@ for (const [args, want] of [
   assert.deepEqual(devFirst.map((q) => [q.name, q.detail]), [['RDM', devFirst[0].detail], ['Discovery response', 'collision']], 'device CSV: a collision on the first answer byte still shows');
   const devNull = parseDmx(eventBytes(dmxCsv([{ id: '00', data: [0x10, 0x20], endS: 0.0015, flags: 'FRAMING' }, { id: '00', data: [0x10, 0x20, 0x30], endS: 0.0015 }]), 'DMX'));
   assert.deepEqual([devNull[0].check, devNull[0].err, dmxSlots(devNull)!.count], ['bad', 'framing error at slot 3: packet ends there', 3], 'device CSV: an FE NULL packet is bad and left out of the universe');
-  checks += 7;
   const uni = dmxSlots(parseDmx(sb(`BRK 00 01 02 BRK ${h2(dub)} ${h2(dubReply(fix, 7))} BRK 00 10 20 30`)))!;
   assert.deepEqual([uni.count, uni.slots, [...uni.changed]], [3, [0x10, 0x20, 0x30], [1, 2, 3]], 'dmx universe after a discovery exchange');
   const info = parseDmx(sb(`BRK ${h2(rdmMsg(fix, ctl, 0x20, 0x0060, []))} BRK ${h2(rdmMsg(ctl, fix, 0x21, 0x0060, Array(19).fill(0), 0x00))}`));
@@ -2002,14 +2486,12 @@ for (const [args, want] of [
   near(devGet[1].t, 0.004 - 24 * 44e-6, 1e-9, 'device CSV: the stray tail is timed back from the row end');
   const uniGet = dmxSlots(parseDmx(sb(`BRK 00 01 02 BRK ${h2(get)} ${h2(dubReply(fix, 7))} BRK 00 10 20 30`)))!;
   assert.deepEqual([uniGet.count, uniGet.slots], [3, [0x10, 0x20, 0x30]], 'dmx universe after GET + stray bytes: last NULL packet only');
-  checks += 17;
 
   // Dispatch, paste, table
   assert.equal(interpret('tsl4', sb(`81 03 ${text('X')}`))[0].proto, 'tsl31', 'interpret tsl4 uses the 3.1/4.0 decoder');
   assert.deepEqual(PROTOCOLS.map((q) => q.id), ['sony9', 'visca', 'pelcod', 'pelcop', 'tsl31', 'tsl5', 'dmx', 'probel', 'panaptz', 'lanc', 'ascii', 'b4lens', 'midi'], 'protocol list');
   assert.deepEqual(parseHex('0x20,01 2101'), { bytes: [0x20, 0x01, 0x21, 0x01].map((value) => ({ t: 0, value, line: 'paste' })) }, 'paste hex forms');
   assert.deepEqual(parseHex('20 1'), { error: 'not hex bytes: 1' }, 'paste hex: odd digits');
-  checks += 4;
 }
 
 // --- Sony 9-pin timing (src/protocol/sony9timing.ts): reply time and byte gaps at real byte times --
@@ -2037,7 +2519,6 @@ for (const [args, want] of [
   near(onTime.summary?.latency?.median ?? NaN, 0.002, 1e-9, 'sony timing: latency from the command end');
   assert.equal(timingLine(onTime), 'Reply time min 2.0 / median 2.0 / max 2.0 ms · 0 over 9 ms · 0 missing · 0 byte gaps over 10 ms', 'sony timing: summary line');
   assert.equal(onTime.packets.find((q) => q.line === 'B')?.detail, 'PLAY', 'sony timing: the reply row keeps its own detail');
-  checks += 7;
 
   // Late: the same reply 12 ms after the command.
   const late = run([...on(sense, 'A', 0), ...on(status, 'B', endAt(0, 4) + 0.012)]);
@@ -2045,7 +2526,6 @@ for (const [args, want] of [
   assert.equal(c.detail, 'status bytes 0..14 · reply 12.0 ms · LATE', 'sony timing: late reply flagged');
   assert.ok(c.info?.includes('over the 9 ms limit'), `sony timing late info: ${c.info}`);
   assert.equal(late.summary?.late, 1, 'sony timing: late counted');
-  checks += 3;
 
   // Missing: Play, then Stop 20 ms later with no reply in between; the deck ACKs only the Stop.
   const play = withSum('20 01'), stop = withSum('20 00'), ack = withSum('10 01');
@@ -2056,7 +2536,6 @@ for (const [args, want] of [
   // A last command whose limit runs past the capture's end is not called missing.
   const tail = run([...on(ack, 'B', 0), ...on(play, 'A', 0.010)]);
   assert.equal(tail.summary?.missing, 0, 'sony timing: capture ended before the deck was due');
-  checks += 4;
 
   // A 3 ms pause between CMD2 and the checksum: one telegram (within 10 ms), shown as a byte gap.
   const paused = [...on(play.slice(0, 2), 'A', 0), ...on(play.slice(2), 'A', endAt(0, 2) + 0.003)];
@@ -2071,7 +2550,6 @@ for (const [args, want] of [
   assert.deepEqual([first?.check, first?.detail], ['bad', 'byte gap 12.0 ms'], 'sony timing: torn command reports the pause');
   assert.deepEqual([over.summary?.gapsOver, over.summary?.pairs, over.summary?.latency], [1, 0, null], 'sony timing: gap over the limit, no pair from a fragment');
   assert.equal(timingLine(over), 'No command/reply pairs · 0 over 9 ms · 0 missing · 1 byte gaps over 10 ms', 'sony timing: summary without pairs');
-  checks += 6;
 
   // One direction only, and pasted hex (no byte times): a note, no summary, no latency in any row.
   const single = run(on(sense, 'A', 0));
@@ -2082,7 +2560,6 @@ for (const [args, want] of [
   assert.equal(fromPaste.summary, null, 'sony timing: pasted hex has no summary');
   assert.equal(timingLine(fromPaste), 'Reply timing needs captured byte times; pasted hex has none.', 'sony timing: pasted note');
   assert.ok(fromPaste.packets.every((q) => !q.detail.includes('reply')), 'sony timing: pasted hex gives no latency');
-  checks += 4;
 }
 
 // --- VISCA timing (src/protocol/viscatiming.ts): ACK and Completion per camera at real byte times --
@@ -2107,7 +2584,6 @@ for (const [args, want] of [
   assert.equal(cmdOf(normal, 'Zoom Tele').detail, 'camera 1 · ACK 2.0 ms · done 35.1 ms', 'visca timing: command marked');
   assert.equal(viscaTimingLine(normal), 'Camera 1: 1 commands · ACK min/median/max 2.0/2.0/2.0 ms · done median 35.1 ms · 0 missing', 'visca timing: line');
   assert.equal(viscaTimingBad(normal), false, 'visca timing: not red');
-  checks += 5;
 
   // (2) Zoom Position Inquiry: a Completion with data, no ACK expected.
   const inq = run([...on('81 09 04 47 FF', 'A', 0), ...on('90 50 01 02 03 04 FF', 'B', endAt(0, 5) + 0.003)]);
@@ -2115,21 +2591,18 @@ for (const [args, want] of [
   assert.deepEqual([ci.inquiries, ci.commands, ci.missing, ci.ack], [1, 0, 0, null], 'visca timing: inquiry needs no ACK');
   near(ci.completion?.median ?? NaN, 0.003, 1e-9, 'visca timing: inquiry answer paired');
   assert.ok(cmdOf(inq, 'Zoom Position Inquiry').detail.endsWith('reply 3.0 ms'), 'visca timing: inquiry marked');
-  checks += 2;
 
   // (3) No reply while the capture goes on: missing, marked 'no ACK'.
   const miss = run([...on('81 01 04 07 03 FF', 'A', 0), ...on('90 50 02 FF', 'B', 0.5)]);
   assert.equal(miss.cams[0].missing, 1, 'visca timing: missing ACK');
   assert.ok(cmdOf(miss, 'Zoom Wide').detail.includes('no ACK'), 'visca timing: no ACK marked');
   assert.equal(viscaTimingBad(miss), true, 'visca timing: missing is red');
-  checks += 3;
 
   // (4) Command buffer full: rejected, counted by name, not missing.
   const full = run([...on('81 01 04 07 02 FF', 'A', 0), ...on('90 60 03 FF', 'B', endAt(0, 6) + 0.001), ...on('90 50 02 FF', 'B', 0.5)]);
   assert.deepEqual([full.cams[0].errors['Command buffer full'], full.cams[0].missing], [1, 0], 'visca timing: buffer full is an error, not missing');
   assert.ok(cmdOf(full, 'Zoom Tele').detail.endsWith('rejected: Command buffer full'), 'visca timing: rejected marked');
   assert.ok(viscaTimingLine(full).endsWith('errors: Command buffer full 1'), 'visca timing: errors in the line');
-  checks += 3;
 
   // (5) Two cameras on one half-duplex line: each reply goes to its own camera by header.
   const two = run([
@@ -2141,7 +2614,6 @@ for (const [args, want] of [
   near(two.cams[1].ack?.median ?? NaN, 0.020 - endAt(endAt(0, 6) + 0.001, 6), 1e-9, 'visca timing: camera 2 ACK');
   near(two.cams[1].completion?.median ?? NaN, 0.050 - endAt(endAt(0, 6) + 0.001, 6), 1e-9, 'visca timing: camera 2 Completion');
   assert.ok(viscaTimingLine(two).startsWith('Camera 1: 1 commands') && viscaTimingLine(two).includes(' | Camera 2: '), 'visca timing: one part per camera');
-  checks += 2;
 
   // (6) ACK seen, the capture ends 1 s later: pending, not missing.
   const pend = run([...on('81 01 06 01 05 05 01 03 FF', 'A', 0), ...on('90 42 FF', 'B', endAt(0, 9) + 0.002), ...on('90 50 02 FF', 'B', 1)]);
@@ -2153,7 +2625,6 @@ for (const [args, want] of [
   // A command right at the capture's end is pending: its ACK limit had not run out.
   const tail = run([...on('90 50 02 FF', 'B', 0), ...on('81 01 04 07 00 FF', 'A', 0.010)]);
   assert.deepEqual([tail.cams[0].pending, tail.cams[0].missing], [1, 0], 'visca timing: capture ended before the ACK was due');
-  checks += 4;
 
   // Command Cancel on the drive's socket: 0x04 answers the cancel and closes the socket.
   const cancel = run([
@@ -2164,7 +2635,6 @@ for (const [args, want] of [
   assert.ok(cmdOf(cancel, 'Pan-tilt Drive').detail.endsWith('ACK 2.0 ms · canceled: Command canceled'), 'visca timing: canceled command marked');
   assert.ok(cmdOf(cancel, 'Command Cancel').detail.endsWith('Command canceled 4.0 ms'), 'visca timing: cancel marked');
   assert.equal(viscaTimingBad(cancel), false, 'visca timing: an asked-for cancel is not red');
-  checks += 4;
 
   // A late inquiry answer (after the ACK limit) while a command waits for its ACK: the answer must
   // not close the command, which then gets its own ACK and Completion.
@@ -2188,12 +2658,10 @@ for (const [args, want] of [
   assert.deepEqual([syn.cams[0].missing, syn.cams[0].pending], [0, 0], 'visca timing: command after it still paired');
   // Inquiries only: no 'no ACK' in the line.
   assert.ok(!viscaTimingLine(inq).includes('no ACK'), 'visca timing: inquiries need no ACK in the line');
-  checks += 6;
 
   // Broadcasts (Address Set and its reply around the chain) are no camera's and never missing.
   const bc = run([...on('88 30 01 FF', 'A', 0), ...on('88 30 02 FF', 'B', 0.010), ...on('81 09 04 00 FF', 'A', 0.020), ...on('90 50 02 FF', 'B', 0.030)]);
   assert.deepEqual(bc.cams.map((c) => [c.cam, c.commands, c.inquiries, c.missing]), [[1, 0, 1, 0]], 'visca timing: broadcast left out');
-  checks += 1;
 
   // One direction only, and pasted hex: a note, no cameras.
   const onlyCmd = run(on('81 01 04 07 02 FF', 'A', 0));
@@ -2204,7 +2672,6 @@ for (const [args, want] of [
   assert.ok('bytes' in pasted);
   const fromPaste = viscaTiming(parseVisca(pasted.bytes), pasted.bytes);
   assert.deepEqual([fromPaste.cams, viscaTimingLine(fromPaste)], [[], 'Reply timing needs captured byte times; pasted hex has none.'], 'visca timing: pasted note');
-  checks += 4;
 }
 
 // --- unknown-protocol workbench (src/protocol/explore.ts): lengths, field map, checksum hunt -----
@@ -2230,7 +2697,6 @@ for (const [args, want] of [
   const ascii = [...'123456789'].map((c) => c.charCodeAt(0));
   const crc = (id: string) => ALGOS.find((a) => a.id === id)!.fn(ascii);
   assert.deepEqual(['crc8', 'crc8maxim', 'ccitt', 'modbus', 'kermit'].map(crc), [0xF4, 0xA1, 0x29B1, 0x4B37, 0x2189], 'CRC reference vectors');
-  checks++;
 
   // Sony 9-pin: cmd1 (group | 2 data bytes), cmd2, 2 data, sum8 of all four. The decoder agrees.
   const sony = Array.from({ length: 20 }, () => {
@@ -2267,20 +2733,17 @@ for (const [args, want] of [
   assert.deepEqual(huntChecksum(noise), [], 'hunt: random bytes give no 100 % candidate');
   assert.deepEqual(huntChecksum([[1, 2, 3], [1, 2, 3], [1, 2, 3]]), [], 'hunt: constant telegrams give no candidate');
   assert.deepEqual(huntChecksum(sony.slice(0, 2)), [], 'hunt: fewer than minTelegrams');
-  checks += 9;
 
   // Lengths and first bytes on a mixed stream, split by the decoders' gap rule.
   const mixed = splitTelegrams(stream([...pelco.slice(0, 3), [0x20, 1, 2, 3, 4], [0x20, 9, 9, 9, 9]]), 9600);
   assert.deepEqual(lengthHistogram(mixed), [{ len: 7, count: 3 }, { len: 5, count: 2 }], 'length histogram');
   assert.deepEqual(firstByteStats(mixed), [{ value: 0xFF, count: 3, share: 0.6 }, { value: 0x20, count: 2, share: 0.4 }], 'first-byte stats');
   assert.deepEqual([...clusters(mixed).values()].map((c) => c[0].bytes.length), [7, 5], 'clusters by length');
-  checks += 3;
 
   // Field map: constant sync, counter with wrap, an enum of 3 codes, a varying byte.
   const fm = fieldMap(splitTelegrams(stream(Array.from({ length: 10 }, (_, k) => [0xAA, (0xFC + k) & 0xFF, [1, 2, 3][k % 3], (k * 37) & 0xFF])), 9600));
   assert.deepEqual(fm.map((f) => f.kind), ['constant', 'counter', 'enum', 'varying'], 'field map kinds');
   assert.deepEqual([fm[0].values, fm[2].values], [[0xAA], [1, 2, 3]], 'field map values');
-  checks += 2;
 
   // Pairing: line A asks, line B answers 2 ms after the request's last character.
   const req = [0x81, 0x09, 0x04, 0x00, 0xFF], rep = [0x90, 0x50, 0x02, 0xFF];
@@ -2299,7 +2762,6 @@ for (const [args, want] of [
   assert.deepEqual([an.lines, an.latency?.n, an.clusters.map((c) => c.len)], [2, 5, [4, 5]], 'analysis: two lines, pairs, clusters');
   const js = JSON.parse(exportJson(an, tt));
   assert.deepEqual([js.clusters[0].fields.length, js.telegramList.length, js.telegramList[0].hex, js.telegramList[0].cluster], [4, 10, '81 09 04 00 FF', 'A/len5'], 'JSON export round-trips, with the telegrams');
-  checks += 4;
 
   // CSV: RFC 4180 quoting, checksum_ok from the cluster's best candidate.
   assert.deepEqual([csvField('A'), csvField('A,B'), csvField('say "hi"'), csvField('x\ny')], ['A', '"A,B"', '"say ""hi"""', '"x\ny"'], 'CSV quoting');
@@ -2307,7 +2769,6 @@ for (const [args, want] of [
   const csv = exportCsv(pt, analyze(pt.slice(0, 4), 2400, '8N1', 1).clusters).trimEnd().split('\r\n');
   assert.equal(csv[0], 'time_s,line,len,hex,cluster,checksum_ok', 'CSV header');
   assert.deepEqual([csv[1].endsWith('/len7",yes'), csv[5].endsWith('/len7",no'), csv[1].includes('"cam, ""left""/len7"')], [true, true, true], 'CSV rows');
-  checks += 3;
 
   // Pasted hex: | ends a telegram, so the workbench works without a device. Before, every pasted
   // byte had t = 0 and the whole paste was one telegram.
@@ -2317,7 +2778,6 @@ for (const [args, want] of [
   const pAn = analyze(pTels, 9600, '8N1', lineCount(ph.bytes));
   assert.deepEqual([pTels.length, pAn.clusters[0].checksums[0]?.algo, pAn.clusters[0].checksums[0]?.start], [5, 'sum8', 1], 'paste: | splits telegrams, the hunt finds Pelco-D');
   assert.deepEqual(parseHex('01 02|03'), { bytes: [{ t: 0, value: 1, line: 'paste' }, { t: 0, value: 2, line: 'paste' }, { t: 1, value: 3, line: 'paste' }] }, 'paste: | without spaces');
-  checks += 2;
 
   // Full duplex: B sends a status telegram while A's request is still on the wire, then answers
   // 5 ms after it. The status is no reply (it would give a negative latency); the answer is.
@@ -2329,7 +2789,6 @@ for (const [args, want] of [
   const dp = pairReplies(dup);
   assert.deepEqual(dp.map((p) => p.reply.bytes.length), [4], 'pairs: a telegram that began during the request is not its reply');
   near(dp[0].latencyS, 0.005, 1e-9, 'pairs: latency of the real reply');
-  checks += 1;
 
   // Clusters by line: A carries a sum8, B the same length without one. Mixed, the hunt found nothing.
   const aTel = pelco.slice(0, 6).map((v) => v.slice(1));
@@ -2337,7 +2796,6 @@ for (const [args, want] of [
   const ab = splitTelegrams([...stream(aTel, 'A'), ...stream(bTel, 'B', 0.02)], 9600);
   const abAn = analyze(ab, 9600, '8N1', 2);
   assert.deepEqual(abAn.clusters.map((c) => [c.line, c.len, c.checksums[0]?.algo ?? null, c.checksums[0]?.start ?? null]), [['A', 6, 'sum8', 0], ['B', 6, null, null]], "clusters per line: one side's checksum still holds");
-  checks += 1;
 
   // A/B diff: baseline A is the idle line, B the same line while one button is held.
   // Pelco-D with a fixed address and varying data bytes, so the hunt finds the sum8 at byte 6.
@@ -2386,7 +2844,6 @@ for (const [args, want] of [
   assert.deepEqual([withDiff.diff.onlyB[0].example, Object.keys(JSON.parse(plain)).includes('diff')], ['42 01 02 03 04 05', false], 'export: diff in the JSON, none without a baseline');
   const { diff: _d, ...rest } = withDiff;
   assert.equal(JSON.stringify(rest, null, 2), plain, 'export: without a diff byte-identical to the rest of the export');
-  checks += 14;
 }
 
 // --- analyses: distortion, ripple and LTC on synthetic records with known answers -------------
@@ -2398,7 +2855,7 @@ for (const [args, want] of [
   const L = 65536, cyc = 0.0187353; // cycles per sample: not a bin, not a sub-multiple of the rate
   const sine = (k: number, i: number) => Math.sin(2 * Math.PI * k * cyc * i + 0.3 * k);
 
-  const h = harmonics(wave(L, (i) => sine(1, i) + 0.01 * sine(3, i) + 0.005 * sine(5, i)))!;
+  const h = harmonicTable(wave(L, (i) => sine(1, i) + 0.01 * sine(3, i) + 0.005 * sine(5, i)))!;
   near(h.f0, cyc * 1e6, 0.5, 'harmonics: fundamental');
   near(h.a1, 1, 0.005, 'harmonics: fundamental level from its lobe');
   near(h.thdPct, Math.hypot(1, 0.5), 0.05, 'harmonics: THD of 1 % H3 + 0.5 % H5');
@@ -2408,28 +2865,24 @@ for (const [args, want] of [
   near(h.sfdrDb, 40, 0.3, 'harmonics: SFDR to the largest spur (H3)');
   near(h.spurHz, 3 * h.f0, 10, 'harmonics: the spur is H3');
   assert.deepEqual([h.rows.length, h.notes], [10, []], 'harmonics: 10 rows, nothing to note');
-  checks++;
 
-  const sigma = 0.01, noisy = harmonics(wave(L, (i) => sine(1, i) + sigma * gauss()))!;
+  const sigma = 0.01, noisy = harmonicTable(wave(L, (i) => sine(1, i) + sigma * gauss()))!;
   const want = 10 * Math.log10(0.5 / sigma ** 2);
   near(noisy.sinadDb, want, 1, 'SINAD of a sine in known white noise');
   near(noisy.enob, (noisy.sinadDb - 1.76) / 6.02, 1e-9, 'ENOB from SINAD');
   near(noisy.thdnPct, 100 * 10 ** (-noisy.sinadDb / 20), 1e-9, 'THD+N is SINAD as a ratio');
   assert.ok(noisy.thdPct < noisy.thdnPct, 'THD (harmonics only) under THD+N');
-  checks++;
 
-  const q8 = harmonics(wave(L, (i) => (Math.round(127.5 + 127.5 * sine(1, i)) - 127.5) / 32))!;
+  const q8 = harmonicTable(wave(L, (i) => (Math.round(127.5 + 127.5 * sine(1, i)) - 127.5) / 32))!;
   near(q8.sinadDb, 49.9, 1.5, 'ideal 8-bit quantised full-scale sine: SINAD ≈ 6.02·8 + 1.76');
   assert.ok(q8.notes.includes('adc-floor'), '8-bit ENOB above 7 is noted');
-  checks++;
 
-  assert.equal(harmonics(wave(L, (i) => Math.sin((2 * Math.PI * (minPeriods('BLACK') - 1) * i) / L))), null, 'harmonics: too few periods for the window');
-  assert.equal(harmonics(wave(L, () => 0.5)), null, 'harmonics: flat line has no fundamental');
-  const fast = harmonics(wave(L, (i) => Math.sin(2 * Math.PI * 0.15 * i) + sigma * gauss()))!;
+  assert.equal(harmonicTable(wave(L, (i) => Math.sin((2 * Math.PI * (minPeriods('BLACK') - 1) * i) / L))), null, 'harmonics: too few periods for the window');
+  assert.equal(harmonicTable(wave(L, () => 0.5)), null, 'harmonics: flat line has no fundamental');
+  const fast = harmonicTable(wave(L, (i) => Math.sin(2 * Math.PI * 0.15 * i) + sigma * gauss()))!;
   assert.deepEqual([fast.rows.length, fast.notes], [3, ['aliased']], 'harmonics: past half the rate omitted and noted');
-  const short = harmonics(wave(4096, (i) => Math.sin((2 * Math.PI * 9.3 * i) / 4096) + sigma * gauss()), 'HANN')!;
+  const short = harmonicTable(wave(4096, (i) => Math.sin((2 * Math.PI * 9.3 * i) / 4096) + sigma * gauss()), 'HANN')!;
   assert.deepEqual(short.notes, ['few-periods'], 'harmonics: under 10 periods noted');
-  checks += 4;
 
   // Ripple: 5 V DC + 50 mVpp at 100 Hz, 10 kS/s for 1 s.
   const r = ripple(frame(0, 10_000, 1e-4, (t) => 5 + 0.025 * Math.sin(2 * Math.PI * 100 * t)), 1);
@@ -2442,7 +2895,6 @@ for (const [args, want] of [
   assert.equal(ripple(frame(0, 10_000, 1e-4, (t) => 5 + 0.025 * Math.sin(2 * Math.PI * 1.5 * t)), 1).dominantHz, null, 'ripple: 1.5 periods give no frequency');
   const acr = ripple(frame(0, 10_000, 1e-4, (t) => 0.025 * Math.sin(2 * Math.PI * 100 * t)), 0.2, true);
   assert.deepEqual([acr.acHint, acr.rmsPct], [false, null], 'ripple AC coupled: no AC advice, no % of a 0 V mean');
-  checks += 3;
 
   // Real full records carry the byte scale, never a clipped flag: clipping must come from the rails.
   const scaled = (amp: number): Frame => {
@@ -2450,12 +2902,11 @@ for (const [args, want] of [
     const w = wave(L, (i) => toV(Math.min(255, Math.max(0, Math.round(128 + (amp / sc.yinc) * sine(1, i))))));
     return { ...w, scale: sc };
   };
-  assert.ok(harmonics(scaled(1.6))!.notes.includes('clipped'), 'harmonics: clipped at the ADC rails from the scale');
-  assert.ok(!harmonics(scaled(1))!.notes.includes('clipped'), 'harmonics: inside the rails is not clipped');
+  assert.ok(harmonicTable(scaled(1.6))!.notes.includes('clipped'), 'harmonics: clipped at the ADC rails from the scale');
+  assert.ok(!harmonicTable(scaled(1))!.notes.includes('clipped'), 'harmonics: inside the rails is not clipped');
   // The scope's noise at a coarse scale peaks near half the rate: no harmonic fits, so THD is unknown.
-  const lone = harmonics(wave(L, (i) => Math.sin(2 * Math.PI * 0.4 * i) + sigma * gauss()))!;
+  const lone = harmonicTable(wave(L, (i) => Math.sin(2 * Math.PI * 0.4 * i) + sigma * gauss()))!;
   assert.deepEqual([lone.rows.length, Number.isNaN(lone.thdPct), Number.isNaN(lone.thdDb)], [1, true, true], 'harmonics: no harmonic below half the rate gives no THD');
-  checks += 1;
 
   // LTC encoder, independent of the decoder: BCD LSB first, sync 0011 1111 1111 1101, biphase mark.
   type Tc = [h: number, m: number, s: number, f: number];
@@ -2517,7 +2968,6 @@ for (const [args, want] of [
   const openInput = { ...wave(32_768, () => sc.yinc * Math.round(0.6 * gauss())), xinc: 1 / 3.2258e6, scale: sc };
   assert.equal(decodeLtc(openInput).note, 'no-signal', 'LTC: a swing of a few ADC steps is no signal');
   assert.equal(decodeLtc({ ...rec25, scale: sc }).note, null, 'LTC: a real swing passes the step gate');
-  checks += 14;
 }
 
 // --- Files view: MMEM catalog paging, path quoting, file kinds, capture CSV, DMM session (src/files.ts)
@@ -2541,7 +2991,6 @@ for (const [args, want] of [
   for (let s: number | null = 0; s !== null; s = nextStart(s, Math.min(10, 25 - s), 25)) starts.push(s);
   assert.deepEqual(starts, [0, 10, 20], 'catalog: paging over three pages');
   assert.equal(nextStart(0, 0, 0), null, 'catalog: empty folder is one page');
-  checks += 19;
 
   assert.equal(catQuery('SCREENSHOTS'), 'MMEM:CAT? "SCREENSHOTS",0', 'catQuery default start');
   assert.equal(catQuery('LOGS', 20), 'MMEM:CAT? "LOGS",20', 'catQuery start');
@@ -2551,7 +3000,6 @@ for (const [args, want] of [
   assert.throws(() => delCmd('ETC' as never, 'X'), 'unknown folder rejected');
   assert.throws(() => catQuery('LOGS', -1), 'negative start rejected');
   assert.throws(() => catQuery('LOGS', 1.5), 'fractional start rejected');
-  checks += 14;
 
   for (const [name, folder, kind] of [
     ['SCR00001.PNG', 'SCREENSHOTS', 'png'], ['scr00002.bmp', 'SCREENSHOTS', 'bmp'],
@@ -2561,10 +3009,8 @@ for (const [args, want] of [
     ['DEC00001.CSV', 'DECODE', 'decode-csv'], ['FRA00001.CSV', 'FRA', 'bode-csv'], ['NOTES.TXT', 'LOGS', 'other'], ['X.CSV', 'LOGS', 'other'],
   ] as const) {
     assert.equal(fileKind(name, folder), kind, `fileKind ${folder}/${name}`);
-    checks++;
   }
   assert.deepEqual([fmtBytes(512), fmtBytes(12345), fmtBytes(3_400_000)], ['512 B', '12.3 kB', '3.4 MB'], 'fmtBytes');
-  checks++;
 
   const capHead = (ch2: string, trig: string) => [
     '# OpenOSC CSV 1', '# timestamp_us=123456,sequence=42,samples=3,ring=0,origin=0',
@@ -2583,7 +3029,6 @@ for (const [args, want] of [
   // Interleaved CH1 record (layout 1): CH2 says enabled=1, yet csv.cpp leaves its code and volts cells empty.
   const inter = parseDeviceScopeCsv([...capHead('1', 'triggered=0,trigger_index=0'), '0,0,10,,0.4,', '1,0.000001,20,,0.8,'].join('\r\n'));
   assert.deepEqual(inter.map((f) => f.ch), [0], 'capture CSV: enabled CH2 with empty cells (interleaved) is omitted');
-  checks += 6;
 
   // docs/DMM_SESSION_LOGGING.md "File format", with CRLF
   const ses = [
@@ -2602,7 +3047,6 @@ for (const [args, want] of [
   const open = parseSessionCsv([...ses, '3,5,6,ok,,1,1,1,1,1', ''].join('\r\n'));
   assert.deepEqual([open.finished, open.summary, open.rows.length, open.skipped], [false, null, 3, 1], 'session: unfinished, a cut last line skipped');
   assert.throws(() => parseSessionCsv('# OpenOSC CSV 1\r\n'), 'session: not a session');
-  checks += 4;
 }
 
 // --- Line check (decode/phy.ts): E1.11 timing, bit rate and pair levels on synthetic lines ------
@@ -2657,14 +3101,12 @@ for (const [args, want] of [
   assert.equal(byId(dmxTiming(bitsOf(dmxSegs({ start: 0xcc }), dtP), dtP).rows, 'start').note, 'RDM', 'dmx: 0xCC is RDM');
   const alt = byId(dmxTiming(bitsOf(dmxSegs({ start: 0x17 }), dtP), dtP).rows, 'start');
   assert.deepEqual([alt.grade, alt.note], ['warn', 'alternate START code 0x17'], 'dmx: other START code warns');
-  checks += 5;
 
   // 2./3. Short BREAK fails; a 6 µs MAB fails, 10 µs only warns (receivers accept it, a TX should send 12).
   assert.equal(grades(dmxTiming(bitsOf(dmxSegs({ brk: 80e-6 }), dtP), dtP).rows).break, 'fail', 'dmx: 80 µs BREAK fails');
   assert.equal(grades(dmxTiming(bitsOf(dmxSegs({ brk: 90e-6 }), dtP), dtP).rows).break, 'warn', 'dmx: 90 µs BREAK warns (TX)');
   assert.equal(grades(dmxTiming(bitsOf(dmxSegs({ mab: 6e-6 }), dtP), dtP).rows).mab, 'fail', 'dmx: 6 µs MAB fails');
   assert.equal(grades(dmxTiming(bitsOf(dmxSegs({ mab: 10e-6 }), dtP), dtP).rows).mab, 'warn', 'dmx: 10 µs MAB warns, not fails');
-  checks += 4;
 
   // 4. Bit time fitted over whole slots: 3 % slow fails, 1 % passes.
   const slow3 = byId(dmxTiming(bitsOf(dmxSegs({ bit: 4.12e-6 }), dtP), dtP).rows, 'bit');
@@ -2673,7 +3115,6 @@ for (const [args, want] of [
   assert.equal(byId(dmxTiming(bitsOf(dmxSegs({ bit: 4.04e-6 }), dtP), dtP).rows, 'bit').grade, 'pass', 'dmx: 1 % slow passes');
   // At 2.5 MSa/s (10 samples per bit, one edge = 2.5 % of a bit) the fit still grades 1 %.
   assert.equal(byId(dmxTiming(bitsOf(dmxSegs({ bit: 4.04e-6 }), 0.4e-6), 0.4e-6).rows, 'bit').grade, 'pass', 'dmx: 1 % slow at 10 samples/bit');
-  checks += 3;
 
   // 5. Serial line at 38400 8N1: 3.3 % fast (just past the 3 % limit) fails, 2.5 % warns, 0.5 % passes.
   const serial = (err: number) => {
@@ -2682,7 +3123,6 @@ for (const [args, want] of [
   };
   assert.deepEqual([serial(0.033).grade, serial(0.025).grade, serial(0.005).grade, serial(-0.033).grade], ['fail', 'warn', 'pass', 'fail'], 'serial: baud error grades');
   near(serial(0.005).value!, 38400 * 1.005, 40, 'serial: measured baud');
-  checks++;
 
   // 6. Pair levels: ±0.15 V fails at the receiver, ±2 V passes, ±1 V warns; 15 V common mode fails.
   const dmxLv = bitsOf(dmxSegs(), dtP);
@@ -2701,19 +3141,16 @@ for (const [args, want] of [
   const single = pairLevels(volts(dmxLv, 3.3, 0), null, dtP);
   assert.deepEqual([byId(single, 'high').grade, byId(single, 'high').note?.includes('CH1 = Data+/A and CH2 = Data−/B')], ['na', true], 'pair: single wire reports the level only');
   near(byId(single, 'high').value!, 3.3, 1e-6, 'pair: single wire high level');
-  checks += 4;
 
   // 7. Too slow a record: one row only.
   const tooSlow = dmxTiming(bitsOf(dmxSegs(), 2e-6), 2e-6);
   assert.deepEqual([tooSlow.rows.length, tooSlow.rows[0].label, tooSlow.rows[0].grade], [1, 'Record too slow', 'fail'], 'dmx: record too slow');
-  checks++;
 
   // 8. A single BREAK: refresh na with its note; slot count needs a packet that a next BREAK closes.
   const one = dmxTiming(bitsOf(dmxSegs({ packets: 1 }), dtP), dtP);
   const ref = byId(one.rows, 'refresh');
   assert.deepEqual([one.packets, ref.grade, ref.note, byId(one.rows, 'slots').grade, byId(one.rows, 'break').grade], [1, 'na', 'record holds fewer than two packets: use a slower timebase', 'na', 'pass'], 'dmx: single BREAK');
   assert.equal(dmxTiming(new Uint8Array(5000).fill(1), dtP).rows[0].grade, 'na', 'dmx: no BREAK is na');
-  checks += 2;
 
   // RS-232 (#109): ±10 V passes, ±4 V fails the levels, 0/5 V is a TTL line, a swapped line gives polarity.
   {
@@ -2735,7 +3172,6 @@ for (const [args, want] of [
     assert.deepEqual([ttl[0].id, ttl[0].note?.startsWith('This is a TTL/CMOS UART')], ['ttl', true], 'rs232: TTL verdict');
     const sw = phyCheck([f232(wave(-10, 10, true))], 'rs232', bd).rows;
     assert.equal(sw.some((r) => r.id === 'polarity'), true, 'rs232: swapped polarity');
-    checks += 4;
   }
 
   // Video sync (#10): a synthetic 625/50 line train passes, a 150 mV sync fails the amplitude, too short a record says so.
@@ -2752,7 +3188,6 @@ for (const [args, want] of [
     near(good.find((r) => r.id === 'hperiod')!.value!, 64, 0.01, 'video: line period');
     assert.equal(phyCheck([fv(lines(5, -0.15))], 'video').rows.find((r) => r.id === 'syncamp')?.grade, 'fail', 'video: weak sync amplitude fails');
     assert.equal(phyCheck([fv(lines(2, -0.3))], 'video').rows[0].grade, 'na', 'video: record too short');
-    checks += 4;
   }
 
   // phyCheck: both channels -> the pair; one -> that wire; CH2 alone is B, read inverted.
@@ -2764,7 +3199,6 @@ for (const [args, want] of [
   assert.equal(phyCheck([fr(0, volts(new Uint8Array(4000).fill(1), 3.3, 0, 0.01))], 'rs422').rows[0].id, 'idle', 'phyCheck: idle line');
   assert.throws(() => phyCheck([fr(0, volts(dmxLv, 1, 0)), { ...fr(1, volts(dmxLv, 0, 1)), seq: 4 }], 'dmx'), /records differ/, 'phyCheck: mismatched records throw');
   assert.equal(phyCheck([fr(0, volts(dmxLv, 1, 0))], 'dmx', undefined).rows.length > 1, true, 'phyCheck: single wire gives timing and levels');
-  checks += 5;
 
   // dmxBreaks: each packet's BREAK (100 µs) and MAB (12 µs) for the RDM timing check, starting
   // 20 µs into the record as dmxSegs lays them out; an idle line gives none.
@@ -2772,7 +3206,6 @@ for (const [args, want] of [
   assert.equal(bk.length, 2, 'dmxBreaks: one per packet');
   near(bk[0].t, 20e-6, 2 * dtP, 'dmxBreaks: BREAK start'); near(bk[0].breakS, 100e-6, 2 * dtP, 'dmxBreaks: BREAK length'); near(bk[0].mabS, 12e-6, 2 * dtP, 'dmxBreaks: MAB length');
   assert.equal(dmxBreaks([fr(0, volts(new Uint8Array(4000).fill(1), 3.3, 0, 0.01))]), null, 'dmxBreaks: idle line');
-  checks += 2;
 
   // A and B swapped: a long MBB reads as a SPACE past the BREAK length, so without the polarity
   // check the swapped line would grade false BREAKs. It fails Polarity and grades the fixed line.
@@ -2788,7 +3221,6 @@ for (const [args, want] of [
   const serX = phyCheck([fr(0, volts(ser, -2, 2)), fr(1, volts(ser, 2, -2))], 'rs422', 38400);
   assert.deepEqual([byId(serX.rows, 'polarity').grade, byId(serX.rows, 'baud').grade], ['fail', 'pass'], 'phyCheck: swapped serial pair fails polarity');
   assert.equal(phyCheck([fr(0, volts(ser, 2, -2)), fr(1, volts(ser, -2, 2))], 'rs422', 38400).rows.some((r) => r.id === 'polarity'), false, 'phyCheck: straight serial pair');
-  checks += 4;
 }
 
 // --- RDM parameter data (src/protocol/rdmparam.ts): E1.20 responses, hand-built -----------------
@@ -2798,8 +3230,7 @@ for (const [args, want] of [
     assert.ok('bytes' in r, `hex ${hex}`);
     return r.bytes.map((b) => ({ ...b, line: 'A', t: 0 }));
   };
-  const h2 = (v: number[]) => v.map((b) => b.toString(16).padStart(2, '0')).join(' ');
-  const uidB = (mid: number, dev: number) => [mid >> 8, mid & 0xFF, dev >>> 24, (dev >> 16) & 0xFF, (dev >> 8) & 0xFF, dev & 0xFF];
+  const uidB = uidBytes;
   const ctl = uidB(0x4C5A, 0x00000001), fix = uidB(0x4C5A, 0x12345678);
   // Clause 6.2: CC 01 len, dst, src, TN, response type, message count, sub-device, CC, PID, PDL,
   // data, then the 16-bit sum of everything before it. cc 0x21 = GET_COMMAND_RESPONSE.
@@ -2828,14 +3259,12 @@ for (const [args, want] of [
   assert.equal(rdmParam(resp(0x00F0, [], { cc: 0x31 })), null, 'rdm ACK to SET: no parameter data to decode');
   const req = resp(0x0060, []); req[20] = 0x20;
   assert.equal(rdmParam(req), null, 'rdm GET request: not decoded');
-  checks += 12;
 
   // Through parseDmx: the decoded data in the detail; a wrong PDL keeps a good checksum 'ok' and
   // goes to the tooltip.
   const e2e = parseDmx(sb(`BRK ${h2(resp(0x00F0, w16(37)))} BRK ${h2(resp(0x00F0, [0, 1, 2]))}`));
   assert.deepEqual(e2e.map((q) => [q.check, q.detail.split(' · ').at(-1), q.info?.endsWith('expected 2 (E1.20 Table A-3)') ?? false]), [['ok', 'start 37', false], ['ok', 'PDL 3, expected 2', true]], 'rdm parseDmx: detail carries the parameter data, a wrong PDL the tooltip');
   assert.equal(e2e[0].detail, 'GET response · ACK · PID DMX_START_ADDRESS (0x00F0) · 4C5A:12345678 → 4C5A:00000001 · start 37', 'rdm parseDmx: full detail of a response');
-  checks += 2;
 
   // Responder table: A 1..12 and B 10..13 overlap; C first says 100, then DMX_START_ADDRESS 20
   // moves it to 20..23, clear of both. A's label from DEVICE_LABEL.
@@ -2860,7 +3289,6 @@ for (const [args, want] of [
   assert.deepEqual(swap.map((r) => [r.footprint, r.personality, r.overlap.length]), [[undefined, '3 of 5', 0], [4, '1 of 1', 0]], 'rdm responders: new personality drops the stale footprint');
   const same = rdmResponders([...at(resp(0x0060, devInfo(12, 1), { src: A }), 0.1), ...pers([2, 5], 0.2)]);
   assert.equal(same[0].footprint, 12, 'rdm responders: same personality keeps the footprint');
-  checks += 4;
 }
 
 // --- rdmTiming (src/protocol/rdmtiming.ts): turnaround, missing, pending, discovery, BREAK/MAB ---
@@ -2903,7 +3331,6 @@ for (const [args, want] of [
   assert.ok(late.info!.includes('Response 2.5 ms after the request (E1.20 Table 3-4: max 2.0 ms)'), `rdm timing: late reason in the tooltip (${late.info})`);
   assert.ok(ra.packets.find((p) => p.t === 0)!.detail.endsWith('early 150 µs'), 'rdm timing: early in the Detail column');
   assert.ok(ra.packets.find((p) => p.t === 0.030)!.info!.includes("No response from 4C5A:12345678 before the controller's next packet"), 'rdm timing: missing reason');
-  checks += 13;
 
   // A request the capture ends right behind is pending; the same request with 3 ms of capture after
   // it (another universe's bytes on a second line) is missing.
@@ -2918,7 +3345,6 @@ for (const [args, want] of [
   c.packet(0.010, [0x00, 1, 2, 3]);
   const rc = rdmTiming(parseDmx(c.bytes), c.bytes);
   assert.deepEqual([verdicts(rc), rc.summary!.missing, rdmTimingBad(rc)], [['none'], 0, false], 'rdm timing: a manufacturer broadcast expects no response');
-  checks += 3;
 
   // DISC_UNIQUE_BRANCH: a good answer 300 µs after the request is ok and filed under its UID; one
   // with framing errors is a collision, not a miss; one nobody answers is nothing due.
@@ -2935,7 +3361,6 @@ for (const [args, want] of [
   assert.deepEqual([rd.summary!.missing, rd.summary!.collisions, rdmTimingBad(rd), rd.note], [0, 1, false, undefined], 'rdm timing: a collision is no fault; BREAK/MAB not asked for discovery alone');
   assert.deepEqual(rd.responders.map((r) => [r.uid, r.responses]), [['0101:0000BEEF', 1]], 'rdm timing: the discovered UID as a responder');
   assert.ok(rdmTimingLine(rd).includes('1 discovery collision'), 'rdm timing: collision in the line');
-  checks += 5;
 
   // BREAK/MAB from the scope record: 100 µs each on the 1 ms response is out of range (176–352 µs,
   // 12–88 µs); a break at another time is not this response's. In range: no complaint.
@@ -2946,7 +3371,6 @@ for (const [args, want] of [
   const fine = rdmTiming(parseDmx(a.bytes), a.bytes, [{ t: respT[1], breakS: 200e-6, mabS: 20e-6 }]);
   assert.equal(fine.summary!.breakBad, 0, 'rdm timing: BREAK/MAB in range');
   assert.ok(rdmTimingLine(rb).includes('1 with BREAK/MAB out of range'), 'rdm timing: BREAK/MAB in the line');
-  checks += 4;
 
   // Inter-slot gap: a response with 3 ms of MARK in the middle (over 2.1 ms); the controller sends
   // its next request 100 µs after the response (under 176 µs).
@@ -2961,7 +3385,6 @@ for (const [args, want] of [
   near(rg.summary!.interslotMaxS!, 3e-3, 1e-9, 'rdm timing: longest inter-slot MARK');
   assert.deepEqual([rg.summary!.gaps, rg.summary!.spacing, rdmTimingBad(rg)], [1, 1, true], 'rdm timing: slot gap and controller spacing counted');
   assert.ok(rg.packets.find((p) => p.t === rEnd + 100e-6)!.info!.includes('after the response (E1.20 Table 3-2: min 176 µs)'), 'rdm timing: spacing reason on the next request');
-  checks += 3;
 
   // What real lines carry and the frames above do not: a NULL packet cut by a framing error (its
   // remaining slots are dropped), then a BREAK with no START code. Neither may shift the byte times
@@ -2976,7 +3399,6 @@ for (const [args, want] of [
   assert.deepEqual(verdicts(rn), ['ok'], 'rdm timing: a cut packet and a lone BREAK before the exchange');
   near(rn.requests[0].turnaroundS!, 1e-3, 1e-9, 'rdm timing: turnaround after a cut packet and a lone BREAK');
   assert.equal(rn.summary!.spacing, 0, 'rdm timing: no spacing fault from misread byte times');
-  checks += 3;
 
   // Pasted hex has no times; DMX without RDM gives no line at all.
   const pasted = parseHex(`BRK ${hexOf(get(1))}`);
@@ -2984,7 +3406,6 @@ for (const [args, want] of [
   assert.equal(rdmTimingLine(rdmTiming(parseDmx(pasted.bytes), pasted.bytes)), 'RDM timing needs captured byte times; pasted hex has none.', 'rdm timing: pasted hex');
   const nul = capture(); nul.packet(0, [0x00, 1, 2]);
   assert.equal(rdmTimingLine(rdmTiming(parseDmx(nul.bytes), nul.bytes)), '', 'rdm timing: no RDM, no line');
-  checks += 2;
 }
 
 // --- identifyProtocol (src/protocol/identify.ts): every decoder scored, the right one first ------
@@ -3008,13 +3429,11 @@ for (const [args, want] of [
   for (const [id, hex] of fixtures) {
     const r = identifyProtocol(sb(hex));
     assert.deepEqual([r.verdict, r.candidates[0].id], ['ok', id], `identify: ${id} fixture ranks itself first (${r.candidates.slice(0, 3).map((c) => `${c.id} ${c.score.toFixed(2)}`).join(', ')})`);
-    checks++;
   }
   // At 9600, the LANC rate, the 9600 protocols still rank first and LANC scores 0 (pasted, untimed).
   for (const [id, hex] of fixtures.filter(([x]) => ['sony9', 'visca', 'pelcod', 'pelcop'].includes(x))) {
     const r = identifyProtocol(sb(hex), 9600);
     assert.deepEqual([r.candidates[0].id, r.candidates.find((c) => c.id === 'lanc')?.score], [id, 0], `identify: ${id} at 9600 still ranks first, LANC scores 0`);
-    checks++;
   }
   // The reason names the evidence: Sony's three telegrams four times over, all checksum-OK.
   assert.equal(identifyProtocol(sb(fixtures[0][1])).candidates[0].reason, '52 of 52 bytes in 12 checksum-OK Sony 9-pin telegrams', 'identify: reason line');
@@ -3041,14 +3460,12 @@ for (const [args, want] of [
   // Line errors are named in the reason as a frame-setting hint.
   const fe = sb(fixtures[0][1]); fe[1].err = 'parity';
   assert.match(identifyProtocol(fe).candidates[0].reason, /1 parity\/framing error: check the line's baud and frame setting$/, 'identify: line errors hint at the frame setting');
-  checks += 9;
   // SW-P-08 ACKs (10 06) carry nothing to check: a line of only ACKs, or idle 0x10 bytes, is no
   // Probel evidence; with frames around them the ACKs neither help nor hurt.
   const probelFx = fixtures.find(([id]) => id === 'probel')![1];
   const pc = identifyProtocol(sb(probelFx)).candidates[0];
   assert.deepEqual([identifyProtocol(sb(times('10 06', 20))).verdict, identifyProtocol(sb(Array(40).fill('10').join(' '))).verdict, pc.score, pc.reason],
     ['not-enough', 'not-enough', 1, '42 of 50 bytes in 4 checksum-OK Probel SW-P-08 telegrams'], 'identify: ACK-only and all-DLE lines are not Probel; ACKs are neutral');
-  checks++;
 }
 
 // --- Sony 9-pin timecode continuity (src/protocol/sony9tc.ts): the deck's time against its transport
@@ -3074,13 +3491,11 @@ for (const [args, want] of [
   const clean = track([...status(PLAY, 0, 0), ...run25(50)]);
   assert.deepEqual(clean.summary, { replies: 50, jumps: 0, frozen: 0, moving: 0, backwards: 0, invalid: 0, dfBad: 0 }, 'tc: clean 25 fps PLAY run');
   assert.equal(clean.guess, '25', 'tc: guess 25 from a 25 fps PLAY run');
-  checks += 2;
 
   // One second missing after reply 10.
   const jumpBytes = [...status(PLAY, 0, 0), ...run25(10), ...run25(10, 1, 35).map((b) => ({ ...b, t: b.t + 0.4 }))];
   const jumped = track(jumpBytes);
   assert.deepEqual([jumped.summary?.jumps, jumped.packets.filter((p) => p.detail.includes('TC jump')).map((p) => p.detail)], [1, ['10:00:01:10 · TC jump +25 fr']], 'tc: one-second jump flagged');
-  checks++;
 
   const frozenBytes = [...status(PLAY, 0, 0), ...run25(5), ...[5, 6, 7].map((k) => ltc(10, 0, 0, 4, 0.02 + k * 0.04)).flat()];
   assert.equal(track(frozenBytes).summary?.frozen, 1, 'tc: a value held over three frames of PLAY is frozen');
@@ -3088,13 +3503,11 @@ for (const [args, want] of [
   const fastHold = [...status(PLAY, 0, 0), ...Array.from({ length: 100 }, (_, k) => ltc(10, 0, 0, 4, 0.02 + k * 0.01)).flat()];
   const fastTrack = track(fastHold);
   assert.deepEqual([fastTrack.summary?.frozen, fastTrack.packets.filter((p) => p.detail.includes('TC frozen')).length > 50], [1, true], 'tc: one long hold counts once');
-  checks += 1;
   assert.equal(track([...status(STOP, 0, 0), ...run25(10, 0)]).summary?.moving, 0, 'tc: STOP with a steady value passes');
   assert.equal(track([...status(STOP, 0, 0), ...run25(10)]).summary?.moving, 9, 'tc: time running in STOP is flagged');
   assert.equal(track([...status(PLAY, 0, 0), ...run25(5, 1, 10), ...ltc(10, 0, 0, 2, 0.3)]).summary?.backwards, 1, 'tc: backwards in PLAY');
   // No status yet: only the per-reply checks.
   assert.deepEqual(track(run25(10, 0)).summary, { replies: 10, jumps: 0, frozen: 0, moving: 0, backwards: 0, invalid: 0, dfBad: 0 }, 'tc: unknown transport checks no motion');
-  checks += 5;
 
   // 29.97 DF across the minute: 00:00:59;28, ;29, 00:01:00;02 (00 and 01 are left out), 33.4 ms apart.
   const dfStep = 1001 / 30000, DF = 0x40;
@@ -3104,30 +3517,25 @@ for (const [args, want] of [
   assert.equal(dfTrack.guess, '29.97 DF', 'tc: DF flag and a 29.97 rate guess 29.97 DF');
   assert.equal(track([...status(PLAY, 0, 0), ...ltc(0, 1, 0, 0, 0.02, DF)], 30, true).summary?.dfBad, 1, 'tc: DF frame 00 at minute 1 is flagged');
   assert.equal(track(ltc(0, 10, 0, 0, 0.02, DF), 30, true).summary?.dfBad, 0, 'tc: DF frame 00 at minute 10 exists');
-  checks += 4;
 
   // Frames byte 0x0A: units digit 10.
   const badBcd = track(tel([0x74, 0x04, 0x0A, 0x00, 0x00, 0x10], 'B', 0));
   assert.deepEqual([badBcd.summary?.invalid, badBcd.packets[0].detail], [1, '10:00:00:10 · TC invalid'], 'tc: invalid BCD flagged');
   assert.equal(track(ltc(1, 0, 0, 27, 0)).summary?.invalid, 1, 'tc: frame 27 is invalid at 25 fps');
-  checks += 2;
 
   assert.deepEqual(sonyTimeOf([0x40 | 0x12, 0x80 | 0x34, 0x56, 0x07]), { h: 7, m: 56, s: 34, f: 12, df: true, cf: false, field: true, badBcd: false }, 'sonyTimeOf: DF and field flags');
   assert.deepEqual([sonyTimeOf([0x80, 0, 0, 0]).cf, sonyTimeOf([0x80, 0, 0, 0]).df], [true, false], 'sonyTimeOf: CF flag');
   assert.equal(parseSony9(ltc(1, 2, 3, 4, 0, DF | 0x80))[0].detail, '01:02:03:04 DF CF', 'sony time text names the flags');
-  checks += 3;
 
   assert.equal(tcLine({ packets: [], summary: { replies: 312, jumps: 2, frozen: 0, moving: 0, backwards: 1, invalid: 0, dfBad: 3 } }), '312 time replies, 2 jumps, 0 frozen, 1 backwards, 3 DF violations', 'tcLine: nonzero extras only');
   assert.equal(tcLine({ packets: [], summary: { replies: 1, jumps: 1, frozen: 0, moving: 0, backwards: 0, invalid: 0, dfBad: 0 } }), '1 time reply, 1 jump, 0 frozen', 'tcLine: singular');
   assert.equal(tcLine(timecodeTrack(parseSony9(tel([0x20, 0x01], 'A', 0)), 25, false)), '', 'tcLine: no time replies, no line');
-  checks += 3;
 
   // Pasted hex: one second per part, so only the per-reply checks run.
   const pasted = timecodeTrack(parseSony9([...status(PLAY, 0, 0), ...[1, 2, 3, 4].flatMap((k) => ltc(10, 0, 0, 0, k))].map((b) => ({ ...b, line: PASTE_LINE }))), 25, false);
   assert.deepEqual([pasted.untimed, pasted.summary?.frozen, pasted.summary?.replies, pasted.guess], [true, 0, 4, undefined], 'tc: pasted hex in PLAY checks no motion');
   const pastedBad = timecodeTrack(parseSony9(tel([0x74, 0x04, 0x0A, 0, 0, 0x10], PASTE_LINE, 0)), 25, false);
   assert.equal(pastedBad.summary?.invalid, 1, 'tc: pasted hex still checks the value');
-  checks += 2;
 }
 
 // --- Sony 9-pin against house LTC (src/protocol/sony9ltc.ts, #72): the deck's time next to LTC ---
@@ -3158,7 +3566,6 @@ for (const [args, want] of [
   assert.equal(sonyLtcBad(sync.summary), false, 'vs LTC: in sync is not bad');
   assert.deepEqual(ltcMismatches(sync.rows), [], 'vs LTC: in sync has no mismatch rows');
   assert.deepEqual([sync.rows[3].deck, sync.rows[3].ltc, sync.rows[3].offset], ['10:00:00:03', '10:00:00:03', 0], 'vs LTC: a row names both times');
-  checks += 5;
 
   const lag = vs(deckRun(10, (k) => k - 1 + 25), house(40).map((f, k) => ({ ...f, tc: tc25(k + 25) })));
   assert.deepEqual([lag.summary.kind, lag.summary.offset], ['constant', -1], 'vs LTC: deck one frame behind is constant -1');
@@ -3171,7 +3578,6 @@ for (const [args, want] of [
   const two2 = vs(deckRun(10, (k) => k + 23), house(40).map((f, k) => ({ ...f, tc: tc25(k + 25) })));
   assert.deepEqual([two2.summary.kind, two2.summary.offset], ['constant', -2], 'vs LTC: constant -2');
   assert.match(sonyLtcLine(two2.summary), /lags house LTC by 2 frames \(offset -2\)/, 'vs LTC: plural frames');
-  checks += 8;
 
   // The latch rule: a reply 3 ms after an LTC edge may carry the frame before (LATCH_S = 10 ms).
   const edge = (k: number) => (k % 2 ? 0.003 : 0.02);
@@ -3183,7 +3589,6 @@ for (const [args, want] of [
   // 15 ms after the edge is past LATCH_S: the previous frame there is a real -1.
   const lateReply = Array.from({ length: 10 }, (_, k) => reply(...at25(k === 5 ? k - 1 : k), k * 0.04 + (k === 5 ? 0.015 : 0.02))).flat();
   assert.deepEqual([vs(lateReply, L).summary.kind, vs(lateReply, L).summary.from, vs(lateReply, L).summary.to], ['mixed', -1, 0], 'vs LTC: an old frame 15 ms past the edge counts');
-  checks += 3;
 
   const frozen = vs(deckRun(8, (k) => (k < 3 ? k : 3)), L);
   assert.deepEqual([frozen.summary.kind, frozen.summary.frozenAt, frozen.summary.frozenFor], ['frozen', '10:00:00:03', 5], 'vs LTC: deck TC held while LTC runs is frozen');
@@ -3192,14 +3597,12 @@ for (const [args, want] of [
   // Polled four times a frame, an in-sync deck repeats its time; LTC moved under two frames: not frozen.
   const fast = Array.from({ length: 12 }, (_, k) => reply(...at25(Math.floor(k / 4)), k * 0.01 + 0.002)).flat();
   assert.deepEqual([vs(fast, L).summary.kind, vs(fast, L).summary.offset], ['constant', 0], 'vs LTC: fast polling of a running deck is not frozen');
-  checks += 4;
 
   const drift = vs(deckRun(9, (k) => k - Math.floor(k / 3) + 25), house(40).map((f, k) => ({ ...f, tc: tc25(k + 25) })));
   assert.deepEqual([drift.summary.kind, drift.summary.from, drift.summary.to], ['drifting', 0, -2], 'vs LTC: an offset that grows is drifting');
   assert.match(sonyLtcLine(drift.summary), /^Deck TC drifting against house LTC: 0 → -2 frames over 9 replies/, 'vs LTC: drifting line');
   const mixed = vs(deckRun(4, (k) => k + [0, 2, 0, -1][k] + 25), house(40).map((f, k) => ({ ...f, tc: tc25(k + 25) })));
   assert.deepEqual([mixed.summary.kind, mixed.summary.from, mixed.summary.to], ['mixed', -1, 2], 'vs LTC: a spread offset is mixed');
-  checks += 3;
 
   // 29.97 DF across the minute: LTC 00:00:59;28, ;29, 00:01:00;02, ;03; the deck one frame ahead.
   const P = 1001 / 30000, DF = 0x40;
@@ -3210,7 +3613,6 @@ for (const [args, want] of [
   // Across midnight the short way: deck 00:00:00:00 against LTC 23:59:59:24 is +1.
   const midnight = vs(reply(0, 0, 0, 0, 0.02), [{ t: 0, tc: '23:59:59:24', drop: false, ok: true }]);
   assert.equal(midnight.summary.offset, 1, 'vs LTC: midnight wrap');
-  checks += 3;
 
   // Frames 4–6 missing: those replies get no offset, the rest stay in sync.
   const gap = vs(deckRun(10, (k) => k), house(20, [4, 5, 6]));
@@ -3222,7 +3624,6 @@ for (const [args, want] of [
   const broken = L.map((f, k) => (k === 2 ? { ...f, ok: false } : f));
   assert.equal(vs(deckRun(4, (k) => k), broken).rows[2].offset, null, 'vs LTC: a broken LTC frame gives no offset');
   assert.equal(vs(deckRun(4, (k) => k), house(2)).rows[3].note, 'no LTC at this time', 'vs LTC: after LTC ends no offset');
-  checks += 6;
 
   const noLtc = vs(deckRun(3, (k) => k), []);
   assert.deepEqual([noLtc.summary.kind, sonyLtcLine(noLtc.summary), sonyLtcBad(noLtc.summary)], ['no-ltc', 'No house LTC decoded', false], 'vs LTC: no LTC frames');
@@ -3233,7 +3634,6 @@ for (const [args, want] of [
   assert.equal(vs(reply(10, 0, 0, 0, 0.02, 0, 0x00), L).summary.kind, 'no-replies', 'vs LTC: Timer-1 is not compared');
   assert.equal(vs(reply(10, 0, 0, 0, 0.02, 0, 0x06), L).summary.kind, 'constant', 'vs LTC: VITC time is compared');
   assert.equal(vs(tel([0x74, 0x04, 0x0A, 0, 0, 0x10], 0.02), L).rows[0].note, 'deck TC invalid', 'vs LTC: an invalid deck time has no offset');
-  checks += 6;
 
   // decodeLtc times carry xorig, the serial bytes do not: inSerialTime takes it off.
   const raw = { frames: [{ t: -0.46, tc: '01:00:00;02', drop: true, color: false, userBits: '00000000', ok: true, cont: true }], note: null, samplesPerCell: 10, bitRate: 2397.6, fps: 30000 / 1001, fpsLabel: '29.97 DF', direction: 'forward' as const };
@@ -3241,14 +3641,12 @@ for (const [args, want] of [
   assert.deepEqual([+moved.frames[0].t.toFixed(9), moved.frames[0].tc, moved.fps, moved.df], [0.04, '01:00:00;02', 30, true], 'inSerialTime: shift by -xorig, 29.97 DF counts at 30 DF');
   assert.deepEqual([inSerialTime({ ...raw, fps: 24000 / 1001, fpsLabel: '23.976' }, 0).fps, inSerialTime({ ...raw, fps: 24000 / 1001, fpsLabel: '23.976' }, 0).df], [24, false], 'inSerialTime: 23.976 counts at 24');
   assert.deepEqual([inSerialTime({ ...raw, frames: [], fps: null, fpsLabel: null, note: 'no-sync' }, 0).fps, inSerialTime({ ...raw, frames: [], fps: null, fpsLabel: null, note: 'no-sync' }, 0).note], [25, 'no-sync'], 'inSerialTime: no rate falls back to 25 and keeps the note');
-  checks += 3;
 }
 
 // --- connect with no device: only the desktop shell (no picker) reports it ----------------------
 {
   assert.match(noPortText('Mozilla/5.0 LZOpenOSCDesk/0.3.0 Chrome/156.0 Electron/45.5.0 Safari/537.36') ?? '', /No ZT703S/, 'noPortText: Electron');
   assert.equal(noPortText('Mozilla/5.0 Chrome/150.0 Safari/537.36'), null, 'noPortText: browser cancel stays quiet');
-  checks += 2;
 }
 
 // --- VISCA pan/tilt position and the per-camera state (src/protocol/visca.ts, viscastate.ts, #64) --
@@ -3264,21 +3662,18 @@ for (const [args, want] of [
   const only = (hex: string) => { const ps = parseVisca(on(hex, 'A', 0)); assert.equal(ps.length, 1, hex); return ps[0]; };
 
   assert.deepEqual([s16(0x7FFF), s16(0x8000), s16(0xFFFF), s16(0)], [32767, -32768, -1, 0], 's16: edge values');
-  checks += 1;
 
   let p = only('81 01 06 02 18 14 0F 0F 0F 0E 00 00 00 0A FF');
   assert.deepEqual([p.name, p.detail], ['Pan-tilt Absolute Position', 'camera 1 · pan speed 0x18 · tilt speed 0x14 · pan -2 (0xFFFE) · tilt 10 (0x000A)'], 'visca: absolute position, signed pan');
   p = only('82 01 06 03 05 06 00 01 00 00 0F 0F 0F 0B FF');
   assert.deepEqual([p.name, p.detail], ['Pan-tilt Relative Position', 'camera 2 · pan speed 0x05 · tilt speed 0x06 · pan 256 (0x0100) · tilt -5 (0xFFFB)'], 'visca: relative position, + and - offsets');
   assert.equal(only('81 01 06 02 18 14 0F 0F 0F FF').name, 'Command', 'visca: short absolute position is not decoded');
-  checks += 3;
 
   const pt = parseVisca(seq(['81 09 06 12 FF', 'TX'], ['90 50 0F 0F 0C 0E 00 01 02 03 FF', 'RX']));
   assert.deepEqual(pt.map((q) => [q.name, q.detail]), [
     ['Pan-tilt Position Inquiry', 'camera 1'],
     ['Completion', 'camera 1 · socket 0 · pan -50 (0xFFCE) · tilt 291 (0x0123)'],
   ], 'visca: pan-tilt position inquiry and reply');
-  checks += 1;
 
   // Camera shading (#97): one command and one inquiry reply per group name and value; an unknown AE
   // mode stays raw; the state table takes iris/gain from commands and inquiry replies.
@@ -3294,7 +3689,6 @@ for (const [args, want] of [
   assert.deepEqual(inqs.map((q) => q.detail).filter((d) => d.includes(' · ') && d.includes('socket')), ['camera 1 · socket 0 · iris raw 0x6B', 'camera 1 · socket 0 · AE mode Iris Priority', 'camera 1 · socket 0 · white balance Indoor'], 'visca shading inquiry replies');
   const shState = viscaState(parseVisca(seq(['81 01 04 4C 00 00 01 02 FF', 'TX'], ['81 09 04 4B FF', 'TX'], ['90 50 00 00 06 0B FF', 'RX'], ['81 09 04 39 FF', 'TX'], ['90 50 03 FF', 'RX'], ['81 01 7E 01 0A 00 02 FF', 'TX'])));
   assert.deepEqual([shState[0].gain, shState[0].iris, shState[0].aeMode, shState[0].tally], [0x12, 0x6B, { v: 'Manual', by: 'reported' }, { v: 'on', by: 'commanded' }], 'visca state: shading from commands and replies');
-  checks += 3;
 
   // A reply is read by the inquiry before it on the same camera: zoom, so pan/tilt stays unknown.
   let st = viscaState(parseVisca(seq(['81 09 04 47 FF', 'TX'], ['90 50 00 04 00 00 FF', 'RX'])));
@@ -3302,7 +3696,6 @@ for (const [args, want] of [
   // A Completion with nothing asked (a command completion, or data without an inquiry) changes nothing.
   st = viscaState(parseVisca(seq(['81 01 04 07 02 FF', 'TX'], ['90 41 FF', 'RX'], ['90 51 FF', 'RX'], ['A0 50 00 04 00 00 FF', 'RX'])));
   assert.deepEqual(st.map((r) => [r.cam, r.zoom, r.changedAt]), [[1, null, null], [2, null, null]], 'visca state: completion without inquiry sets nothing');
-  checks += 2;
 
   // Two cameras on one shared RS-485 line: camera 2's reply never updates camera 1.
   const two = viscaState(parseVisca(seq(
@@ -3311,7 +3704,6 @@ for (const [args, want] of [
   assert.deepEqual(two.map((r) => [r.cam, r.zoom, r.panTilt?.pan, r.panTilt?.tilt, r.panTilt?.panHex]), [
     [1, 0x0400, undefined, undefined, undefined], [2, null, -50, 291, 'FFCE'],
   ], 'visca state: two cameras on one line stay apart');
-  checks += 1;
 
   // A changed value is flagged, an unchanged repeat is not (with a window of one update).
   const poll = (zooms: string[]) => viscaState(parseVisca(seq(...zooms.flatMap((z): [string, string][] => [['81 09 04 47 FF', 'TX'], [`90 50 ${z} FF`, 'RX']]))), 1)[0];
@@ -3321,7 +3713,6 @@ for (const [args, want] of [
   assert.deepEqual([r.zoom, [...r.changed], r.changedAt], [0x0800, ['zoom'], 3 * 0.05], 'visca state: an unchanged repeat keeps the flag of the last change');
   r = viscaState(parseVisca(seq(['81 09 04 47 FF', 'TX'], ['90 50 00 04 00 00 FF', 'RX'], ['81 09 04 47 FF', 'TX'], ['90 50 00 04 00 00 FF', 'RX'], ['81 01 04 3F 02 05 FF', 'TX'])), 1)[0];
   assert.deepEqual([[...r.changed], r.lastPreset, r.changedAt], [['lastPreset'], { op: 'recall', n: 5 }, 4 * 0.05], 'visca state: repeat not flagged, a later change is');
-  checks += 3;
 
   // Commands with a defined outcome, and error replies.
   r = viscaState(parseVisca(seq(['81 01 04 00 02 FF', 'TX'], ['81 01 04 38 03 FF', 'TX'], ['81 01 04 3F 01 20 FF', 'TX'], ['90 60 41 FF', 'RX'])))[0];
@@ -3332,7 +3723,6 @@ for (const [args, want] of [
   assert.deepEqual([r.power, r.focusMode, r.focus], [{ v: 'off', by: 'reported' }, { v: 'auto', by: 'reported' }, 0x1234], 'visca state: reported power, focus mode and focus');
   // Broadcast sets nothing and makes no row.
   assert.equal(viscaState(parseVisca(seq(['88 01 04 00 03 FF', 'TX']))).length, 0, 'visca state: broadcast ignored');
-  checks += 3;
 }
 
 // --- pelcoState: per-address Pelco-D / Pelco-P state (src/protocol/pelcostate.ts, #73) ----------
@@ -3355,19 +3745,16 @@ for (const [args, want] of [
   // Two addresses interleaved: each keeps its own motion.
   let st = dState(dTel(1, 0, 0x02, 0x20, 0), dTel(2, 0, 0x10, 0, 0x08), dTel(1, 0, 0x20, 0, 0));
   assert.deepEqual(st.map((r) => [r.addr, r.pan.dir, r.tilt.dir, r.zoom]), [[1, null, null, 'tele'], [2, null, 'down', null]], 'pelco state: two addresses stay apart');
-  checks += 1;
 
   // Right 0x20 + Up 0x10, then Stop: all axes idle, the stop seen.
   st = dState(dTel(1, 0, 0x0A, 0x20, 0x10));
   assert.deepEqual([st[0].pan, st[0].tilt, st[0].moving, st[0].stopSent], [{ dir: 'right', speed: 0x20 }, { dir: 'up', speed: 0x10 }, true, false], 'pelco state: move without a stop is flagged');
   st = dState(dTel(1, 0, 0x0A, 0x20, 0x10), dTel(1, 0, 0, 0, 0));
   assert.deepEqual([st[0].pan.dir, st[0].tilt.dir, st[0].moving, st[0].stopSent, st[0].last?.name], [null, null, false, true, 'Stop'], 'pelco state: stop after a move');
-  checks += 2;
 
   // Turbo: Pelco-D 0xFF, Pelco-P 0x40 (pan only on P).
   assert.equal(dState(dTel(1, 0, 0x04, 0xFF, 0))[0].pan.speed, 'turbo', 'pelco state: D turbo pan');
   assert.equal(pState(pTel(0, 0, 0x04, 0x40, 0))[0].pan.speed, 'turbo', 'pelco state: P turbo pan');
-  checks += 2;
 
   // Presets, aux (D only), and an extended command leaves the motion alone.
   st = dState(dTel(1, 0, 0x04, 0x10, 0), dTel(1, 0, 0x07, 0, 5));
@@ -3378,7 +3765,6 @@ for (const [args, want] of [
   st = dState(dTel(1, 0, 0x09, 0, 2), dTel(1, 0, 0x09, 0, 3), dTel(1, 0, 0x0B, 0, 2));
   assert.deepEqual(st[0].aux, { 2: false, 3: true }, 'pelco state: D aux set and clear');
   assert.deepEqual(pState(pTel(0, 0, 0x09, 0, 2))[0].aux, {}, 'pelco state: P 0x09 is auto scan, not aux');
-  checks += 6;
 
   // A bad checksum changes nothing and counts against its address.
   st = dState(dTel(1, 0, 0x04, 0x10, 0), dTel(1, 0, 0, 0, 0, true), dTel(3, 0, 0x02, 0x10, 0, true));
@@ -3386,7 +3772,6 @@ for (const [args, want] of [
   assert.equal(pState(pTel(4, 0, 0x04, 0x10, 0, true))[0].badChecksum, 1, 'pelco state: P bad XOR counted');
   // Pelco-D address 0 is no receiver.
   assert.equal(dState(dTel(0, 0, 0x04, 0x10, 0)).length, 0, 'pelco state: D address 0 ignored');
-  checks += 3;
 
   // Pan left 0x10 + zoom tele means the same on both protocols.
   const d = dState(dTel(1, 0, 0x24, 0x10, 0))[0], pp = pState(pTel(0, 0, 0x24, 0x10, 0))[0];
@@ -3395,12 +3780,10 @@ for (const [args, want] of [
   // Focus and iris bits sit in different bytes on D and P.
   assert.deepEqual([...motion(dState(dTel(1, 0x05, 0, 0, 0))[0]).slice(3)], ['near', 'close'], 'pelco state: D focus near + iris close');
   assert.deepEqual([...motion(pState(pTel(0, 0x06, 0, 0, 0))[0]).slice(3)], ['near', 'open'], 'pelco state: P focus near + iris open');
-  checks += 4;
 
   // Changed: within one update only the last changed field is flagged.
   const r = pelcoState(parsePelcoD(timed([dTel(1, 0, 0x04, 0x10, 0), dTel(1, 0, 0x07, 0, 5)], 2400)), 1)[0];
   assert.deepEqual([[...r.changed], r.changedAt], [['preset'], 0.1], 'pelco state: last change flagged');
-  checks += 1;
 }
 
 // --- Sony 9-pin reply check (src/protocol/sony9reply.ts): reply type and length per command --------
@@ -3426,7 +3809,6 @@ for (const [args, want] of [
   assert.deepEqual(clean.summary, { checked: 4, wrongType: 0, wrongLength: 0, naks: 0, nak: {} }, 'reply check: four right replies');
   assert.ok(deck(clean).every((p) => p.check === 'ok' && !p.detail.includes('wrong')), 'reply check: right replies stay ok');
   assert.equal(replyCheckLine(clean.summary), 'Replies checked 4 · 0 wrong type · 0 wrong length · NAK 0', 'replyCheckLine: clean');
-  checks += 4;
 
   // ACK to Current Time Sense: wrong type, the ACK row turns bad.
   const ackTime = check([['61 0C 01', '10 01']]);
@@ -3435,7 +3817,6 @@ for (const [args, want] of [
   assert.equal(ackRow.check, 'bad', 'reply check: wrong reply row is bad');
   assert.equal(ackRow.err, 'expected time data (74 04 / 74 14), got ACK (10 01)', 'reply check: wrong type error');
   assert.equal(ackRow.detail, 'wrong reply type', 'reply check: mark joins the detail');
-  checks += 4;
 
   // Status Sense for 5 bytes answered with 3: wrong length.
   const short = check([['61 20 05', '73 20 00 01 80']]);
@@ -3448,7 +3829,6 @@ for (const [args, want] of [
   assert.equal(check([['61 0C 11', '78 04 00 00 00 10 00 00 00 00'], ['61 0C 11', '74 05 00 00 00 00']]).summary?.checked, 2, 'reply check: TC+UB request takes 78 04 and 74 05');
   assert.equal(check([['61 0C 11', '78 04 00 00 00 10 00 00 00 00'], ['61 0C 11', '74 05 00 00 00 00']]).summary?.wrongType, 0, 'reply check: TC+UB replies are right');
   assert.equal(check([['61 0C 01', '78 04 00 00 00 10 00 00 00 00']]).summary?.wrongLength, 1, 'reply check: 8 bytes for LTC alone is wrong length');
-  checks += 6;
 
   // NAK with unknown command and time-out bits: counted per reason, not wrong type.
   const nak = check([['20 01', '11 12 81']]);
@@ -3457,7 +3837,6 @@ for (const [args, want] of [
   // Group 5 is not in the table: not judged, not counted.
   const unknown = check([['50 01', '10 01']]);
   assert.deepEqual([unknown.summary?.checked, deck(unknown)[0].check], [0, 'ok'], 'reply check: an unknown command is not judged');
-  checks += 3;
 
   assert.equal(replyCheckLine({ checked: 12, wrongType: 1, wrongLength: 2, naks: 3, nak: { 'unknown command': 2, 'time-out': 1 } }),
     'Replies checked 12 · 1 wrong type · 2 wrong length · NAK 3 (unknown command x2, time-out x1)', 'replyCheckLine: faults');
@@ -3465,7 +3844,6 @@ for (const [args, want] of [
   const alone = sent('20 01', 'A', 0);
   const single = sonyReplyCheck(sonyTiming(parseSony9(alone), alone));
   assert.deepEqual([single.summary, replyCheckLine(single.summary)], [null, ''], 'reply check: nothing without pairs');
-  checks += 2;
 }
 
 // --- timed byte capture (src/protocol/capture.ts): save, open, and the timing checks offline -----
@@ -3492,7 +3870,6 @@ for (const [args, want] of [
       assert.deepEqual([o.baud, o.streams.length, o.streams[0].bytes.map((b) => b.value)], [9600, 1, [0x55, 0x41, 0x0f, 0xa3, 0x7e]], 'scope csv: baud and bytes');
     }
     assert.ok('error' in openCapture('# OpenOSC CSV 1\r\nfoo', 'x'), 'scope csv: foreign header rejected');
-    checks += 3;
   }
   const text = toCapture(bytes, { created: '2026-11-29T00:00:00.000Z', firmware: '0.21.19', protocol: 'sony9', lines: [{ name: 'CH1', baud: 38400, frame: '8O1' }, { name: 'CH2' }] });
   const back = fromCapture(text);
@@ -3500,7 +3877,6 @@ for (const [args, want] of [
   assert.deepEqual(back.bytes, bytes, 'capture: bytes, lines and errors come back the same');
   assert.ok(back.bytes.every((b, i) => Object.is(b.t, bytes[i].t)), 'capture: times are bit-identical');
   assert.deepEqual(back.meta, { created: '2026-11-29T00:00:00.000Z', firmware: '0.21.19', protocol: 'sony9', lines: [{ name: 'CH1', baud: 38400, frame: '8O1' }, { name: 'CH2' }, { name: 'paste' }] }, 'capture: meta, a line the meta did not name added');
-  checks += 4;
 
   // A capture from rows, for the rejections.
   const doc = (rows: unknown[], over: Record<string, unknown> = {}) =>
@@ -3520,18 +3896,15 @@ for (const [args, want] of [
     assert.doesNotThrow(() => { r = fromCapture(t); }, `capture: ${what} does not throw`);
     assert.ok(r && 'error' in r && r.error.length > 0, `capture: ${what} is refused`);
     assert.match((r as { error: string }).error, msg, `capture: ${what} says why`);
-    checks += 3;
   }
   // Times may interleave across lines.
   assert.ok('bytes' in fromCapture(doc([[0.2, 1, 0], [0.1, 2, 1], [0.3, 3, 0]])), 'capture: lines interleave');
-  checks++;
 
   // The examples: each opens; the Sony one has one late Status Data, the VISCA one is clean, the
   // DMX one splits into three packets at its BREAKs.
   const example = (name: string) => {
     const r = fromCapture(readFileSync(new URL(`../examples/${name}`, import.meta.url), 'utf8'));
     assert.ok('bytes' in r, `example ${name}: ${'error' in r ? r.error : ''}`);
-    checks++;
     return r;
   };
   const sony = example('sony9-play-status.json');
@@ -3555,11 +3928,9 @@ for (const [args, want] of [
     const ids = identifyProtocol(example(name).bytes).candidates.map((c) => c.id);
     assert.ok(ids[0] !== 'probel', `capture: ${name} does not identify as Probel (${ids.join(', ')})`);
   }
-  checks += 5;
   const dmx = example('dmx-breaks.json');
   const dmxP = parseDmx(dmx.bytes);
   assert.deepEqual(dmxP.map((p) => p.bytes.length), [17, 17, 17], 'capture: DMX example, three packets of START + 16 slots');
-  checks += 4;
 
   // VISCA with the Completion missing: the camera ACKs, then nothing for over 5 s.
   const noDone = fromCapture(doc([[0, 0x81, 0], [0.001, 0x01, 0], [0.002, 0x04, 0], [0.003, 0x07, 0], [0.004, 0x02, 0], [0.005, 0xFF, 0],
@@ -3567,7 +3938,6 @@ for (const [args, want] of [
   assert.ok('bytes' in noDone);
   const noDoneT = viscaTiming(parseVisca(noDone.bytes), noDone.bytes);
   assert.ok(viscaTimingBad(noDoneT) && viscaTimingLine(noDoneT).includes('1 missing'), `capture: VISCA missing Completion reported: ${viscaTimingLine(noDoneT)}`);
-  checks += 2;
 
   // A device decoder CSV opens as the decoder view would read it; a capture keeps its line names.
   const csvText = readFileSync(new URL('../test/fixtures/DEC00001-dmx512.csv', import.meta.url), 'utf8');
@@ -3578,7 +3948,6 @@ for (const [args, want] of [
   assert.ok('streams' in opened);
   assert.deepEqual([opened.streams.map((s) => s.line), opened.baud, opened.protocol], [['CH1', 'CH2'], 38400, 'sony9'], 'openCapture: real line names, baud, protocol');
   assert.ok('error' in openCapture('# format=openosc-decode-events-csv-v9\n', 'x.csv'), 'openCapture: a bad CSV is an error, not a throw');
-  checks += 5;
 
   // What a save names. Pasted hex while live lines run at 38400: the file must not hand the pasted
   // bytes that rate on reopening (the panel gives pasted bytes none).
@@ -3591,7 +3960,6 @@ for (const [args, want] of [
   assert.deepEqual(captureLines({ pasted: false, lines: ['CH1'], frame: '8N1' }), [{ name: 'CH1' }], 'captureLines: no assumed baud or frame');
   assert.deepEqual(captureLines({ pasted: false, lines: ['CH1', 'CH2'], baud: 38400, frame: '8O1' }),
     [{ name: 'CH1', baud: 38400, frame: '8O1' }, { name: 'CH2', baud: 38400, frame: '8O1' }], 'captureLines: a known rate on every line');
-  checks += 4;
 }
 
 // --- offline mode (src/offline.ts, examples/, #71): the shell, the one baud, the bundled examples ---
@@ -3604,13 +3972,11 @@ for (const [args, want] of [
     ['switching', false, 'live'], ['switching', true, 'live'],
   ] as const) {
     assert.equal(shellFor(link, off), want, `shellFor(${link}, ${off})`);
-    checks++;
   }
   assert.equal(offlineTabs('disconnected', true), 'protocol', 'offlineTabs: the offline shell is the Protocol panel only');
   assert.deepEqual(offlineTabs('disconnected', false), [], 'offlineTabs: the connect screen shows no tab');
   const live = offlineTabs('connected', true);
   assert.ok(Array.isArray(live) && ['dmm', 'scope', 'gen', 'bode', 'decode', 'files'].every((m) => live.includes(m as never)), 'offlineTabs: connected shows every instrument');
-  checks += 3;
 
   // Pasted hex never takes the live lines' rate; a capture's rate wins while one is open.
   assert.equal(captureFirmware('connected', '0.21.19'), '0.21.19', 'captureFirmware: live save notes the firmware');
@@ -3620,14 +3986,12 @@ for (const [args, want] of [
   assert.equal(hexBaud({ pasted: true, captureBaud: 9600, liveBaud: 38400 }), 9600, 'hexBaud: pasted with a capture -> capture baud');
   assert.equal(hexBaud({ pasted: false, captureBaud: 9600, liveBaud: 38400 }), 9600, 'hexBaud: streams with a capture -> capture baud');
   assert.equal(hexBaud({ pasted: false, liveBaud: 38400, protoDefault: 9600 }), 38400, 'hexBaud: live streams -> live baud');
-  checks += 5;
   // Pasted hex carries frame numbers, not times: every byte of a `|` group shares one t and the
   // groups count up, so no line rate is a real gap for it. Hence no live rate, at any rate.
   const sonyHex = parseHex('20 01 21 | 10 01 11');
   assert.ok('bytes' in sonyHex);
   assert.deepEqual(sonyHex.bytes.map((b) => b.t), [0, 0, 0, 1, 1, 1], 'parseHex: pasted bytes are timed by frame, not by wire');
   for (const liveBaud of [9600, 31250, 38400, 250000]) assert.equal(hexBaud({ pasted: true, liveBaud }), undefined, `hexBaud: pasted ignores live ${liveBaud}`);
-  checks += 2;
 
   // Every bundled example opens as the panel opens it (src/examples.ts uses import.meta.glob, which
   // node lacks: read the same files here) and holds bytes.
@@ -3639,7 +4003,6 @@ for (const [args, want] of [
     assert.ok(!('error' in c), `example ${name}: ${'error' in c ? c.error : ''}`);
     assert.ok(c.streams.reduce((n, s) => n + s.bytes.length, 0) > 0, `example ${name}: holds bytes`);
     assert.ok(PROTOCOLS.some((p) => p.id === c.protocol), `example ${name}: names a panel decoder`);
-    checks += 3;
   }
   // Identify regression (#125): in every example the file's own protocol ranks first, and every
   // decoder's packets survive JSON.
@@ -3651,9 +4014,7 @@ for (const [args, want] of [
     assert.equal(top?.id, c.protocol, `example ${name}: identify ranks ${c.protocol} first (got ${top?.id})`);
     const packets = interpret(c.protocol as ProtoId, bytes, c.baud);
     assert.deepEqual(JSON.parse(JSON.stringify(packets)), packets, `example ${name}: packets are JSON-serialisable`);
-    checks += 2;
   }
-  checks++;
 }
 
 // --- Panasonic PTZ (src/protocol/panaptz.ts, panaptzstate.ts, panaptztiming.ts, #118): Convertible
@@ -3671,7 +4032,6 @@ for (const [args, want] of [
 
   assert.deepEqual(PANAPTZ_LINE, { baud: 9600, frame: '8N1' }, 'panaptz: 9600 8N1 (Convertible Protocol p. 1/29)');
   assert.ok(PROTOCOLS.some((p) => p.id === 'panaptz' && p.defaultBaud === 9600), 'panaptz: in PROTOCOLS');
-  checks += 2;
 
   // Every P/T command group and its reply.
   const cases: [string, string, string][] = [
@@ -3696,7 +4056,6 @@ for (const [args, want] of [
     const p = only(pt(text));
     assert.deepEqual([p.name, p.detail, p.check, p.kind === (text.startsWith('#') ? 'command' : 'reply')], [name, detail, 'none', true], `panaptz: ${text}`);
   }
-  checks += cases.length;
 
   // Camera commands in STX … ETX; the camera's ACK then its reply. A reply on the other line than
   // the command reads as a reply even without the ACK.
@@ -3708,7 +4067,6 @@ for (const [args, want] of [
   // One shared half-duplex pair: the ACK before it makes OGU:38 a reply, without one it is a command.
   const shared = parsePanaPtz(seq([cam('QGU'), 'L'], [[0x06, ...cam('OGU:38')], 'L'], [cam('OGU:3A'), 'L']));
   assert.deepEqual(shared.map((p) => p.kind), ['command', 'ack', 'reply', 'command'], 'panaptz: shared line, direction from the ACK');
-  checks += 2;
 
   // Out of range: hex positions below 555h, speed 00, preset speed past 1Dh; non-hex is not #AXZ.
   assert.deepEqual(row(only(pt('#AXZ554'))), ['command', 'Zoom Position', '#AXZ · position 554h out of range 555h..FFFh', 'bad', 'position 554h out of range 555h..FFFh'], 'panaptz: #AXZ below 555h is bad');
@@ -3718,11 +4076,9 @@ for (const [args, want] of [
   assert.equal(only(pt('#APS80008000001')).err, 'speed table 1 not one of 0, 2', 'panaptz: #APS speed table 1 (MID is #RPS only)');
   assert.deepEqual(row(only(pt('#AXZ8G0'))), ['unknown', 'Unknown', '#AXZ8G0', 'none', undefined], 'panaptz: non-hex #AXZ data is no #AXZ');
   assert.deepEqual(row(only(pt('#APC8000800'))), ['unknown', 'Unknown', '#APC8000800', 'none', undefined], 'panaptz: #APC with 7 hex digits');
-  checks += 7;
 
   // Errors: both spellings (serial P/T eR, camera and IP spec ER).
   assert.deepEqual([only(pt('eR3:AXZ')).name, only(pt('ER1:XYZ')).name, only(cam('ER2:XSF')).name, only(cam('ER2:XSF')).kind], ['eR3 Out of range', 'ER1 Unsupported', 'ER2 System busy', 'error'], 'panaptz: error replies');
-  checks++;
 
   // Framing errors: a byte outside 20h..7Eh, no terminator, STX without ETX; unknown ASCII is unknown.
   assert.deepEqual(row(only([...asc('#P5'), 0x85, 0x0D])), ['unknown', 'Unknown', '', 'bad', 'non-printable byte 0x85 at byte 4'], 'panaptz: non-printable byte');
@@ -3731,7 +4087,6 @@ for (const [args, want] of [
   assert.deepEqual(row(only(pt('hello world'))), ['unknown', 'Unknown', 'hello world', 'none', undefined], 'panaptz: plain ASCII is unknown');
   // Two commands back to back in one telegram split on their CRs.
   assert.deepEqual(parsePanaPtz(on([...pt('#P60'), ...pt('#T40')], 'A', 0)).map((p) => p.name), ['Pan Speed', 'Tilt Speed'], 'panaptz: split on CR');
-  checks += 5;
 
   // Timing: reply time per command; a required reply that does not come is missing, an unanswered
   // P/T control command is allowed; ER3 goes to the command it names; the last command is pending.
@@ -3764,7 +4119,6 @@ for (const [args, want] of [
   const et = panaPtzTiming(parsePanaPtz(errs), errs);
   assert.deepEqual([et.summary?.answered, et.summary?.missing, et.summary?.errors], [2, 0, { 'ER2 System busy': 1, 'ER1 Unsupported': 1 }], 'panaptz timing: errors pair with their commands');
   assert.equal(panaPtzTiming(parsePanaPtz(on(pt('#O1'), 'TX', 0)), on(pt('#O1'), 'TX', 0)).note, "No camera replies captured: decode the camera's TX line too.", 'panaptz timing: one direction only');
-  checks += 12;
 
   // The example: every reply on time, one ER3; state after it; Identify ranks Panasonic PTZ first.
   const ex = fromCapture(readFileSync(new URL('../examples/panasonic-ptz.json', import.meta.url), 'utf8'));
@@ -3779,7 +4133,6 @@ for (const [args, want] of [
   ]], 'panaptz example: state row');
   const exId = identifyProtocol(ex.bytes, 9600);
   assert.deepEqual([exId.verdict, exId.candidates[0].id], ['ok', 'panaptz'], 'panaptz example: Identify ranks it first');
-  checks += 4;
 
   // State details: a zoom query reports, a target echo is commanded; tally both ways; a preset reached.
   const st2 = panaPtzState(parsePanaPtz(seq(
@@ -3791,7 +4144,6 @@ for (const [args, want] of [
   // A changed value is flagged, an unchanged repeat is not (window of one update).
   const poll = panaPtzState(parsePanaPtz(seq([pt('#GZ'), 'TX'], [pt('gz600'), 'RX'], [pt('#GZ'), 'TX'], [pt('gz700'), 'RX'], [pt('#GZ'), 'TX'], [pt('gz700'), 'RX'])), 1)[0];
   assert.deepEqual([poll.zoom, [...poll.changed], poll.changedAt], [{ v: 0x700, by: 'reported' }, ['zoom'], 3 * 0.15], 'panaptz state: repeat keeps the flag of the last change');
-  checks += 2;
 
   // Identify: TSL, plain ASCII and VISCA must not read as Panasonic PTZ.
   // TSL 3.1 display messages (address byte 80h + n, control, 16 ASCII characters) and TSL 5.0
@@ -3809,14 +4161,12 @@ for (const [args, want] of [
     assert.ok(r.verdict === 'not-enough' || r.candidates[0].id !== 'panaptz', `panaptz identify: ${name} is not Panasonic PTZ (${r.candidates[0].id} ${r.candidates[0].score})`);
     assert.equal(r.candidates.find((c) => c.id === 'panaptz')?.score, 0, `panaptz identify: ${name} scores 0 as Panasonic PTZ`);
   }
-  checks += 10;
 
   // interpret() through pasted hex, as the panel and the MCP interpret tool call it.
   const hexIn = parseHex(`${hexOf(pt('#PTS7550'))} | ${hexOf(pt('pTS7550'))}`);
   assert.ok('bytes' in hexIn);
   assert.deepEqual(interpret('panaptz', hexIn.bytes).map((p) => [p.proto, p.name, p.check]), [['panaptz', 'Pan-Tilt Speed', 'none'], ['panaptz', 'Pan-Tilt Speed', 'none']], 'panaptz: interpret via parseHex');
   assert.equal(presetForProtocol('panaptz')?.label, 'Panasonic PTZ (RS-422, 9600 8N1)', 'panaptz: decoder preset');
-  checks += 2;
 }
 
 // --- remote panel (src/panel.ts, #7): SYST:KEY commands, confirms, shortcuts, mirror pacing ----------
@@ -3828,7 +4178,6 @@ for (const [args, want] of [
   assert.equal(keyCommand('UP', false, 30), 'SYST:KEY UP,30', 'keyCommand: KeyMinMs accepted');
   assert.equal(keyCommand('UP', false, 10000), 'SYST:KEY UP,10000', 'keyCommand: KeyMaxMs accepted');
   for (const ms of [29, 10001, 0, 150.5, NaN]) assert.throws(() => keyCommand('F2', true, ms), RangeError, `keyCommand: ${ms} ms rejected`);
-  checks += 11;
 
   assert.equal(needsConfirm('REL', holdMs('REL', false)), null, 'needsConfirm: REL short press');
   assert.equal(needsConfirm('REL', 100), null, 'needsConfirm: REL 100 ms');
@@ -3839,7 +4188,6 @@ for (const [args, want] of [
   assert.doesNotMatch(needsConfirm('REL', 1500) ?? '', /powers the device off/, 'needsConfirm: REL 1.5 s only can');
   assert.equal(needsConfirm('F1', 1500), null, 'needsConfirm: F1 long');
   assert.equal(needsConfirm('AUTO', 2200), null, 'needsConfirm: AUTO long');
-  checks += 9;
 
   const ev = (key: string, code: string, more: Partial<Parameters<typeof keyForEvent>[0]> = {}) => keyForEvent({ key, code, shiftKey: false, inInput: false, ...more });
   assert.deepEqual(ev('F1', 'F1'), { key: 'F1', long: false }, 'keyForEvent: F1');
@@ -3858,7 +4206,6 @@ for (const [args, want] of [
   assert.ok(!mapped.includes('REL') && !mapped.includes('MODE'), 'keyForEvent: never REL or MODE');
   assert.ok(PANEL_KEYS.every((k) => (k.id === 'REL' || k.id === 'MODE') === (k.shortcut === null)), 'PANEL_KEYS: only REL and MODE lack a shortcut');
   assert.equal(PANEL_KEYS.length, 13, 'PANEL_KEYS: the 13 keys SYST:KEY knows');
-  checks += 14;
 
   assert.equal(mirrorDelay(10, false), 1000, 'mirrorDelay: 1 s floor');
   assert.equal(mirrorDelay(400, false), 1600, 'mirrorDelay: 4x a slow fetch');
@@ -3870,11 +4217,9 @@ for (const [args, want] of [
   assert.equal(keyTimeout(100, 200000), 205000, 'keyTimeout: a slow sweep (20 s/div) extends the deadline');
   assert.equal(keyTimeout(100, NaN), 15000, 'keyTimeout: unknown sweep');
   assert.ok(keyTimeout(holdMs('AUTO', false), 0) > 12000, 'keyTimeout: AUTO starting Auto Setup is not cut at 3 s');
-  checks += 5;
   assert.equal(fwHas('0.21.14', 'panelKeys'), false, 'fwHas: no SYST:KEY on 0.21.14');
   assert.equal(fwHas('0.21.15', 'panelKeys'), true, 'fwHas: SYST:KEY from 0.21.15');
   assert.equal(fwHas('0.21.19', 'panelKeys'), true, 'fwHas: SYST:KEY on 0.21.19');
-  checks += 8;
 }
 
 // --- Charge: the meter's rule (firmware dmm/charge.hpp): trapezoid between valid readings ≤ 2 s apart ---
@@ -3904,13 +4249,11 @@ for (const [args, want] of [
   near(run([[0, -1], [1, 1]]), 0, 1e-12, 'a sign change through zero integrates to the mean');
   r.clear();
   assert.equal(r.coulombs, 0, 'clear resets the charge');
-  checks++;
   for (const [ah, text] of [
     [0.0012346, '1 mAh'], [0.0004, '0 mAh'], [-0.0004, '0 mAh'], [0.0005474, '1 mAh'], [-0.0216, '-22 mAh'], [0.5, '500 mAh'],
     [0.9994, '999 mAh'], [0.9996, '1.000 Ah'], [0.0005, '1 mAh'], [-0.0005, '-1 mAh'], [0.9995, '1.000 Ah'], [-0.9995, '-1.000 Ah'], [-1.5, '-1.500 Ah'], [0, '0 mAh'], [12.3456, '12.346 Ah'], [1234.5678, '1234.568 Ah'],
   ] as const) {
     assert.equal(fmtCharge(ah), text, `fmtCharge(${ah})`);
-    checks++;
   }
 }
 
@@ -3924,7 +4267,21 @@ for (const [func, v, over, top, want] of [
   const got = hazard(func, v, over, top);
   if (want === null) assert.equal(got, null, `hazard(${func}, ${v}, ${over}, ${top})`);
   else assert.ok(got?.includes(want), `hazard(${func}, ${v}, ${over}, ${top}) names ${want}: ${got}`);
-  checks++;
+}
+// The meter's Voltage warning settings (0.23 level): its thresholds and on/off; shows at the threshold and clears
+// below 95 % of it, as the meter; OL on the top range warns even with the meter's warning off.
+{
+  const meter = { on: true, dc: 24, ac: 30 };
+  assert.ok(hazard('VDC', 30, false, false, meter)?.includes('24 V DC'), 'a threshold set on the meter');
+  assert.ok(hazard('VDC', 24, false, false, meter)?.includes('24 V DC'), 'at the threshold, as the meter');
+  assert.equal(hazard('VAC', 230, false, false, { ...meter, on: false }), null, 'warning off on the meter');
+  assert.ok(hazard('VAC', null, true, true, { ...meter, on: false })?.includes('30 V AC rms'), 'OL on the top range still warns');
+  const at60 = { on: true, dc: 60, ac: 30 };
+  assert.equal(hazard('VDC', 58, false, false, at60), null, '58 V does not start the warning');
+  assert.ok(hazard('VDC', 58, false, false, at60, true), 'a shown warning holds at 58 V');
+  assert.ok(hazard('VDC', -57, false, false, at60, true), '…and at 57 V');
+  assert.equal(hazard('VDC', 56.9, false, false, at60, true), null, '…and goes below 57 V');
+  assert.equal(hazard('VDC', 59.9, false, false, null, true), null, 'pre-0.23: no hold, 60 V DC fixed');
 }
 
 // --- thermocouples the app converts: NIST ITS-90 table values (SRD 60), junction compensation, limits ---
@@ -3942,7 +4299,6 @@ for (const [type, volts, junction, what] of [
   ['R', -0.001, 25, 'type R below −50 °C'], ['J', NaN, 25, 'no reading'],
 ] as const) {
   assert.equal(tcCelsius(type, volts, junction), null, what);
-  checks++;
 }
 
 // ---------------------------------------------------------------- agent tools (MCP, #91)
@@ -3963,7 +4319,6 @@ for (const [type, volts, junction, what] of [
     assert.ok(names.includes(n), `MCP catalog: has ${n}`);
   }
   assert.ok(CATALOG.find((t) => t.name === 'dmm_log')!._meta!['lz-openosc-desk/timeoutS'] > 600, 'MCP catalog: dmm_log outlasts its 600 s maximum');
-  checks += 4 + CATALOG.length;
 
   const err = (name: string, args: unknown) => { const r = validate(name, args); return 'error' in r ? r.error : null; };
   assert.equal(err('nope', {}), 'Unknown tool: nope', 'validate: unknown tool');
@@ -3988,7 +4343,6 @@ for (const [type, volts, junction, what] of [
   assert.equal(err('dmm_configure', { auto: true, range_max: 2.5 }), 'auto:true and range_max exclude each other', 'validate: auto and a range');
   assert.equal(err('generator_set', { confirm: true }), 'nothing to set', 'validate: generator_set with only confirm');
   assert.equal(err('scope_settings', { action: 'set', channel: 3 }), 'channel must be one of 1, 2', 'validate: numeric enum');
-  checks += 22;
 
   // Raw SCPI: queries free, writes with allow_write, the denylist always.
   const scpi = (c: string, w = false) => { const r = scpiAllowed(c, w); return 'error' in r ? r.error : r.query ? 'query' : 'write'; };
@@ -4006,7 +4360,6 @@ for (const [type, volts, junction, what] of [
   assert.equal(scpi('CAP?'), 'query', 'scpiAllowed: CAP is not CAL');
   assert.equal(scpi('MMEM:CAT? "LOGS",0'), 'query', 'scpiAllowed: MMEM:CAT? is not MMEM:DEL');
   assert.equal(scpi('SYST:REM ON', true), 'write', 'scpiAllowed: SYST:REM is not SYST:REC');
-  checks += 14;
   // Every denylist entry, short and long, any case, behind a colon and hidden after ';', with allow_write.
   const DENIED: [string, string][] = [
     ['MMEM:DEL "LOGS/A.CSV"', 'MMEMORY:DELETE "LOGS/A.CSV"'], ['MMEM:UPL "LOGS/A.CSV"', 'MMEMORY:UPLOAD "LOGS/A.CSV"'],
@@ -4019,7 +4372,6 @@ for (const [type, volts, junction, what] of [
       assert.match(scpi(c, true), /^refused: /, `scpiAllowed: ${c} is refused`);
     }
   }
-  checks += DENIED.length * 8;
   // The firmware parser carries the path across ';' (scpi/parser.cpp): a short part after one resolves
   // under the previous header, so it is checked with that path too.
   for (const c of ['SYST:REM?;KEY REL,3000', 'SYST:REM ON;MODE DMM', 'MMEM:CAT? "LOGS",0;DEL "LOGS/A.CSV"', 'SYST:VERS?;REC', 'SYST:REM ON;CAL:FACT?', 'SOUR:FUNC SIN;:OUTP ON']) {
@@ -4031,13 +4383,11 @@ for (const [type, volts, junction, what] of [
   assert.equal(scpi('MMEM:DATA? "LOGS/A;B.CSV"'), 'query', 'scpiAllowed: a quoted ; stays in the argument');
   assert.equal(scpi('TIM:SCAL 0.001;OFFS 0', true), 'write', 'scpiAllowed: an inherited harmless write');
   assert.equal(isWrite('scpi', { command: 'SYST:KEY F1,3000?' }), true, 'isWrite: a ? in the argument is still a write');
-  checks += 12;
 
   assert.deepEqual(['scope_settings', 'scope_settings', 'scpi', 'scpi', 'set_mode', 'dmm_read', 'interpret'].map((n, i) => isWrite(n, [{ action: 'get' }, { action: 'set' }, { command: '*IDN?' }, { command: 'RUN' }, { mode: 'dmm' }, {}, {}][i])),
     [false, true, false, true, true, false, false], 'isWrite: reads and writes');
   assert.match(writesBlocked(true) ?? '', /blocked/, 'writesBlocked: locked');
   assert.equal(writesBlocked(false), null, 'writesBlocked: unlocked');
-  checks += 3;
 
   // The generator: output on only with confirm, nothing while locked.
   assert.match(generatorGate({ freq_hz: 1000 }, true) ?? '', /blocked/, 'generatorGate: locked blocks a frequency change');
@@ -4047,7 +4397,6 @@ for (const [type, volts, junction, what] of [
   assert.equal(generatorGate({ output: true, confirm: true }, false), null, 'generatorGate: confirmed output on');
   assert.equal(generatorGate({ output: false }, false), null, 'generatorGate: output off needs no confirm');
   assert.equal(generatorGate({ shape: 'SQU', freq_hz: 50 }, false), null, 'generatorGate: settings without output');
-  checks += 7;
 
   // Panel keys, gated like the remote panel (src/panel.ts).
   const key = (a: Record<string, unknown>, fw = '0.21.19', locked = false) => { const r = pressKeyGate(a, fw, locked); return 'error' in r ? r.error : r.cmd; };
@@ -4059,7 +4408,6 @@ for (const [type, volts, junction, what] of [
   assert.equal(key({ key: 'MODE', confirm: true }), 'SYST:KEY MODE', 'pressKeyGate: MODE confirmed');
   assert.match(key({ key: 'F1' }, '0.21.14'), /0\.21\.15/, 'pressKeyGate: no SYST:KEY before 0.21.15');
   assert.match(key({ key: 'F1' }, '0.21.19', true), /blocked/, 'pressKeyGate: locked');
-  checks += 8;
 
   // Scope settings in seconds and volts, snapped to the firmware's steps.
   const s0 = useDev.getState().scope, st0 = useDev.getState().scopeStatus;
@@ -4080,12 +4428,10 @@ for (const [type, volts, junction, what] of [
   const e4 = ed({ trigger_type: 'PULS', trigger_source: 2, trigger_level_v: 1.5, sweep: 'NORM', trigger_pos_pct: 20 });
   assert.deepEqual('error' in e4 ? null : [e4.scope.trig.type, e4.scope.trig.src, e4.scope.trig.level, e4.scope.sweep, e4.scope.trig.pos], ['PULS', 2, 1.5, 'NORM', 20], 'scopeEdit: trigger settings');
   assert.deepEqual(ed({ vdiv_v: 0 }), { error: 'vdiv_v must be above 0' }, 'scopeEdit: zero V/div');
-  checks += 10;
 
   assert.equal(rangeIndex([0.25, 2.5, 25, 250, 1000], 2.5), 1, 'rangeIndex: exact');
   assert.equal(rangeIndex([0.25, 2.5, 25, 250, 1000], 30), 2, 'rangeIndex: nearest on a log scale');
   assert.equal(rangeIndex([], 2.5), null, 'rangeIndex: none listed');
-  checks += 3;
 
   // A capture: summary numbers and min/max points that keep a one-sample spike.
   const n = 100_000, v = new Float32Array(n);
@@ -4099,7 +4445,6 @@ for (const [type, volts, junction, what] of [
   assert.ok(!('points' in frameSummary(fr, 0)), 'frameSummary: 0 points is the summary only');
   const few = downsample({ ...fr, volts: Float32Array.from([1, 2, 3]) }, 10);
   assert.deepEqual([few.v, few.t.map((t) => +t.toFixed(7))], [[1, 2, 3], [-0.05, -0.049999, -0.049998]], 'downsample: a short record comes whole');
-  checks += 5;
 
   const ls = logStats([{ t: 0, v: 1 }, { t: 1, v: null }, { t: 2, v: 3 }]);
   assert.deepEqual([ls.n, ls.valid, ls.overload_or_blank, ls.mean, ls.min, ls.max, ls.std], [3, 2, 1, 2, 1, 3, 1], 'logStats: OL counts as a sample, not a value');
@@ -4107,14 +4452,12 @@ for (const [type, volts, junction, what] of [
   assert.deepEqual([logDone({ count: 3 }, 2, 99), logDone({ count: 3 }, 3, 0), logDone({ duration_s: 5 }, 100, 4.9), logDone({ duration_s: 5 }, 0, 5)], [false, true, false, true], 'logDone: count or time');
   const bytes = Uint8Array.from({ length: 70000 }, (_, i) => (i * 7) & 255);
   assert.equal(toBase64(bytes), Buffer.from(bytes).toString('base64'), 'toBase64: over one 32 kB slice');
-  checks += 4;
 
   // The log the panel shows: newest first, capped.
   let log: AgentLogEntry[] = [];
   for (let i = 0; i < LOG_MAX + 20; i++) log = withEntry(log, { at: i, tool: 'identify', args: {}, sent: [] });
   assert.deepEqual([log.length, log[0].at, log.at(-1)!.at], [LOG_MAX, LOG_MAX + 19, 20], 'withEntry: newest first, at most LOG_MAX');
   assert.deepEqual([agentActive(0, 1000), agentActive(1000, 1000 + SEEN_MS - 1), agentActive(1000, 1000 + SEEN_MS)], [false, true, false], 'agentActive: within the last minute');
-  checks += 2;
 }
 
 // ---------------------------------------------------------------- agent tools, phase 2 (#101, #111)
@@ -4126,7 +4469,6 @@ for (const [type, volts, junction, what] of [
   }
   for (const n of ['fft', 'analyses', 'decode_uart']) assert.equal(CATALOG.find((t) => t.name === n)!._meta!['lz-openosc-desk/timeoutS'], 90, `MCP catalog: ${n} waits for a record fetch`);
   assert.ok(names.includes('open_capture') && !CATALOG.find((t) => t.name === 'open_capture')!._meta, 'MCP catalog: open_capture needs no device timeout');
-  checks += 8;
 
   const err = (name: string, args: unknown) => { const r = validate(name, args); return 'error' in r ? r.error : null; };
   assert.equal(err('fft', { channel: 1 }), null, 'validate: fft with defaults');
@@ -4155,7 +4497,6 @@ for (const [type, volts, junction, what] of [
   assert.deepEqual(logArgs('open_capture', { text: 'x'.repeat(5000), name: 'a.json' }), { text: '<5000 chars>', name: 'a.json' }, 'logArgs: the agent log keeps the length, not the file');
   assert.deepEqual(logArgs('interpret', { hex: 'ff' }), { hex: 'ff' }, 'logArgs: other tools as sent');
   assert.equal(logArgs('open_capture', null), null, 'logArgs: no arguments');
-  checks += 24;
 
   // identify (#111): store defaults are not a device.
   type Ident = Parameters<typeof identifyResult>[0];
@@ -4163,7 +4504,7 @@ for (const [type, volts, junction, what] of [
   const on = identifyResult(zt703, true, 'ZOYI,DS1052,S1,0.21.19');
   assert.deepEqual(Object.keys(on), ['link', 'idn', 'model', 'serial', 'firmware', 'profile', 'instrument', 'view', 'remote', 'features'], 'identifyResult: the connected shape');
   assert.deepEqual([on.model, on.serial, on.firmware, on.profile, on.instrument, on.idn], ['ZT703S', 'S1', '0.21.19', 'DS1052', 'scope', 'ZOYI,DS1052,S1,0.21.19'], 'identifyResult: a connected ZT703S scope');
-  assert.deepEqual(on.features, { dacCap: true, desktop: true, panelKeys: true, qualTrig: true, v022: false }, 'identifyResult: features of 0.21.19');
+  assert.deepEqual(on.features, { dacCap: true, desktop: true, panelKeys: true, qualTrig: true, v022: false, v023: false, rcDec: false, cal: false, mean: false }, 'identifyResult: features of 0.21.19');
   const zt706 = identifyResult({ ...zt703, model: 'ZT706S', profile: 'XDM1041', mode: 'dmm', idn: { model: 'XDM1041', serial: 'S2', fw: '0.21.9' } }, true, null);
   assert.deepEqual([zt706.model, zt706.profile, zt706.instrument, zt706.view, zt706.features?.panelKeys, zt706.features?.desktop], ['ZT706S', 'XDM1041', 'dmm', 'dmm', false, true], 'identifyResult: a connected ZT706S meter');
   const off = identifyResult({ ...zt703, link: 'disconnected', idn: null }, false, null);
@@ -4175,7 +4516,6 @@ for (const [type, volts, junction, what] of [
   const sw = identifyResult({ ...zt703, link: 'switching' }, false, null);
   assert.deepEqual([sw.link, sw.model, sw.profile], ['switching', null, null], 'identifyResult: switching gives nulls');
   assert.match(sw.hint ?? '', /switching/, 'identifyResult: switching says so');
-  checks += 10;
 
   // topPeaks: both tones of a two-tone spectrum, one per window lobe.
   const amp = new Float32Array(200);
@@ -4186,7 +4526,6 @@ for (const [type, volts, junction, what] of [
   assert.ok(tp.every((p) => Math.abs(p.hz - 540) > 15), 'topPeaks: a side peak 4 bins off is within the separation');
   assert.equal(topPeaks(amp, 10, 3, 1).some((p) => Math.round(p.hz / 10) === 54), true, 'topPeaks: without separation the side peak counts');
   assert.ok(Math.abs(tp[0].amp - 1.001) < 0.01, 'topPeaks: the level of a peak');
-  checks += 4;
 
   // fft: a 1 kHz and a 5 kHz tone, 20 ms at 1 MSa/s.
   const two = frame(0, 20000, 1e-6, (t) => Math.sin(2 * Math.PI * 1000 * t) + 0.1 * Math.sin(2 * Math.PI * 5000 * t));
@@ -4207,11 +4546,10 @@ for (const [type, volts, junction, what] of [
   assert.ok(!('error' in small) && small.notes.some((n) => /Signal small/.test(n)) && small.notes.some((n) => /Rect window/.test(n)) && small.spectrum === undefined, 'fftView: the panel notes as text, and no spectrum for points 0');
   const cols = spectrumColumns({ amp: Float32Array.from([9, 1, 2, 7, 3, 1]), binHz: 1, resHz: 1, topHz: 6 }, 5, 2);
   assert.deepEqual(cols.hz, [3, 4], 'spectrumColumns: the highest bin per column, DC left out');
-  checks += 11;
 
   // analyses: a 1 kHz sine with 1 % third harmonic, shaped as plain JSON.
   const sine3 = frame(0, 50000, 1e-6, (t) => Math.sin(2 * Math.PI * 1000 * t) + 0.01 * Math.sin(2 * Math.PI * 3000 * t));
-  const hv = harmonicsView(harmonics(sine3, 'BLACK', 10)!);
+  const hv = harmonicsView(harmonicTable(sine3, 'BLACK', 10)!);
   assert.ok(Math.abs(hv.fundamental_hz - 1000) < 1 && Math.abs(hv.thd_pct! - 1) < 0.05, `harmonicsView: THD of 1 % (${hv.thd_pct})`);
   assert.ok(Math.abs(hv.harmonics[2].dbc! - -40) < 0.5 && hv.harmonics[0].dbc === 0, 'harmonicsView: the third harmonic at -40 dBc');
   const typed = (v: unknown): boolean => ArrayBuffer.isView(v) || (typeof v === 'object' && v !== null && Object.values(v).some(typed));
@@ -4223,12 +4561,11 @@ for (const [type, volts, junction, what] of [
   assert.ok(Math.abs(rv.mean_v! - 5) < 1e-3 && Math.abs(rv.dominant_hz! - 1000) < 5 && rv.notes[0] === RIPPLE_AC_HINT, 'rippleView: mean, dominant frequency and the AC hint text');
   assert.equal(rippleView(ripple(sine3, 1, true), true).mean_v, null, 'rippleView: no mean when AC coupled');
   assert.equal(lv.note, LTC_NOTE['no-signal'], 'ltcView: the note as the panel words it (a sine has too few transitions)');
-  assert.equal(harmonicsView({ ...harmonics(sine3)!, notes: ['clipped'] }).notes[0], HARMONIC_NOTE.clipped, 'harmonicsView: notes from the shared table');
+  assert.equal(harmonicsView({ ...harmonicTable(sine3)!, notes: ['clipped'] }).notes[0], HARMONIC_NOTE.clipped, 'harmonicsView: notes from the shared table');
   const many = { frames: Array.from({ length: 130 }, (_, i) => ({ t: i, tc: '00:00:00:00', drop: false, color: false, userBits: '00000000', ok: i !== 3, cont: i !== 70 })), note: null, samplesPerCell: 20, bitRate: 2000, fps: 25, fpsLabel: '25', direction: 'forward' as const };
   const lc = ltcView(many);
   assert.deepEqual([lc.frames_total, lc.frames.length, lc.frames[50].t, lc.omitted, lc.bad_frames, lc.continuity_errors], [130, 100, 80, 30, 1, 1], 'ltcView: first and last 50 frames, the counts over all');
   assert.ok(!('omitted' in ltcView({ ...many, frames: many.frames.slice(0, 100) })), 'ltcView: 100 frames come whole');
-  checks += 11;
 
   // decode_uart: the arguments as the decoder's settings.
   assert.deepEqual(uartCfgFromArgs({}, 9600), { baud: 9600, bits: 8, parity: 'N', stop: 1, inverted: false }, 'uartCfgFromArgs: 8N1 idle high by default');
@@ -4249,10 +4586,8 @@ for (const [type, volts, junction, what] of [
   assert.deepEqual(uartBaud({}, [idle, { ...line, line: 'CH2', volts: wire, dt }]), { baud: 9600, measured: 9602, measured_on: 'CH2' }, 'uartBaud: auto skips an idle first line');
   assert.match((uartBaud({}, [idle]) as { error: string }).error, /too few edges on CH1/, 'uartBaud: an idle line alone');
   assert.deepEqual(uartBaud({ baud: 38400 }, [idle]), { baud: 38400 }, 'uartBaud: a given rate');
-  checks += 3;
   const pk = packetsView(interpret('visca', line.bytes, baud), 10);
   assert.deepEqual([pk.total, pk.packets[0].bytes, pk.packets[0].check, typeof pk.packets[0].t], [1, '81 01 04 00 02 ff', 'ok', 'number'], 'packetsView: the telegram');
-  checks += 8;
 
   // open_capture: a capture written by toCapture, read back on the bridge side.
   const reply = [0x90, 0x41, 0xff].map((value, i) => ({ t: 0.01 + i * 0.001, value, line: 'CH2' }));
@@ -4270,7 +4605,6 @@ for (const [type, volts, junction, what] of [
   assert.ok(!('error' in noProto) && noProto.protocol === null && !('packets' in noProto), 'captureView: no protocol, no telegrams');
   assert.match('error' in captureView('{"a":1}', 'x.json') ? 'bad' : '', /bad/, 'captureView: not a capture');
   assert.match((captureView(text, 'v.json', 'modbus') as { error?: string }).error ?? '', /Unknown protocol "modbus"/, 'captureView: an unknown protocol');
-  checks += 7;
 }
 
 // --- firmware update (#88): CRC-32, the .OSC header, release checksums, the asset, MMEM:UPL ----------
@@ -4278,7 +4612,6 @@ for (const [type, volts, junction, what] of [
   const te = new TextEncoder();
   assert.equal(crc32(te.encode('123456789')), 0xcbf43926, 'crc32: zlib check value');
   assert.equal(crc32(new Uint8Array(0)), 0, 'crc32: empty');
-  checks += 2;
 
   // package_image.py: '<8s6I32s' header of 1024 bytes, header CRC at 64 over the header with it zero.
   const image = (o: { magic?: string; board?: number; version?: string; payload?: number } = {}) => {
@@ -4305,7 +4638,6 @@ for (const [type, volts, junction, what] of [
   const body = image(); body[2000] ^= 0xff;
   assert.ok(parseImage(body).problems.includes('Payload checksum is wrong'), 'parseImage: bad payload CRC');
   assert.equal(parseImage(new Uint8Array(10)).ok, false, 'parseImage: too short');
-  checks += 8;
 
   // Format 2 (bve/OpenOSC 0.22.7 package_image.py bundle): 256-byte header, the format 1 image, resources.
   const pack = (o: { inner?: Uint8Array; res?: Uint8Array[]; board?: number } = {}) => {
@@ -4330,7 +4662,6 @@ for (const [type, volts, junction, what] of [
   const pHdr = pack(); pHdr[200] = 1;
   assert.ok(parseImage(pHdr).problems.includes('Package header checksum is wrong'), 'parseImage: package header CRC');
   assert.ok(parseImage(pack({ board: BOARD_IDS.ZT706S })).problems.some((p) => /different boards/.test(p)), 'parseImage: package and image boards differ');
-  checks += 7;
 
   // The v0.21.19 release body (bve/OpenOSC), its SHA-256 section verbatim.
   const NOTES = 'Fixes.\n\n## SHA-256\n\n```\n' +
@@ -4343,7 +4674,6 @@ for (const [type, volts, junction, what] of [
   assert.equal(shas.get('OpenOSC-Firmware-ZT703S.OSC'), 'd4cab101816a2c883d0f95ea78f6ba340b8e230ab4511521c5a72e80a382b336', 'parseShaBlock: ZT703S');
   assert.equal(shas.get('OpenOSC-Recovery-ZT706S.ZTK'), '51ed387d80c88c9d36bf34b495b3cef10c90b1cea03c7eb55bed55dc3aa151cc', 'parseShaBlock: Recovery line');
   assert.equal(parseShaBlock('Notes only\n```\nd4cab101816a2c883d0f95ea78f6ba340b8e230ab4511521c5a72e80a382b336  X.OSC\n```').size, 0, 'parseShaBlock: no SHA-256 section');
-  checks += 4;
 
   const asset = (name: string, digest: string | null = null) => ({ name, size: 1, digest, browser_download_url: `https://github.com/bve/OpenOSC/releases/download/v/${name}` });
   const rel = (tag: string, pre: boolean, names: string[], notes = NOTES): Release => ({ tag, name: `OpenOSC ${tag}`, prerelease: pre, published_at: '2026-11-26T08:29:39Z', body: notes, assets: names.map((n) => asset(n)) });
@@ -4352,7 +4682,6 @@ for (const [type, volts, junction, what] of [
   assert.equal(pickAsset(r19, 'ZT706S')?.name, 'OpenOSC-Firmware-ZT706S.OSC', 'pickAsset: ZT706S');
   assert.equal(pickAsset(rel('v0.22.7', true, ['OpenOSC-Recovery-ZT703S-v0.22.7.ZTK', 'OpenOSC-Firmware-ZT703S-v0.22.7.OSC']), 'ZT703S')?.name, 'OpenOSC-Firmware-ZT703S-v0.22.7.OSC', 'pickAsset: versioned name (0.22.5+)');
   assert.equal(pickAsset(rel('x', false, ['OpenOSC-Recovery-ZT703S.ZTK', 'OpenOSC-Firmware-ZT703S.ZTK', 'OpenOSC-Firmware-ZT706S.OSC']), 'ZT703S'), null, 'pickAsset: never a .ZTK, never the other model');
-  checks += 4;
 
   const a703 = pickAsset(r19, 'ZT703S')!;
   assert.deepEqual(expectedSha(r19, a703), { sha: 'd4cab101816a2c883d0f95ea78f6ba340b8e230ab4511521c5a72e80a382b336' }, 'expectedSha: from the notes');
@@ -4363,12 +4692,10 @@ for (const [type, volts, junction, what] of [
   assert.equal(defaultRelease([rel('v0.22.7', true, []), r19])?.tag, 'v0.21.19', 'defaultRelease: never a pre-release');
   assert.equal(defaultRelease([rel('v0.22.7', true, [])]), null, 'defaultRelease: only pre-releases');
   assert.equal(await sha256Hex(te.encode('abc')), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad', 'sha256Hex: FIPS 180 vector');
-  checks += 8;
 
   assert.equal(deviceName('OpenOSC-Firmware-ZT703S.OSC'), 'OpenOSC-Firmware-ZT703S.OSC', 'deviceName: release name kept');
   assert.equal(deviceName('/home/u/retro go "x".osc'), 'retro_go__x_.OSC', 'deviceName: path, spaces and quotes');
   assert.ok(deviceName('A'.repeat(80) + '.osc').length <= 47, 'deviceName: the firmware 47-character limit');
-  checks += 3;
 
   const last = (n: number) => { const p = uploadPlan(n); return p.length ? n - p.at(-1)! : 0; };
   assert.deepEqual([uploadPlan(0), last(0)], [[], 0], 'uploadPlan: 0 bytes');
@@ -4377,20 +4704,17 @@ for (const [type, volts, junction, what] of [
   assert.deepEqual([uploadPlan(513), last(513)], [[0, 512], 1], 'uploadPlan: 513 bytes');
   const big = uploadPlan(1100716);
   assert.deepEqual([big.length, big[1], big.at(-1), last(1100716)], [2150, 512, 1100288, 428], 'uploadPlan: a 1.1 MB image');
-  checks += 5;
 
   const line = uploadLine('A.OSC', 1024, Uint8Array.from({ length: 512 }, () => 0x3f));
   const head = 'MMEM:UPL:DATA "A.OSC",1024,#3512';
   assert.equal(new TextDecoder().decode(line.subarray(0, head.length)), head, 'uploadLine: #3512 header');
   assert.deepEqual([line.length, line[head.length], line.at(-1)], [head.length + 513, 0x3f, 0x0a], 'uploadLine: block then newline');
   assert.deepEqual([...uploadLine('B.OSC', 0, Uint8Array.from([0x0a]))], [...te.encode('MMEM:UPL:DATA "B.OSC",0,#11'), 0x0a, 0x0a], 'uploadLine: #11, a newline byte in the block');
-  checks += 3;
 
   assert.deepEqual(parseUplEnd('1100716,3405691582'), { bytes: 1100716, crc: 3405691582 }, 'parseUplEnd: bytes,crc');
   assert.equal(parseUplEnd('NAN'), null, 'parseUplEnd: NAN');
   assert.equal(parseUplEnd('12,abc'), null, 'parseUplEnd: garbage');
   assert.equal(parseUplEnd('12,4294967296'), null, 'parseUplEnd: CRC over 32 bits');
-  checks += 4;
 
   assert.deepEqual([-200, -221, -222, -113, -223, -161, -230, -224, 0].map((c) => uplError(c).action),
     ['retry', 'retryEnd', 'restart', 'abort', 'abort', 'abort', 'abort', 'abort', 'ok'], 'uplError: actions');
@@ -4399,7 +4723,6 @@ for (const [type, volts, junction, what] of [
   assert.equal(errCode('-113,"Undefined header"'), -113, 'errCode');
   assert.equal(updatePath('-113,"Undefined header"'), 'B', 'updatePath: 0.21.19 has no MMEM:UPL');
   assert.equal(updatePath('-221,"Settings conflict"'), 'A', 'updatePath: anything else is path A');
-  checks += 6;
 
   const base = { image: good, model: 'ZT703S' as const, newerOrSame: true, sha: { want: 'x', got: 'x' }, trusted: false };
   assert.deepEqual(assess(base), { blockers: [], warnings: [] }, 'assess: all fine');
@@ -4410,7 +4733,6 @@ for (const [type, volts, junction, what] of [
   assert.equal(assess({ ...base, newerOrSame: false }).warnings.length, 1, 'assess: downgrade warns');
   assert.ok(/Recovery older than 0\.22\.7/.test(assess({ ...base, image: p2, recoveryReadsPackage: false }).warnings[0] ?? ''), 'assess: format 2 on an old Recovery warns');
   assert.deepEqual([assess({ ...base, image: p2, recoveryReadsPackage: true }).warnings, assess({ ...base, recoveryReadsPackage: false }).warnings], [[], []], 'assess: format 2 on a new Recovery, format 1 anywhere');
-  checks += 8;
 }
 
 // --- firmware channels (#106): Official = bve/OpenOSC, LZ = larszu/OpenOSC lz-v<version>-<sha7> -----
@@ -4419,7 +4741,6 @@ for (const [type, volts, junction, what] of [
   assert.equal(parseLzTag('v0.22.7'), null, 'parseLzTag: a mirrored bve tag');
   assert.equal(parseLzTag('lz-v0.22-abc'), null, 'parseLzTag: short version and sha');
   assert.equal(parseLzTag('lz-v0.22.7-F471B83'), null, 'parseLzTag: upper-case sha (git prints lower case)');
-  checks += 4;
 
   // The lz-v0.22.7-f471b83 release (larszu/OpenOSC), body and asset names verbatim.
   const LZ_BODY = 'bve/OpenOSC main plus the patches carried on branch lz (SCPI firmware upload, bve/OpenOSC#148). Commit f471b83. **Not tested on hardware.**\n\n## SHA-256\n\n```\n' +
@@ -4452,7 +4773,6 @@ for (const [type, volts, junction, what] of [
   assert.deepEqual(expectedSha(lz7, lzOsc!), { sha: '254d58b1f75113143564b450da8d51348b573cbb333de9e63b3625ec2ead5bba' }, 'lz body: notes and digest agree');
   assert.equal(recoveryAsset(lz7, 'ZT703S')?.name, 'OpenOSC-Recovery-ZT703S-v0.22.7.ZTK', 'recoveryAsset: ZT703S .ZTK, named only');
   assert.equal(recoveryAsset({ assets: lz7.assets.filter((a) => !a.name.endsWith('.ZTK')) }, 'ZT703S'), null, 'recoveryAsset: none');
-  checks += 6;
 
   // larszu/OpenOSC as the API lists it: lz builds plus the mirrored bve tags, in no useful order.
   const mixed = [mk('v0.22.7', '2026-11-28T10:00:00Z', false), lz7, mk('lz-v0.22.6-0a1b2c3', '2026-11-20T09:00:00Z', false), mk('v0.22.8-rc1', '2026-11-30T09:00:00Z'), mk('lz-v0.22.8-9f8e7d6', '2026-11-30T12:00:00Z')];
@@ -4463,7 +4783,6 @@ for (const [type, volts, junction, what] of [
   assert.equal(defaultFor('lz', mixed)?.tag, 'lz-v0.22.8-9f8e7d6', 'defaultFor lz: the newest lz build');
   assert.equal(defaultFor('official', [mk('v0.22.8-rc1', '2026-11-30T09:00:00Z'), mk('v0.21.19', '2026-11-26T08:29:39Z', false), mk('v0.21.18', '2026-11-20T08:00:00Z', false)])?.tag, 'v0.21.19', 'defaultFor official: the newest stable, never a pre-release');
   assert.equal(defaultFor('lz', [mk('v0.22.7', '2026-11-28T10:00:00Z', false)]), null, 'defaultFor lz: no lz build');
-  checks += 6;
 
   const idn = { serial: 'ZT703S-001', fw: '0.22.7' };
   const lzRec = installRecord('lz', 'lz-v0.22.7-f471b83', 'ZT703S-001', '0.22.7');
@@ -4481,13 +4800,11 @@ for (const [type, volts, junction, what] of [
   assert.equal(installedBuild(lzRec, { ...idn, serial: 'OTHER' }, bve, lzs), 'Official or LZ', 'installedBuild: another device, version in both channels');
   assert.equal(installedBuild(null, { ...idn, fw: '0.22.8' }, bve, lzs), 'LZ', 'installedBuild: no record, only an LZ build has the version');
   assert.equal(installedBuild(null, { ...idn, fw: '0.21.19' }, bve, lzs), 'Official', 'installedBuild: no record, only bve has the version');
-  checks += 11;
 
   // One allowlist: the channels the renderer knows are exactly the keys main accepts.
   assert.deepEqual(Object.keys(REPOS), [...CHANNELS], 'REPOS: same keys as CHANNELS');
   assert.deepEqual([repoOf('official'), repoOf('lz')], ['bve/OpenOSC', 'larszu/OpenOSC'], 'repoOf: the two repos');
   for (const bad of ['evil/OpenOSC', 'constructor', '__proto__', 'toString', '', undefined, 1]) assert.throws(() => repoOf(bad as string), /unknown firmware channel/, `repoOf refuses ${String(bad)}`);
-  checks += 9;
 
   // Storage: a working one remembers, a blocked one (throws) falls back to Official.
   const mem = new Map<string, string>();
@@ -4510,7 +4827,6 @@ for (const [type, volts, junction, what] of [
   saveChannel('lz'); saveInstall('x', lzRec);
   assert.equal(loadInstall('x'), null, 'blocked storage: nothing remembered, nothing thrown');
   if (prior) Object.defineProperty(globalThis, 'localStorage', prior); else delete (globalThis as { localStorage?: unknown }).localStorage;
-  checks += 7;
 }
 
 // Games mode (issue #89): the Retro-Go library rules (src/games/library.ts, electron/games-library.json).
@@ -4523,7 +4839,6 @@ for (const [type, volts, junction, what] of [
   assert.deepEqual(coresFor('Sonic.Gen'), ['md'], 'coresFor: .gen');
   assert.deepEqual(coresFor('readme.txt'), [], 'coresFor: unknown extension');
   assert.deepEqual(coresFor('noext'), [], 'coresFor: no extension');
-  checks += 7;
 
   assert.ok(safeGameName('Tetris (World) [!].gb'), 'safeGameName: a plain ROM name');
   for (const bad of ['../x.nes', 'a/b.nes', 'a\\b.nes', '._x.nes', '.hidden.nes', 'x..nes', 'x.nes.', 'x.nes ', 'a:b.nes', 'a"b.nes', '', 'x'.repeat(252) + '.nes']) {
@@ -4533,7 +4848,6 @@ for (const [type, volts, junction, what] of [
   for (const bad of [' x.nes', 'a*b.nes', 'a?b.nes', 'a|b.nes', 'a<b>.nes', 'a\u0001b.nes']) assert.ok(!safeGameName(bad), `safeGameName refuses ${JSON.stringify(bad)}`);
   // FatFs keeps UTF-8 long names: No-Intro and Unicode names go as they are.
   for (const ok of ['Pokémon - Red Version (USA, Europe).gb', 'Sonic #1 ~ Rev 1 (Japan) {x} $=@;.md', 'Super Mario Bros. 3 (USA).nes']) assert.ok(safeGameName(ok), `safeGameName takes ${ok}`);
-  checks += 23;
 
   assert.deepEqual(romProblems('Zelda.gb', 32768), [], 'romProblems: fine');
   assert.equal(romProblems('Zelda.txt', 1).length, 1, 'romProblems: no core');
@@ -4541,7 +4855,6 @@ for (const [type, volts, junction, what] of [
   assert.equal(romProblems('Zelda.gb', 0).length, 1, 'romProblems: empty');
   assert.equal(romProblems('Zelda.gb', ROM_MAX + 1).length, 1, 'romProblems: too large');
   assert.equal(CORE_MAX, 16 << 20, 'CORE_MAX: the 16 MB ceiling');
-  checks += 6;
 
   assert.deepEqual(biosCheck('msx.rom', 32768), { ok: true, systems: ['MSX'] }, 'biosCheck: MSX');
   assert.deepEqual(biosCheck('ODYSSEY2.ROM', 1024), { ok: true, systems: ['Videopac and Odyssey²', 'Philips Videopac+'] }, 'biosCheck: case ignored, shared by Videopac+');
@@ -4550,7 +4863,6 @@ for (const [type, volts, junction, what] of [
   assert.ok(!biosCheck('odyssey2-vdc.bin', 1024).ok, 'biosCheck: 512 B file refused at 1 KiB');
   assert.ok(!biosCheck('bios.bin', 8192).ok, 'biosCheck: unknown name refused');
   assert.equal(BIOS.flatMap((b) => b.files).filter((f) => f.name === 'colecovision.rom')[0].size, 8192, 'BIOS: ColecoVision 8 KiB');
-  checks += 7;
 
   assert.equal(destPath('roms', 'Zelda.gb'), 'openosc/games/roms/Zelda.gb', 'destPath: roms');
   assert.equal(destPath('cores', 'gb.rgc'), 'openosc/games/cores/gb.rgc', 'destPath: cores');
@@ -4559,7 +4871,6 @@ for (const [type, volts, junction, what] of [
   assert.equal(destPath('controls', 'gb.cfg'), null, 'destPath: controls are Retro-Go\'s');
   assert.equal(destPath('roms', '../x.nes'), null, 'destPath: unsafe name');
   assert.equal(destPath('../roms', 'x.nes'), null, 'destPath: unknown kind');
-  checks += 7;
 
   // From the SHA256SUMS asset of openosc-v0.21.19-retrogo-v0.3.0.
   const SUMS = [
@@ -4575,7 +4886,6 @@ for (const [type, volts, junction, what] of [
   assert.equal(sums.get('gb.rgc'), 'ddb6cee3d52e30a5d14c4538c9c9dfd604b40e2af5a247d0fb4342a836826fb1', 'parseShaSums: gb.rgc');
   assert.equal(sums.get('tgbdual.rgc'), '66d0ea9ad3360e18e2420baf8ea1d694be255492d4f04075baccd309ce5a355e', 'parseShaSums: binary-mode star');
   assert.equal(parseShaSums('E4ED9691054B61B4A4521038BD462A1F1439071B5EEB68C206628AA426AE20DF  A.rgc\r\n').get('A.rgc'), 'e4ed9691054b61b4a4521038bd462a1f1439071b5eeb68c206628aa426ae20df', 'parseShaSums: CRLF, upper-case hex');
-  checks += 4;
 
   const gb = { name: 'gb.rgc', size: 39792, digest: 'sha256:ddb6cee3d52e30a5d14c4538c9c9dfd604b40e2af5a247d0fb4342a836826fb1', browser_download_url: 'https://github.com/x' };
   assert.deepEqual(expectedCoreSha(sums, gb), { sha: 'ddb6cee3d52e30a5d14c4538c9c9dfd604b40e2af5a247d0fb4342a836826fb1' }, 'expectedCoreSha: sums and digest agree');
@@ -4583,7 +4893,6 @@ for (const [type, volts, junction, what] of [
   assert.deepEqual(expectedCoreSha(sums, { ...gb, digest: null }), { sha: sums.get('gb.rgc') }, 'expectedCoreSha: sums only');
   assert.deepEqual(expectedCoreSha(new Map(), gb), { sha: 'ddb6cee3d52e30a5d14c4538c9c9dfd604b40e2af5a247d0fb4342a836826fb1' }, 'expectedCoreSha: digest only');
   assert.ok('error' in expectedCoreSha(new Map(), { ...gb, digest: null }), 'expectedCoreSha: none');
-  checks += 5;
 
   const empty = libraryStatus({ cores: [], roms: [], bios: [] });
   assert.equal(empty.systems.filter((s) => s.installed).length, 0, 'libraryStatus: nothing installed');
@@ -4601,7 +4910,6 @@ for (const [type, volts, junction, what] of [
   assert.ok(st.missingBios.includes('msx2.rom (MSX2)'), 'libraryStatus: wrong size counts as missing');
   assert.equal(st.bios.find((b) => b.set.system === 'MSX2')!.files[0].state, 'wrong size', 'libraryStatus: wrong size');
   assert.ok(!st.missingBios.some((m) => m.includes('cpc6128')), 'libraryStatus: no CPC core, no CPC BIOS');
-  checks += 9;
 
   // A real drive listing also holds folders and dot files (.DS_Store, .Trashes): Retro-Go lists neither.
   const real = [{ name: 'Zelda.gbc', size: 1 << 20, dir: false }, { name: 'old', size: 0, dir: true }, { name: '.DS_Store', size: 6148, dir: false }, { name: 'sub.gb', size: 0, dir: true }];
@@ -4617,13 +4925,12 @@ for (const [type, volts, junction, what] of [
   assert.ok(!runsImage('0.22.5', '0.21.19+RG0.3.0'), 'runsImage: still the old firmware');
   assert.ok(!runsImage('', '0.21.19+RG0.3.0'), 'runsImage: no answer');
   assert.ok(!runsImage('0.21.1', '0.21.19'), 'runsImage: no prefix match');
-  checks += 10;
 }
 
 // ---------------------------------------------------------------- decoder setup (DEC:* writes, #104)
 {
-  const from = (edits: Partial<DecSettings>, base: DecSettings = DEC_DEFAULTS) => setupCommands(base, { ...base, ...edits });
-  const preset = (id: string) => presetEdits(PRESETS.find((p) => p.id === id)!);
+  const from = (edits: Partial<DecSettings>, base: DecSettings = SETUP_DEFAULTS) => setupCommands(base, { ...base, ...edits });
+  const preset = (id: string) => presetEdits(SETUP_PRESETS.find((p) => p.id === id)!);
   // Each preset from the firmware's defaults: only the lines that differ, the protocol last.
   const WANT: Record<string, string[]> = {
     sony9: ['DEC:UART:BAUD 38400', 'DEC:UART:PAR ODD', 'DEC:PROT RS485'],
@@ -4638,12 +4945,11 @@ for (const [type, volts, junction, what] of [
     ascii: ['DEC:UART:BAUD 9600', 'DEC:PROT RS232'],
     midi: ['DEC:UART:BAUD 31250', 'DEC:PROT UART'],
   };
-  assert.deepEqual(PRESETS.map((p) => p.id), Object.keys(WANT), 'PRESETS: the listed ones');
-  for (const p of PRESETS) assert.deepEqual(from(presetEdits(p)), WANT[p.id], `setupCommands: preset ${p.id} from the defaults`);
-  for (const p of PRESETS) assert.deepEqual(validateSetup({ ...DEC_DEFAULTS, ...presetEdits(p) }), [], `validateSetup: preset ${p.id} is valid`);
-  checks += 1 + 2 * PRESETS.length;
+  assert.deepEqual(SETUP_PRESETS.map((p) => p.id), Object.keys(WANT), 'SETUP_PRESETS: the listed ones');
+  for (const p of SETUP_PRESETS) assert.deepEqual(from(presetEdits(p)), WANT[p.id], `setupCommands: preset ${p.id} from the defaults`);
+  for (const p of SETUP_PRESETS) assert.deepEqual(validateSetup({ ...SETUP_DEFAULTS, ...presetEdits(p) }), [], `validateSetup: preset ${p.id} is valid`);
 
-  const sony = { ...DEC_DEFAULTS, ...preset('sony9') };
+  const sony = { ...SETUP_DEFAULTS, ...preset('sony9') };
   assert.deepEqual(from(preset('sony9'), sony), [], 'setupCommands: nothing when nothing changed');
   assert.deepEqual(from({ parity: 'EVEN' }, sony), ['DEC:UART:PAR EVEN'], 'setupCommands: a change while on sends no DEC:PROT');
   assert.deepEqual(from({ on: false, baud: 9600 }, sony), ['DEC:PROT OFF', 'DEC:UART:BAUD 9600'], 'setupCommands: switching off goes first');
@@ -4651,19 +4957,17 @@ for (const [type, volts, junction, what] of [
   assert.deepEqual(from({ protocol: 'UART', baud: 9600 }, sony), ['DEC:UART:BAUD 9600', 'DEC:PROT UART'], 'setupCommands: another protocol, its own fields only');
   assert.deepEqual(from({ protocol: 'I2C', baud: 9600 }, sony), ['DEC:PROT I2C'], 'setupCommands: a field the protocol does not use is not sent');
   assert.deepEqual(from({ rs485Thr: 0.2, thr1: -1.5, hystMode: 'MAN', hyst: 0.05 }, sony), ['DEC:THR:CHAN1 -1.5', 'DEC:HYST:MODE MAN', 'DEC:HYST 0.05', 'DEC:RS485:THR 0.2'], 'setupCommands: volts in decimal, firmware order');
-  const spi = { ...DEC_DEFAULTS, protocol: 'SPI' as const, on: true };
+  const spi = { ...SETUP_DEFAULTS, protocol: 'SPI' as const, on: true };
   assert.deepEqual(from({ spiPause: 2.5e-7, spiMode: 3 }, spi), ['DEC:SPI:MODE 3', 'DEC:SPI:PAUS 250NS'], 'setupCommands: times in ns, never in exponent notation');
   assert.deepEqual(from({ stop: 1.5 }, sony), ['DEC:UART:STOP 1.5'], 'setupCommands: stop bits 1.5');
-  checks += 9;
 
   // CAN FD: the data rate is never below the nominal one, so the order depends on the direction.
-  const can = { ...DEC_DEFAULTS, protocol: 'CAN' as const, on: true }; // 500k nominal, 2M FD
+  const can = { ...SETUP_DEFAULTS, protocol: 'CAN' as const, on: true }; // 500k nominal, 2M FD
   assert.deepEqual(from({ canBitrate: 1_000_000, fdBitrate: 5_000_000 }, can), ['DEC:CAN:FD:BITR 5000000', 'DEC:CAN:BITR 1000000'], 'setupCommands: CAN raising sets FD first');
   const fast = { ...can, canBitrate: 1_000_000, fdBitrate: 5_000_000 };
   assert.deepEqual(from({ canBitrate: 125_000, fdBitrate: 500_000 }, fast), ['DEC:CAN:BITR 125000', 'DEC:CAN:FD:BITR 500000'], 'setupCommands: CAN lowering sets nominal first');
   assert.deepEqual(from({ canSample: 87.5 }, can), ['DEC:CAN:SAMP 87.5'], 'setupCommands: sample point in %');
   assert.deepEqual(validateSetup({ ...can, fdBitrate: 250_000 }), ['FD data bit rate: not below the nominal bit rate'], 'validateSetup: FD below nominal (-221)');
-  checks += 4;
 
   // validateSetup: what the firmware would refuse with -222, per field.
   const bad = (e: Partial<DecSettings>, base: DecSettings = sony) => validateSetup({ ...base, ...e });
@@ -4673,13 +4977,13 @@ for (const [type, volts, junction, what] of [
   assert.deepEqual(bad({ stop: 3 }), ['Stop bits: 1, 1.5 or 2'], 'validateSetup: stop 3');
   assert.deepEqual(bad({ stop: 1.25 }), ['Stop bits: 1, 1.5 or 2'], 'validateSetup: stop 1.25');
   assert.deepEqual(bad({ rs485Thr: 0.0005 }), ['Differential threshold (V): -400 to 400, 1 mV steps'], 'validateSetup: between two mV');
-  assert.deepEqual(bad({ rs232Thr: 26 }, { ...DEC_DEFAULTS, ...preset('visca') }), ['Threshold (V): -25 to 25, 1 mV steps'], 'validateSetup: RS-232 threshold ±25 V');
+  assert.deepEqual(bad({ rs232Thr: 26 }, { ...SETUP_DEFAULTS, ...preset('visca') }), ['Threshold (V): -25 to 25, 1 mV steps'], 'validateSetup: RS-232 threshold ±25 V');
   assert.deepEqual(bad({ canSample: 75.05 }, can), ['Sample point (%): 10 to 90, 0.1 % steps'], 'validateSetup: sample point step');
   assert.deepEqual(bad({ spiPause: 0.2 }, spi), ['Pause: 1 ns to 100 ms in 1 ns steps'], 'validateSetup: SPI pause over 100 ms');
   assert.deepEqual(bad({ parity: 'SPACE' as never }), ['Parity: one of NONE, EVEN, ODD, MARK, SPAC'], 'validateSetup: an unknown keyword');
   assert.deepEqual(bad({ baud: NaN }), ['Baud: 50 to 20000000, whole numbers'], 'validateSetup: a value that did not parse');
-  assert.deepEqual(validateSetup({ ...DEC_DEFAULTS, on: true }), ['Choose a protocol to switch the decoder on'], 'validateSetup: on without a protocol');
-  assert.deepEqual(validateSetup(DEC_DEFAULTS), [], 'validateSetup: the defaults, off');
+  assert.deepEqual(validateSetup({ ...SETUP_DEFAULTS, on: true }), ['Choose a protocol to switch the decoder on'], 'validateSetup: on without a protocol');
+  assert.deepEqual(validateSetup(SETUP_DEFAULTS), [], 'validateSetup: the defaults, off');
   const baud = FIELDS.UART.find((x) => x.key === 'baud')!, thr = FIELDS.RS485.find((x) => x.key === 'rs485Thr')!, pause = FIELDS.SPI.find((x) => x.key === 'spiPause')!;
   assert.equal(parseFieldInput(baud, '38.4K'), 38400, 'parseFieldInput: 38.4K');
   assert.equal(parseFieldInput(baud, '38.4k'), 38400, 'parseFieldInput: 38.4k');
@@ -4690,7 +4994,6 @@ for (const [type, volts, junction, what] of [
   assert.equal(argText(pause, 1e-5), '10000NS', 'argText: 10 µs');
   // A hair off a whole count passes validateSetup; the firmware's 8-ulp tolerance would not, so it goes out whole.
   assert.deepEqual([bad({ baud: 38400.01 }), argText(baud, 38400.01)], [[], '38400'], 'argText: a count is sent rounded');
-  checks += 21;
 
   // parseSetupReplies: the queries' replies (short keywords, V with 3 decimals, s with 9) round trip.
   const qs = setupQueries('RS485');
@@ -4700,31 +5003,28 @@ for (const [type, volts, junction, what] of [
     'DEC:UART:BAUD?': '38400', 'DEC:UART:BITS?': '8', 'DEC:UART:PAR?': 'ODD', 'DEC:UART:STOP?': '1.5', 'DEC:UART:BITO?': 'LSBF',
     'DEC:RS485:SOUR?': 'CHAN2', 'DEC:RS485:POL?': 'INV', 'DEC:RS485:THR?': '0.200',
   };
-  const read = parseSetupReplies(DEC_DEFAULTS, qs, qs.map((q) => replies[q]));
+  const read = parseSetupReplies(SETUP_DEFAULTS, qs, qs.map((q) => replies[q]));
   assert.deepEqual(
     [read.on, read.protocol, read.thr1, read.thr2, read.hystMode, read.hyst, read.baud, read.parity, read.stop, read.rs485Source, read.rs485Polarity, read.rs485Thr],
     [true, 'RS485', 1.65, -0.25, 'MAN', 0.05, 38400, 'ODD', 1.5, 'CHAN2', 'INV', 0.2], 'parseSetupReplies: every kind');
   assert.deepEqual(setupCommands(read, read), [], 'parseSetupReplies: a read is its own settings');
-  assert.deepEqual(setupCommands(DEC_DEFAULTS, read).slice(-1), ['DEC:PROT RS485'], 'parseSetupReplies → setupCommands: the protocol last');
-  const sent = setupCommands(DEC_DEFAULTS, read), back = parseSetupReplies(DEC_DEFAULTS, ['DEC:STAT?', ...sent.map((c) => `${c.split(' ')[0]}?`)], ['1', ...sent.map((c) => c.split(' ')[1])]);
+  assert.deepEqual(setupCommands(SETUP_DEFAULTS, read).slice(-1), ['DEC:PROT RS485'], 'parseSetupReplies → setupCommands: the protocol last');
+  const sent = setupCommands(SETUP_DEFAULTS, read), back = parseSetupReplies(SETUP_DEFAULTS, ['DEC:STAT?', ...sent.map((c) => `${c.split(' ')[0]}?`)], ['1', ...sent.map((c) => c.split(' ')[1])]);
   assert.deepEqual(setupCommands(back, read), [], 'round trip: the sent arguments read back to the same settings');
   const off = parseSetupReplies(sony, ['DEC:STAT?', 'DEC:PROT?', 'DEC:UART:BAUD?'], ['0', 'OFF', 'NAN']);
   assert.deepEqual([off.on, off.protocol, off.baud], [false, 'RS485', 38400], 'parseSetupReplies: off keeps the protocol known before, NAN keeps the value');
-  assert.equal(parseSetupReplies(DEC_DEFAULTS, ['DEC:PROT?'], ['CAN']).protocol, 'CAN', 'parseSetupReplies: CAN (also after CANFD)');
+  assert.equal(parseSetupReplies(SETUP_DEFAULTS, ['DEC:PROT?'], ['CAN']).protocol, 'CAN', 'parseSetupReplies: CAN (also after CANFD)');
   assert.deepEqual([asProtocol('dmx512'), asProtocol('OFF'), asProtocol('NAN')], ['DMX512', null, null], 'asProtocol');
-  checks += 8;
 
   assert.deepEqual(shownFields({ ...spi, spiWord: 'MAN' }).map((x) => x.key).filter((k) => k.startsWith('spiP')), ['spiPoint'], 'shownFields: SPI manual start shows the point');
   assert.ok(!shownFields(sony).some((x) => x.key === 'hyst'), 'shownFields: no band in auto hysteresis');
   assert.ok(!FIELDS.RS232.some((x) => x.key === 'thr1' || x.key === 'uartPolarity'), 'FIELDS: RS-232 has its own threshold and a fixed polarity');
   assert.ok(!FIELDS.DMX512.some((x) => x.key === 'baud'), 'FIELDS: DMX512 framing is fixed');
-  checks += 4;
 
   assert.deepEqual(['sony9', 'visca', 'tsl31', 'tsl', 'dmx', 'tsl5', 'pelcop', 'probel', 'unknown'].map((id) => presetForProtocol(id)?.id ?? null),
     ['sony9', 'visca', 'tsl31', 'tsl31', 'dmx', null, null, 'probel', null], 'presetForProtocol: ids');
   assert.deepEqual([undefined, 2400, 4800, 9600, 19200].map((b) => presetForProtocol('pelcod', b)?.id), ['pelcod-2400', 'pelcod-2400', 'pelcod-4800', 'pelcod-9600', 'pelcod-2400'], 'presetForProtocol: Pelco-D by line rate');
   for (const p of PROTOCOLS) assert.ok(presetForProtocol(p.id) === null || presetForProtocol(p.id)!.values.baud === undefined || presetForProtocol(p.id, p.defaultBaud)!.values.baud === p.defaultBaud, `presetForProtocol: ${p.id} at its standard rate`);
-  checks += 2 + PROTOCOLS.length;
 
   // The probe: a number means DEC: settings; 0.21.19 answers NAN and queues -113.
   assert.deepEqual(['115200', ' 9600\r', 'NAN', '-113,"Undefined header"', ''].map(probeSupports), [true, true, false, false, false], 'probeSupports');
@@ -4733,11 +5033,10 @@ for (const [type, volts, junction, what] of [
   assert.match(setupError(-113), /Analyze -> Decoder/, 'setupError: -113');
   assert.ok([-104, -108, -109, -224].every((c) => !setupError(c).startsWith('device error')), 'setupError: every DEC: error has words');
   assert.equal(setupError(-999), 'device error -999', 'setupError: an unknown code');
-  checks += 6;
 
   // decoder_setup's arguments: routed per protocol, refused where a protocol has no such setting.
   const args = (a: Record<string, unknown>) => { const r = setupFromArgs(a); return 'error' in r ? r.error : r.edits; };
-  assert.deepEqual(args({ preset: 'sony9' }), presetEdits(PRESETS[0]), 'setupFromArgs: a preset');
+  assert.deepEqual(args({ preset: 'sony9' }), presetEdits(SETUP_PRESETS[0]), 'setupFromArgs: a preset');
   assert.deepEqual(args({ protocol: 'RS485', baud: 38400, parity: 'odd' }), { protocol: 'RS485', on: true, baud: 38400, parity: 'ODD' }, 'setupFromArgs: framing, keywords upper case');
   assert.deepEqual(args({ protocol: 'CANFD', bitrate: 250000, fd_bitrate: 1000000 }), { protocol: 'CAN', on: true, canBitrate: 250000, fdBitrate: 1000000 }, 'setupFromArgs: CANFD is the CAN decoder');
   assert.deepEqual(args({ protocol: 'LIN', baud: 9600, source: 'CHAN2' }), { protocol: 'LIN', on: true, linBaud: 9600, channel: 'CHAN2' }, 'setupFromArgs: LIN baud and source');
@@ -4758,7 +5057,6 @@ for (const [type, volts, junction, what] of [
   for (const a of SETUP_ARGS) assert.ok(a in tool.inputSchema.properties, `decoder_setup: declares ${a}`);
   assert.equal(isWrite('decoder_setup', { preset: 'dmx' }), true, 'isWrite: decoder_setup is a write (blocked by the lock)');
   assert.equal(tool.annotations.readOnlyHint, false, 'decoder_setup: not read-only');
-  checks += 19 + SETUP_ARGS.length;
 }
 
 // --- standalone stdio MCP server (#101): finding the port, the busy message, the Web Serial adapter, PNG
@@ -4769,7 +5067,6 @@ for (const [type, volts, junction, what] of [
   assert.equal(findZt703s([zt('0483', '5740'), zt('1a86', '572a'), { path: '/dev/ttyS0' }]), null, 'findZt703s: no match');
   assert.equal(findZt703s([zt('0483', '572a', '/dev/ttyACM0'), zt('0483', '572a', '/dev/ttyACM1')])?.path, '/dev/ttyACM0', 'findZt703s: two devices, the first');
   assert.equal(findZt703s([]), null, 'findZt703s: nothing plugged in');
-  checks += 5;
 
   assert.equal(busyMessage(new Error('Error: Resource busy, cannot open /dev/cu.usbmodem1101')), BUSY_TEXT, 'busyMessage: macOS');
   assert.equal(busyMessage(new Error('Error Resource temporarily unavailable Cannot lock port')), BUSY_TEXT, 'busyMessage: Linux with lock:true');
@@ -4779,16 +5076,13 @@ for (const [type, volts, junction, what] of [
   assert.equal(busyMessage(new Error('Error: No such file or directory, cannot open /dev/cu.usbmodem1101')), null, 'busyMessage: a missing port is not busy');
   assert.equal(busyMessage(null), null, 'busyMessage: no error');
   assert.match(BUSY_TEXT, /^The ZT703S is in use \(LZ OpenOSC Desk has it open\)\. Use the app's MCP server \(Agent access\) or close the app\.$/, 'busyMessage: the text');
-  checks += 8;
 
   assert.equal(portArg(['--port', '/dev/cu.usbmodem1101']), '/dev/cu.usbmodem1101', 'portArg: --port path');
   assert.equal(portArg(['--port=COM3']), 'COM3', 'portArg: --port=path');
   assert.equal(portArg([]), undefined, 'portArg: none');
   assert.ok(typeof portArg(['--port']) === 'object' && typeof portArg(['--port', '--x']) === 'object', 'portArg: no path is an error');
-  checks += 4;
 
   assert.deepEqual(stdioTools().map((t) => t.name), CATALOG.map((t) => t.name), 'stdio: the tool list is the CATALOG');
-  checks++;
 
   // The adapter over a fake `serialport` object: open, both streams, close; never more than that.
   const fake = () => {
@@ -4817,7 +5111,6 @@ for (const [type, volts, junction, what] of [
   const busyPort = nodePort('/dev/x', { usbVendorId: 0x0483, usbProductId: 0x572a }, () => { throw new Error('Cannot lock port'); });
   await assert.rejects(busyPort.open({ baudRate: 115200 }), /Cannot lock port/);
   assert.equal(busyMessage(busyPort.lastError), BUSY_TEXT, 'NodePort: keeps the open error for the exit message');
-  checks += 5;
 
   // navigator.serial over SerialPort.list(): new port objects each time (a profile switch looks for a new one).
   const serial = nodeSerial(async () => [{ path: '/dev/ttyS0' }, zt('0483', '572A', '/dev/ttyACM0')], opener);
@@ -4830,7 +5123,6 @@ for (const [type, volts, junction, what] of [
   const fixed = nodeSerial(async () => [], opener, '/dev/x');
   const [f] = await fixed.getPorts();
   assert.ok((f as NodePort).path === '/dev/x' && matches(f as unknown as SerialPort), 'nodeSerial: --port is used without a listing');
-  checks += 5;
 
   // BMP → PNG: the firmware's RGB565 top-down screen, and a 24-bit bottom-up file.
   const bmp565 = (w: number, h: number, px: number[]) => {
@@ -4864,7 +5156,6 @@ for (const [type, volts, junction, what] of [
   const viaStream = await bmpToPngBytes(bmp565(2, 2, [0xf800, 0x07e0, 0x001f, 0xffff]));
   const sv = new DataView(viaStream.buffer, viaStream.byteOffset);
   assert.deepEqual([...inflateSync(viaStream.subarray(41, 41 + sv.getUint32(33)))], [...lines], 'bmpToPngBytes: CompressionStream gives zlib data');
-  checks += 10;
 }
 
 // A bundled example's bytes, as the panel opens it.
@@ -4905,7 +5196,6 @@ function exOf(name: string) {
   // Held for 5 frames (between status frames): no finding. A run at the record's edge is cut, not short.
   const held = lancState(parseLanc(wire([stby, ...Array(5).fill(zoom), stby, rec, rec])))[0];
   assert.deepEqual([held.short.length, held.runs.map((r) => [r.frames, r.cut])], [0, [[5, false], [2, true]]], 'lanc state: 5 frames pass, an edge run is cut');
-  checks += 8;
 
   // The record starts inside a frame: the first burst has 5 bytes and is bad, the rest stay OK.
   const cut = parseLanc([...wire([zoom.slice(3)], 0.020, 0), ...wire(frames, 0.020, 0.012)]);
@@ -4929,7 +5219,6 @@ function exOf(name: string) {
   assert.equal(LANC_SHORT_NOTE, 'LANC needs a record of at least 20 ms (one field) to see the frame sync', 'lanc: short-record note text');
   // 60 Hz: 16.7 ms period.
   assert.deepEqual([lancState(parseLanc(wire(frames, 1 / 60)))[0].standard], ['60 Hz (NTSC/525)'], 'lanc state: 60 Hz field rate');
-  checks += 8;
 
   // Command and status tables.
   assert.deepEqual([lancCommand(0x28, 0x1E), lancCommand(0x28, 0x10), lancCommand(0x28, 0x39), lancCommand(0x28, 0x34), lancCommand(0x1E, 0x09), lancCommand(0x18, 0x30), lancCommand(0x28, 0x47), lancCommand(0x38, 0x10), lancCommand(0x18, 0x01)],
@@ -4939,7 +5228,6 @@ function exOf(name: string) {
   // Guide 3 and guide 4 frames together give the full real-time counter.
   const tc = lancState(parseLanc(wire([[0, 0, 0, 0, 0x06, 0x30, 0x56, 0x34], [0, 0, 0, 0, 0x06, 0x40, 0x01, 0x24], [0, 0, 0, 0, 0x06, 0x30, 0x57, 0x34]])))[0];
   assert.deepEqual([tc.counter, tc.status, tc.record, tc.lastCommand, tc.zoom], ['01:34:57:24', 'play', 'not recording', null, 'stopped'], 'lanc state: counter from guides 3 and 4');
-  checks += 3;
 
   // Identify at 9600: LANC first, above Sony 9-pin, and said why.
   const id = identifyProtocol(cap, 9600);
@@ -4949,7 +5237,6 @@ function exOf(name: string) {
   // A timed back-to-back stream at 9600 (VISCA bytes, 8 per telegram) scores 0 as LANC.
   const viscaTimed = Array.from({ length: 4 }, (_, k) => [0x81, 0x01, 0x04, 0x07, 0x02, 0xFF, 0x90, 0x41].map((value, i) => ({ t: k * 0.02 + i * (10 / 9600), value, line: 'A' }))).flat();
   assert.equal(identifyProtocol(viscaTimed, 9600).candidates.find((c) => c.id === 'lanc')?.score, 0, 'lanc identify: timed back-to-back bytes are not LANC');
-  checks += 2;
   // The bundled example: identified as LANC, zoom then REC, both held 6 frames; the other examples
   // never read as LANC.
   const lancEx = exOf('lanc-zoom-rec.json'), exSt = lancState(parseLanc(lancEx))[0];
@@ -4958,7 +5245,6 @@ function exOf(name: string) {
   for (const name of ['sony9-play-status.json', 'visca-zoom.json', 'dmx-breaks.json', 'probel-connect.json', 'panasonic-ptz.json']) {
     assert.notEqual(identifyProtocol(exOf(name)).candidates[0].id, 'lanc', `lanc identify: ${name} is not LANC`);
   }
-  checks += 6;
 }
 
 // --- ASCII lines (src/protocol/asciiline.ts): terminators, command/reply pairing, command table ---
@@ -4979,7 +5265,6 @@ function exOf(name: string) {
   // CR not always followed by LF reads as CR; a printable mark without a pause after it is no terminator.
   assert.deepEqual([detectTerminator(codes('A\r\nB\rC\r')), detectTerminator(codes('1*2!3*4!x')), detectTerminator(codes('O1#P50#'))],
     ['CR', null, null], 'ascii: CRLF only when every CR has its LF; # and ! only before a pause or the end');
-  checks += 2;
 
   // Timed lines: each string sent back to back at 9600 8N1 from t0.
   const BYTE = 10 / 9600;
@@ -4998,14 +5283,12 @@ function exOf(name: string) {
   const par = tx('CH1', 0, 'PWR\r'); par[2].err = 'parity';
   assert.deepEqual([showBytes([0x41, 0x0D, 0x0A, 0x7F]), bell.map((p) => [p.detail, p.check, p.err]), parseAscii(join(fe, tx('CH1', 0.5, 'X\r')))[0].err, parseAscii(par)[0].check],
     ['A<0D><0A><7F>', [['A<07>B<0D>', 'bad', 'control byte <07> at byte 2'], ['OK<0D>', 'none', undefined]], 'framing error at byte 2', 'bad'], 'ascii: <0D> display, control byte and line errors are bad');
-  checks += 2;
 
   // ETX lines framed as STX text ETX: the leading STX is framing, not a bad control byte; the text
   // gate passes; a STX inside the text still is one.
   const etx = join(tx('CH1', 0, '\x02PON\x03'), tx('CH1', 0.2, '\x02QPW\x03'), tx('CH1', 0.4, '\x02P\x02F\x03'));
   assert.deepEqual([parseAscii(etx).map((p) => [p.name, p.check, p.err]), asciiPlausible(etx)],
     [[['PON', 'none', undefined], ['QPW', 'none', undefined], ['P<02>F', 'bad', 'control byte <02> at byte 3']], true], 'ascii: STX/ETX lines are well-formed');
-  checks += 1;
 
   // Pairing. 'B' is the controller (it speaks after the pauses), 'A' the device: the line name does
   // not decide. PWR ON answered 5 ms after its end, INPUT 3 never, PWR? answered 30 ms after.
@@ -5030,7 +5313,6 @@ function exOf(name: string) {
   assert.deepEqual(asciiPairing(parseAscii(cut), cut).pairs.at(-1)!.state, 'pending', 'ascii pairing: a command the capture ended on is pending');
   // One wire alone has no controller: its lines are data, nothing is paired.
   assert.deepEqual([controllerLine([{ line: 'A', t: 0, end: 1 }]), parseAscii(tx('CH1', 0, 'X\r'))[0].kind], [null, 'data'], 'ascii: one wire has no controller');
-  checks += 7;
 
   // The command table: shapes with digits collapsed, distinct reply shapes, min/max reply time.
   assert.deepEqual([collapseDigits('1*2!'), collapseDigits('3*4!'), collapseDigits('Ver 1.23.0004')], ['#*#!', '#*#!', 'Ver #.#.#'], 'ascii: collapseDigits');
@@ -5043,7 +5325,6 @@ function exOf(name: string) {
   assert.deepEqual([pollRow.count, pollRow.replies.length, REPLIES_MAX], [8, 5, 5], 'ascii table: replies capped');
   assert.ok(near(pollRow.minReplyMs, 10) && near(pollRow.maxReplyMs, 17), 'ascii table: min and max over the pairs');
   assert.deepEqual([parseReplyMs('250', 1000), parseReplyMs('x', 1000), parseReplyMs('1', 1000), parseReplyMs('', 700)], [250, 1000, 10, 700], 'ascii: reply timeout field');
-  checks += 6;
 
   // The bundled example: ASCII first; 1*2! three times as one shape, Q unanswered.
   const ex = exOf('ascii-switcher.json'), exPs = parseAscii(ex);
@@ -5064,7 +5345,6 @@ function exOf(name: string) {
   // Binary with a stray 0D reads as no text; packets survive JSON.
   assert.equal(asciiPlausible(tx('CH1', 0, '\x81\x01\x04\x00\x02\xFF\r')), false, 'ascii: binary is not plausible text');
   assert.deepEqual(JSON.parse(JSON.stringify(exPs)), exPs, 'ascii: packets are JSON-serialisable');
-  checks += 6;
 }
 
 // --- MIDI (src/protocol/midi.ts, midistate.ts, #131): status bytes, running status, real time,
@@ -5090,7 +5370,6 @@ function exOf(name: string) {
   assert.deepEqual(midi('90 3C 64 F8 40 64').map((p) => p.name), ['Note On', 'Timing Clock', 'Note On'], 'midi: running status across a clock byte');
   // Note On velocity 0 is a Note Off.
   assert.deepEqual(midi('90 3C 00').map((p) => [p.name, p.detail]), [['Note Off', 'ch 1 · C4 (60) · velocity 0 (Note On, velocity 0)']], 'midi: Note On velocity 0 reads as Note Off');
-  checks += 5;
 
   // Pitch Bend: 14 bits LSB first, centre 2000h.
   assert.deepEqual([pitchBend(0x00, 0x40), pitchBend(0x00, 0x00), pitchBend(0x7F, 0x7F)], [0, -8192, 8191], 'midi: pitch bend centre and extremes');
@@ -5099,7 +5378,6 @@ function exOf(name: string) {
   assert.deepEqual(midi('B0 07 64 40 7F 7B 00 C9 05').map((p) => [p.name, p.detail]), [
     ['CC 7 Volume', 'ch 1 · Volume = 100'], ['CC 64 Sustain', 'ch 1 · Sustain = 127'], ['CC 123 All Notes Off', 'ch 1 · All Notes Off = 0'], ['Program Change', 'ch 10 · program 6 (raw 5)'],
   ], 'midi: controller names and program change');
-  checks += 3;
 
   // Errors: a data byte with no status before it; a SysEx cut by a status byte or the record end.
   const orphan = midi('3C 64 90 3C 64');
@@ -5108,7 +5386,6 @@ function exOf(name: string) {
   assert.deepEqual(cut.map((p) => [p.name, p.check, p.err]), [['SysEx', 'bad', 'SysEx not closed by F7 before the next status byte'], ['Note On', 'none', undefined]], 'midi: SysEx without F7 is bad');
   assert.deepEqual(midi('F0 00 20 33 01').map((p) => [p.detail, p.err]), [['manufacturer 00 20 33 · 5 bytes, no F7', 'SysEx not closed by F7 (record ends)']], 'midi: SysEx cut by the record end, 3-byte ID');
   assert.deepEqual(midi('F0 41 10 F8 42 F7').map((p) => [p.name, p.detail, p.check]), [['Timing Clock', '', 'none'], ['SysEx', 'manufacturer 41 · 5 bytes', 'none']], 'midi: real time inside a SysEx');
-  checks += 4;
 
   // MTC quarter frames: eight pieces give 01:02:03:04, the rate from piece 7 bits 1-2, each code.
   const qf = (h: number, m: number, sec: number, f: number, rate: number) =>
@@ -5118,7 +5395,6 @@ function exOf(name: string) {
     const st = midiState(midi(qfHex(qf(17, 2, 3, 4, code))))[0];
     assert.deepEqual([st.mtc?.time.h, st.mtc?.time.rate, st.mtc?.direction, row(midiRows(st), 'Time code')?.value],
       [17, rate, 'forward', `${text.replace(/^01/, '17')} @ ${rate} fps (quarter frames, forward)`], `midi: quarter frames assemble, rate code ${code}`);
-    checks++;
   }
   // Backward (pieces 7..0) assembles too; a piece out of sequence is bad and restarts the assembly.
   assert.deepEqual(midiState(midi(qfHex(qf(1, 0, 0, 10, 1).reverse())))[0].mtc?.direction, 'backward', 'midi: backward quarter frames');
@@ -5127,7 +5403,6 @@ function exOf(name: string) {
     [['quarter frame piece 3 after piece 1: out of sequence'], null], 'midi: an out-of-order quarter frame is flagged');
   // Full frame: rate in bits 5-6 of the hours byte.
   assert.deepEqual(midi('F0 7F 7F 01 01 41 1E 3B 1D F7').map((p) => [p.name, p.detail]), [['MTC Full Frame', '01:30:59;29 @ 29.97 DF fps']], 'midi: MTC full frame');
-  checks += 3;
 
   // Continuity, timed at 25 fps (a quarter frame every 10 ms): two frames per eight pieces fits,
   // a 2-second jump and a frozen time are findings.
@@ -5137,7 +5412,6 @@ function exOf(name: string) {
   const jumpy = midiState(parseMidi(mtcRun([0, 2, 52, 52])))[0];
   assert.deepEqual([jumpy.jumps.map((j) => [j.from, j.to, j.frames]), jumpy.freezes.map((j) => j.to), row(midiRows(jumpy), 'MTC continuity')?.finding],
     [[['01:00:00:02', '01:00:02:02', 50]], ['01:00:02:02'], true], 'midi: MTC jump and freeze are findings');
-  checks += 2;
 
   // MSC GO for cue 12.5, all-call, lighting.
   const go = [0xF0, 0x7F, 0x7F, 0x02, 0x01, 0x01, 0x31, 0x32, 0x2E, 0x35, 0xF7];
@@ -5147,7 +5421,6 @@ function exOf(name: string) {
   // STANDBY_+ carries a Q_list only, OPEN_CUE_PATH a Q_path only, SET_CLOCK a time then a Q_list.
   assert.deepEqual([[0x11, [0x35]], [0x1D, [0x37]], [0x18, [0x21, 0x02, 0x03, 0x04, 0x00, 0x39]]].map(([c, d]) => mscOf([0xF0, 0x7F, 0x01, 0x02, 0x10, c as number, ...(d as number[]), 0xF7])?.text),
     ['STANDBY_+ list 5', 'OPEN_CUE_PATH path 7', 'SET_CLOCK list 9 at 01:02:03:04'], 'midi: MSC cue fields by command');
-  checks += 4;
 
   // Clock tempo: 24 per quarter note, 20.833 ms apart is 120 BPM; pasted hex has no timing.
   const clocks = Array.from({ length: 25 }, (_, k) => timed([0xF8], k * 60 / (120 * 24))).flat();
@@ -5155,13 +5428,11 @@ function exOf(name: string) {
   assert.ok(tempo.tempo && Math.abs(tempo.tempo.bpm - 120) < 1e-6, 'midi: tempo from the clock spacing is 120 BPM');
   assert.deepEqual([row(midiRows(tempo), 'Clock tempo')?.value, row(midiRows(midiState(midi('F8 F8 F8 F8'))[0]), 'Clock tempo')?.value],
     ['120.0 BPM (25 clocks)', 'no timing (pasted hex)'], 'midi: tempo row, timed and pasted');
-  checks += 2;
 
   // Notes held and the last program, per channel; Note Off (either form) releases.
   const held = midiState(midi('C0 04 90 3C 64 40 64 43 64 80 40 00 90 3C 00 C0 07 91 30 50'))[0];
   assert.deepEqual(held.channels.map((c) => [c.ch, c.program, c.notes]), [[1, 7, [67]], [2, null, [48]]], 'midi state: notes held and last program');
   assert.equal(row(midiRows(held), 'Channel 1')?.value, 'program 8 · notes held G4 (67)', 'midi rows: channel line');
-  checks += 2;
 
   // The bundled example: identified as MIDI at 31250; its state is the one make-captures writes.
   const exBytes = (name: string) => { const r = fromCapture(readFileSync(new URL(`../examples/${name}`, import.meta.url), 'utf8')); assert.ok('bytes' in r, name); return r; };
@@ -5174,7 +5445,6 @@ function exOf(name: string) {
   for (const name of ['sony9-play-status.json', 'visca-zoom.json', 'probel-connect.json', 'panasonic-ptz.json', 'lanc-zoom-rec.json', 'dmx-breaks.json', 'rdm-device-info.json', 'ascii-switcher.json']) {
     const c = exBytes(name);
     assert.equal(identifyProtocol(c.bytes, c.meta.lines[0].baud).candidates[0].id, c.meta.protocol, `midi identify: ${name} still ranks ${c.meta.protocol} first`);
-    checks++;
   }
   // An idle MIDI line (clock and active sensing only) and random bytes at 31250 do not read as MIDI.
   const idle = identifyProtocol(Array.from({ length: 40 }, (_, k) => timed([k % 2 ? 0xFE : 0xF8], k * 0.01)).flat(), 31250);
@@ -5182,7 +5452,6 @@ function exOf(name: string) {
   let seed = 4321;
   const noise = Array.from({ length: 400 }, (_, k) => { seed = (seed * 1103515245 + 12345) >>> 0; return { t: k * BYTE, value: seed >>> 24, line: 'N' }; });
   assert.ok((identifyProtocol(noise, 31250).candidates.find((c) => c.id === 'midi')?.score ?? 0) < 0.5, 'midi identify: random bytes score under 0.5');
-  checks += 4;
 }
 
 // --- X-Y: CH1 → x over 10 divisions, CH2 → y over 8 (the meter's ui/scope/xy.cpp); 0 V at its offset ----
@@ -5197,7 +5466,6 @@ function exOf(name: string) {
   const ax = xyAxis(0.5, 0, W, 10), ay = xyAxis(0.5, 0, H, 8);
   const slopes = [-1.3, -0.4, 0.2, 0.9, 1.7].map((v) => (H - px(ay, v) - H / 2) / (px(ax, v) - W / 2));
   assert.ok(slopes.every((k) => Math.abs(k - slopes[0]) < 1e-9) && slopes[0] < 0, 'xy: one sine on both → a line through the centre, rising right (y down on canvas)');
-  checks++;
 
   const f = (ch: 0 | 1, seq: number, n = 4): Frame => ({ ch, seq, xinc: 1, xorig: 0, volts: new Float32Array(n) });
   const a = f(0, 7), b = f(1, 7);
@@ -5206,7 +5474,6 @@ function exOf(name: string) {
   assert.equal(xyPair([a]), null, 'xyPair: one channel → none');
   assert.equal(xyPair([a, f(1, 7, 5)]), null, 'xyPair: different lengths → none');
   assert.equal(xyPair([{ ...a, lo: a.volts, hi: a.volts }, b]), null, 'xyPair: PEAK buckets → none');
-  checks += 5;
 }
 
 // --- RS-422: no decoder of its own in the firmware (bve/OpenOSC docs/DECODER_RS485_DMX512.md, "RS-422"):
@@ -5220,7 +5487,7 @@ function exOf(name: string) {
   assert.deepEqual(choiceEdits('RS485'), { protocol: 'RS485', on: true }, 'RS-485: its own settings kept (a receiver RO is allowed)');
   assert.deepEqual([choiceOf('RS485', true), choiceOf('RS485', false), choiceOf('UART', true), choiceOf(null, true)], ['RS422', 'RS485', 'UART', null], 'choiceOf');
   // Every preset named RS-422 is flagged and sets up the pair.
-  for (const p of PRESETS.filter((x) => /RS-422[,)]/.test(x.label))) {
+  for (const p of SETUP_PRESETS.filter((x) => /RS-422[,)]/.test(x.label))) {
     assert.equal(p.rs422, true, `preset ${p.id} is an RS-422 one`);
     assert.deepEqual([p.protocol, p.values.rs485Source], ['RS485', 'DIFF'], `preset ${p.id}: RS-485 decoder on the pair`);
   }
@@ -5243,7 +5510,6 @@ function exOf(name: string) {
   const cfg = { baud: 38400, bits: 8, parity: 'O' as const, stop: 1 as const, inverted: false };
   assert.match(fixText(cfg, { inverted: true }, undefined, false), /^The probe is on the B \(−\) wire, or the line is inverted: .*RS-422: probe A \(\+\) against ground/, 'fixText single-ended');
   assert.match(fixText(cfg, { inverted: true }), /^Data\+ and Data− are swapped/, 'fixText pair (default)');
-  checks += 21;
 }
 
 // --- Retro-Go builds from both sources (issue #89): bve's and the user's fork, the one for the device's
@@ -5266,7 +5532,6 @@ function exOf(name: string) {
     'https://user@github.com/larszu/OpenOSC-RetroGo/releases/download/a/b', 'https://github.com/larszu/OpenOSC-RetroGo/archive/main.zip',
     'https://example.com/larszu/OpenOSC-RetroGo/releases/', 'not a url',
   ]) assert.equal(allowedUrl(bad), false, `allowedUrl refuses ${bad}`);
-  checks += 20;
 
   assert.deepEqual(parseRetroGoTag('openosc-v0.21.19-retrogo-v0.3.0'), { openosc: '0.21.19', retrogo: '0.3.0', fork: false }, 'parseRetroGoTag bve');
   assert.deepEqual(parseRetroGoTag('lz-openosc-v0.22.5-retrogo-v0.3.0'), { openosc: '0.22.5', retrogo: '0.3.0', fork: true }, 'parseRetroGoTag fork');
@@ -5286,7 +5551,6 @@ function exOf(name: string) {
   assert.equal(pick('0.22.15'), 'lz 0.22.5 false', 'pickBuild: none for the device, the newest');
   assert.equal(pick(undefined), 'lz 0.22.5 false', 'pickBuild: no device, the newest');
   assert.equal(pickBuild([], '0.22.5'), null, 'pickBuild: nothing published');
-  checks += 9;
 
   const rec = { source: 'lz' as const, tag: 'lz-openosc-v0.22.5-retrogo-v0.3.0', openosc: '0.22.5' };
   assert.equal(retroGoState(rec, { serial: 'S', fw: '0.22.5' }), 'match', 'retroGoState: still that version');
@@ -5302,49 +5566,210 @@ function exOf(name: string) {
   mem.set('lz-openosc-desk.retrogo-installs', '{"S1":{"source":"evil","tag":"x","openosc":"1"}}');
   assert.equal(loadRetroGo('S1'), null, 'loadRetroGo: a record of an unknown source is ignored');
   if (prior) Object.defineProperty(globalThis, 'localStorage', prior); else delete (globalThis as { localStorage?: unknown }).localStorage;
-  checks += 6;
 
   // Keyless update is upstream (bve/OpenOSC PR #148): official from 0.22.8, every LZ build.
   assert.equal(KEYLESS_SINCE, '0.22.8', 'KEYLESS_SINCE');
   assert.deepEqual(['v0.22.7', 'v0.22.8', 'v0.22.15', 'v0.21.19', 'v1.0.0', 'nightly'].map((t) => keylessRelease('official', t)), [false, true, true, false, true, false], 'keylessRelease official');
   assert.deepEqual(['lz-v0.22.15-64029f5', 'v0.22.15'].map((t) => keylessRelease('lz', t)), [true, false], 'keylessRelease lz: its own tags only');
-  checks += 3;
 }
 
-// --- Y-T display (ideas from fletto2/zoyi_gui, reimplemented): sin(x)/x between sparse samples, and how
-// fast persisted traces fade ---
+// --- Reference waveforms: the app's own scope CSV back into R1/R2 frames ---------------------------------
 {
-  // A 1 kHz sine at 10 kS/s (10 samples a period, well under Nyquist), 400 samples; 40 of them across
-  // 1000 columns: sparse enough for sin(x)/x.
-  const fs = 10_000, xinc = 1 / fs, n = 400, sine = (t: number) => Math.sin(2 * Math.PI * 1000 * t + 0.3);
-  const volts = Float32Array.from({ length: n }, (_, i) => sine(i * xinc));
-  const f = { volts, xinc, xorig: 0 };
-  const t0 = 180 * xinc, span = 40 * xinc, cols = 1000;
-  const ys = sincColumns(f, t0, span, cols)!;
-  assert.ok(ys && ys.length === cols, 'sincColumns: one value a column');
-  let worst = 0, linWorst = 0;
-  for (let x = 0; x < cols; x++) {
-    const t = t0 + (x / (cols - 1)) * span, p = t / xinc, k = Math.floor(p), lin = volts[k] + (volts[k + 1] - volts[k]) * (p - k);
-    worst = Math.max(worst, Math.abs(ys[x] - sine(t)));
-    linWorst = Math.max(linWorst, Math.abs(lin - sine(t)));
+  const wave = (ch: 0 | 1, n: number, xorig: number, xinc: number, v: (i: number) => number): Frame =>
+    ({ ch, seq: 1, xorig, xinc, volts: Float32Array.from({ length: n }, (_, i) => v(i)) });
+  const ref = (csv: string) => {
+    const r = refsFromCsv(csv);
+    if ('error' in r) assert.fail(`refused: ${r.error}`);
+    return r.refs;
+  };
+  const c1 = wave(0, 100, -5e-4, 1e-5, (i) => Math.sin(i / 7)), c2 = wave(1, 100, -5e-4, 1e-5, (i) => 2 * Math.cos(i / 5));
+  const [r1, r2] = ref(scopeCsv([c1, c2]));
+  assert.ok(r1 && r2 && r1.ch === 0 && r2.ch === 1, 'two-channel export: R1 from CH1_V, R2 from CH2_V');
+  near(r1.xorig, -5e-4, 1e-12, 'ref xorig: the first time');
+  near(r1.xinc, 1e-5, 1e-11, 'ref xinc: (last − first) / (n − 1)');
+  assert.ok(r1.volts.every((v, i) => Math.abs(v - c1.volts[i]) < 1e-4) && r2.volts.every((v, i) => Math.abs(v - c2.volts[i]) < 1e-4), 'ref volts: the columns');
+  assert.ok(!r1.lo && !r1.hi, 'short file: samples, no buckets');
+  const only2 = ref(scopeCsv([c2]));
+  assert.ok(only2[0] === null && only2[1]?.ch === 1, 'CH2-only export: R1 untouched (null), R2 filled');
+  // ZT702S (one input): a two-channel file fills R1 only, R2 keeps what it held.
+  const model = useDev.getState().model;
+  for (const [m, skipped] of [['ZT702S', true], ['ZT703S', false]] as const) {
+    useDev.setState({ model: m });
+    scopeData.refs = [null, null];
+    assert.deepEqual(loadRefCsv(scopeCsv([c1, c2])), { skipped });
+    assert.deepEqual(scopeData.refs.map((r) => r?.ch ?? null), skipped ? [0, null] : [0, 1], `${m}: refs loaded`);
   }
-  assert.ok(worst < 0.01, `sin(x)/x follows the sine between samples: worst ${worst.toFixed(4)}`);
-  assert.ok(linWorst > 0.04, `straight lines do not (${linWorst.toFixed(3)}), so the option matters`);
-  const onSamples = sincColumns(f, 100 * xinc, 10 * xinc, 41)!; // every 4th column sits on a sample
-  assert.ok(Array.from({ length: 11 }, (_, j) => Math.abs(onSamples[4 * j] - volts[100 + j])).every((d) => d < 1e-5), 'sin(x)/x passes through every sample');
-  assert.equal(sincColumns(f, 0, 300 * xinc, cols), null, `dense (≥ ${cols / SINC_MIN_PX} samples on screen): plain lines`);
-  assert.equal(sincColumns({ ...f, lo: volts, hi: volts }, t0, span, cols), null, 'PEAK buckets are no samples: plain lines');
-  const dc = sincColumns({ volts: new Float32Array(20).fill(1.5), xinc, xorig: 0 }, 0, 19 * xinc, 200)!;
-  assert.ok(dc.every((y) => Math.abs(y - 1.5) < 1e-6), 'a DC level stays flat, up to the record ends');
-  const past = sincColumns(f, (n - 5) * xinc, 20 * xinc, 200)!;
-  assert.ok(Number.isNaN(past[199]) && !Number.isNaN(past[0]), 'columns past the record are gaps');
-  checks += 8;
+  useDev.setState({ model });
+  scopeData.refs = [null, null];
 
-  assert.deepEqual([fadeKeep('off', 10), fadeKeep('inf', 1e9), fadeKeep('2', 0)], [0, 1, 1], 'fadeKeep: off, ∞, no time passed');
-  assert.ok(Math.abs(fadeKeep('0.5', 500) - Math.exp(-1)) < 1e-12 && Math.abs(fadeKeep('2', 1000) - Math.exp(-0.5)) < 1e-12, 'fadeKeep: 1/e after the chosen time');
-  assert.deepEqual(parsePrefs('{"scopeInterp":"sinc","scopePersist":"inf"}'), { scopeInterp: 'sinc', scopePersist: 'inf' }, 'prefs: the display options survive a reload');
-  assert.deepEqual(parsePrefs('{"scopeInterp":"cubic","scopePersist":"10"}'), {}, 'prefs: unknown display options are dropped');
-  checks += 4;
+  for (const [csv, what] of [
+    ['time,CH1_V\n0,1\n1,2\n', 'foreign header'],
+    ['time_s,CH3_V\n0,1\n1,2\n', 'unknown channel column'],
+    ['time_s\n0\n1\n', 'no channel column'],
+    ['time_s,CH1_V\n0,1\n1,x\n', 'non-numeric cell'],
+    ['time_s,CH1_V\n0,1\n1\n', 'short row'],
+    ['time_s,CH1_V\n0,1\n', 'one row'],
+    ['', 'empty file'],
+  ] as const) {
+    assert.ok('error' in refsFromCsv(csv), `refused: ${what}`);
+  }
+
+  // A full 512K record: every sample kept, a one-sample spike and dip included.
+  const N = 524288, spike = 300001, dip = 7;
+  const big = wave(0, N, -0.01, 2e-8, (i) => (i === spike ? 5 : i === dip ? -5 : 0.1 * Math.sin(i / 50)));
+  const text = scopeCsv([big]), t = performance.now();
+  const [b1] = ref(text);
+  const ms = performance.now() - t;
+  console.log(`refsFromCsv: ${N} rows (${(text.length / 1e6).toFixed(1)} MB) in ${ms.toFixed(0)} ms`);
+  assert.ok(b1 && !b1.lo && b1.volts.length === N, '512K rows → 512K samples, no buckets');
+  near(b1.xinc, 2e-8, 1e-14, 'sample interval kept');
+  assert.deepEqual([b1.volts[spike], b1.volts[dip]], [5, -5], 'a one-sample spike and dip at their samples');
+  assert.ok(ms < 1500, `512K rows load in ${ms.toFixed(0)} ms (≤ ~1 s)`);
+  // Owner bench 0.39.0: 10 MHz square, 122 880 rows at 5 ns (±307 µs): it must read back as a square, 10 high then
+  // 10 low, not min/max buckets wider than half a period.
+  const sq = wave(0, 122880, -3.072e-4, 5e-9, (i) => (i % 20 < 10 ? 0.3 : 0));
+  const [s1] = ref(scopeCsv([sq])), mid = Math.round(-s1!.xorig / s1!.xinc);
+  assert.deepEqual(Array.from(s1!.volts.subarray(mid, mid + 20), (v) => +v.toFixed(2)), Array.from(sq.volts.subarray(mid, mid + 20), (v) => +v.toFixed(2)), '10 MHz square at 5 ns: a period reads back sample for sample');
 }
 
-console.log(`check-logic: ${checks} checks passed`);
+{ // Trace interpolation (the meter's kernels): samples kept, flat stays flat, a 5-points-a-period sine
+  // (GitHub #34: 20 MHz at 100 MSa/s) within bounds per mode, narrower kernels where the taps run out.
+  const P = 5, n = 60, sine = Float32Array.from({ length: n }, (_, i) => Math.sin((2 * Math.PI * i) / P + 0.3));
+  const worst = (mode: (typeof INTERPS)[number]) => {
+    let e = 0;
+    for (let i = 10; i < n - 10; i++) for (let j = 0; j < 32; j++) e = Math.max(e, Math.abs(interpAt(sine, i, j / 32, mode) - Math.sin((2 * Math.PI * (i + j / 32)) / P + 0.3)));
+    return e;
+  };
+  const err = { linear: worst('linear'), sinc: worst('sinc'), spline: worst('spline') };
+  console.log(`interpolation: worst error on 5 points a period ${Object.entries(err).map(([k, v]) => `${k} ${(100 * v).toFixed(1)} %`).join(', ')}`);
+  assert.ok(err.sinc < 0.02 && err.spline < 0.08 && err.linear > 0.15, `sine error bounds: ${JSON.stringify(err)}`);
+  for (const m of INTERPS) for (let i = 0; i < n - 1; i++) near(interpAt(sine, i, 0, m), sine[i], 1e-6, `${m} keeps sample ${i}`);
+  const flat = new Float32Array(20).fill(0.7);
+  for (const m of INTERPS) for (let i = 0; i < 19; i++) near(interpAt(flat, i, 0.37, m), 0.7, 1e-6, `${m} flat at ${i}`);
+  // Sample 2: too few taps before for Sinc (needs 3), enough for Spline; sample 0 and the last gap: Linear.
+  near(interpAt(sine, 2, 0.4, 'sinc'), interpAt(sine, 2, 0.4, 'spline'), 1e-12, 'Sinc narrows to Spline near the start');
+  near(interpAt(sine, n - 4, 0.4, 'sinc'), interpAt(sine, n - 4, 0.4, 'spline'), 1e-12, 'Sinc narrows to Spline near the end');
+  near(interpAt(sine, 0, 0.4, 'sinc'), interpAt(sine, 0, 0.4, 'linear'), 1e-12, 'first gap: Linear');
+  near(interpAt(sine, n - 2, 0.4, 'spline'), interpAt(sine, n - 2, 0.4, 'linear'), 1e-12, 'last gap: Linear');
+  assert.notEqual(interpAt(sine, 20, 0.4, 'sinc'), interpAt(sine, 20, 0.4, 'spline'), 'Sinc is not Spline in the middle');
+}
+
+{ // WS2812 pixels as the meter's table shows them: LED number in decimal, GRB on the wire → #RRGGBB.
+  const ev = (kind: string, id: string, hex: string) => ({ start: 0, kind, id, hex, ascii: '', flags: '', extra: {} });
+  assert.deepEqual(ws2812Led(ev('ws2812_led', '000C', 'FF 10 0a')), { led: 12, rgb: '#10FF0A' }, 'G R B → #RRGGBB, LED 0x0C = 12');
+  assert.equal(ws2812Led(ev('ws2812_led', '0001', 'FF 10')), null, 'a partial pixel stays raw');
+  assert.equal(ws2812Led(ev('uart_data', '', 'FF 10 0A')), null, 'only WS2812 pixels');
+  assert.ok(decMatch(ev('ws2812_led', '000C', 'FF 10 0A'), '#10ff0a', false) && decMatch(ev('ws2812_led', '000C', 'FF 10 0A'), 'led 12', false), 'filter by colour and LED');
+  assert.equal(sbusChannels(ev('sbus_frame', '', '03E0 00AC 0713')), '992 172 1811', 'SBUS channels in decimal');
+  assert.equal(sbusChannels(ev('sbus_fragment', '', '03E0')), null, 'only whole SBUS frames');
+  assert.ok(decMatch(ev('sbus_frame', '', '03E0 00AC'), '992', false), 'filter by a decimal channel value');
+}
+
+{ // Persistence: the meter's levels and fade (ui/scope/persistence.cpp), clipped spans, fixed memory.
+  const s = useDev.getState().scope; // CH1 1 V/div, offset 0: 0 V is row 128, 1 V 32 rows up
+  const flat = (v: number, ch: 0 | 1 = 0): Frame => ({ ch, seq: 0, xinc: 1e-3, xorig: 0, volts: new Float32Array(1024).fill(v) });
+  const rowOf = (grid: Float32Array, r: number) => grid.subarray(r * PERSIST_COLS, (r + 1) * PERSIST_COLS);
+  const hits = (grid: Float32Array) => grid.reduce((n, v) => n + (v ? 1 : 0), 0);
+  const p = newPersistence(), g = p.grids[0];
+  addRecord(p, [flat(0)], s, 'linear', 0, 1000);
+  assert.equal(hits(g), PERSIST_COLS, 'a flat line fills one row');
+  assert.ok(rowOf(g, 128).every((v) => v === 1), 'at 0 V: row 128, one hit a column');
+  addRecord(p, [flat(2)], s, 'linear', 500, 1000);
+  near(g[128 * PERSIST_COLS + 10], 0.5, 1e-6, 'setting 1 s: halved after 0.5 s running');
+  near(g[64 * PERSIST_COLS + 10], 1, 1e-6, 'the new record at full weight (2 V: row 64)');
+  addRecord(p, [flat(2)], s, 'linear', 0, 1000);
+  near(g[128 * PERSIST_COLS + 10], 0.5, 1e-6, 'no running time (stopped): no fade');
+  addRecord(p, [flat(2)], s, 'linear', 500, 1000);
+  assert.equal(g[128 * PERSIST_COLS + 10], 0, 'a trace seen once is gone at the setting');
+  assert.equal(p.records, 4, 'four records counted');
+  clearPersistence(p);
+  assert.ok(hits(g) === 0 && p.records === 0 && p.max[0] === 0, 'clear empties the grid and the count');
+  addRecord(p, [flat(0)], s, 'linear', 0, Infinity);
+  addRecord(p, [flat(2)], s, 'linear', 3.6e6, Infinity);
+  near(g[128 * PERSIST_COLS + 10], 1, 0, 'Infinite: an hour later, full weight');
+  clearPersistence(p);
+  addRecord(p, [flat(5)], s, 'linear', 0, Infinity);
+  assert.equal(hits(g), 0, 'a signal past the top adds nothing (no bar along the edge)');
+  const tall: Frame = { ...flat(0), lo: new Float32Array(1024).fill(-1), hi: new Float32Array(1024).fill(9) };
+  addRecord(p, [tall], s, 'linear', 0, Infinity);
+  assert.ok(rowOf(g, 0).every((v) => v === 1) && rowOf(g, 160).every((v) => v === 1) && rowOf(g, 161).every((v) => !v), 'a span past the top is cut at it: rows 0…160 (−1 V)');
+  clearPersistence(p);
+  const sparse: Frame = { ch: 1, seq: 0, xinc: 1e-3, xorig: 0, volts: Float32Array.of(0, 1, 0), win: { first: 0, end: 3, interval: 1e-3, start: 0, len: 3 } };
+  addRecord(p, [sparse], s, 'linear', 0, Infinity);
+  const g2 = p.grids[1], col = (x: number) => { const r: number[] = []; for (let y = 0; y < PERSIST_ROWS; y++) if (g2[y * PERSIST_COLS + x]) r.push(y); return r; };
+  assert.ok(Array.from({ length: 680 }, (_, x) => col(x + 1).length > 0).every(Boolean), 'a 3-sample frame fills the columns between samples');
+  assert.ok(col(170).includes(112), 'half way up the joined line at column 170 (0.5 V: row 112)');
+  assert.equal(hits(g), 0, 'CH2 hits stay in its own grid');
+  const out = new Uint32Array(PERSIST_COLS * PERSIST_ROWS), grid = new Float32Array(PERSIST_COLS * PERSIST_ROWS);
+  grid[0] = 1e6; grid[1] = 1; grid[2] = 0.3;
+  colourize(grid, 1e6, 0x0000ff, out);
+  const alpha = (i: number) => out[i] >>> 24;
+  assert.equal(alpha(0), 255, 'the peak opaque');
+  assert.ok(alpha(1) >= 48 && alpha(1) < 64, `one hit beside a million still shows (${alpha(1)})`);
+  assert.equal(alpha(2), 48, 'a faded cell at the floor');
+  assert.ok(out[3] === 0 && (out[0] & 0xffffff) === 0x0000ff, 'empty transparent, the colour kept');
+  clearPersistence(p);
+  for (let i = 0; i < 200; i++) addRecord(p, [flat((i % 2) * 2)], s, 'linear', 16, 250);
+  const steady = g[64 * PERSIST_COLS + 10];
+  assert.ok(steady > 4 && steady < 8 && p.max[0] === steady, `250 ms at a record every 16 ms: a steady weight (${steady}), neither piling up nor gone`);
+}
+
+// --- plot handles: what can be dragged, where its tag sits, and the patch for a drag --------
+{
+  const base = useDev.getState().scope;
+  type Sc = typeof base;
+  const ch = (p: Partial<Sc['ch'][0]> = {}) => ({ on: true, coup: 'DC' as const, probe: 1, vdivMv: 1000, offsetDiv: 0, shiftDiv: 0, ...p });
+  const sc = (c0 = {}, c1 = {}, trig: Partial<Sc['trig']> = {}): Sc => ({
+    ...base, ch: [ch(c0), ch({ on: false, ...c1 })],
+    trig: { ...base.trig, type: 'EDGE', src: 1, slope: 'POS', level: 0, pos: 50, lvLow: -1, lvHigh: 1, ...trig },
+  });
+  const ids = (s: Sc, zoomed = false, xy = false) => plotHandles(s, zoomed, xy).map((h) => h.id);
+  const at = (s: Sc, id: string) => plotHandles(s, false, false).find((h) => h.id === id)!.at;
+
+  // Stacking order: later is on top (level over position, CH2 over CH1).
+  assert.deepEqual(ids(sc()), ['pos', 'ch0', 'level']);
+  assert.deepEqual(ids(sc({}, { on: true })), ['pos', 'ch0', 'ch1', 'level']);
+  assert.deepEqual(ids(sc({}, {}, { type: 'RUNT' })), ['pos', 'ch0', 'lvHigh', 'lvLow']);
+  assert.deepEqual(ids(sc({}, {}, { type: 'VID' })), ['pos', 'ch0'], 'video: no level');
+  assert.deepEqual(ids(sc({}, {}, { src: 2 })), ['pos', 'ch0'], 'source channel off: no level');
+  assert.deepEqual(ids(sc({ on: false }, { on: true })), ['pos', 'ch1'], 'channel off: no zero tag');
+  assert.deepEqual(ids(sc(), true), [], 'zoomed: none');
+  assert.deepEqual(ids(sc(), false, true), [], 'X-Y: none');
+
+  near(plotHandles(sc({}, {}, { type: 'RUNT', lvLow: -1, lvHigh: 3 }), false, false).at(-1)!.mid!, 0.375, 1e-9, 'band: the two grab areas meet halfway');
+  near(at(sc(), 'pos'), 0.5, 1e-9, 'position at 50 %');
+  near(at(sc({ offsetDiv: 1 }), 'ch0'), 0.375, 1e-9, 'zero tag one division up');
+  near(at(sc({ offsetDiv: 1 }, {}, { level: 1 }), 'level'), 0.25, 1e-9, 'level tag two divisions up');
+  near(at(sc({}, {}, { level: 100 }), 'level'), 0, 0, 'off screen: clamped with its tag');
+
+  const level = (s: Sc, dy: number, from = s.trig.level) => dragPatch(s, 'level', from, 0, dy).trig!.level;
+  near(level(sc(), -1 / 8), 1, 1e-9, 'one division up at 1 V/div');
+  near(level(sc(), -2), 4, 1e-9, 'stops at the top of the screen');
+  near(level(sc({ offsetDiv: 1.5, shiftDiv: 0.5 }), -2), 3, 1e-9, 'limit follows the analog offset, not the meter view shift');
+  near(level(sc({ offsetDiv: 1.5, shiftDiv: 0.5 }), 2), -5, 1e-9, 'lower limit likewise');
+  near(level(sc(), -0.0063), 0.04, 1e-9, 'snapped to the slider step');
+
+  const offs = (s: Sc, dy: number) => dragPatch(s, 'ch0', s.ch[0].offsetDiv, 0, dy).ch![0].offsetDiv;
+  near(offs(sc(), -1 / 8), 1, 1e-9, 'channel one division up');
+  near(offs(sc(), -0.0101), 0.1, 1e-9, 'channel snapped to 0.05 div');
+  near(offs(sc({ shiftDiv: 0.5 }), -2), 4.5, 1e-9, 'channel limit moves with the view shift');
+  near(offs(sc({ shiftDiv: 0.5 }), 2), -3.5, 1e-9, 'lower channel limit');
+
+  const pos = (dx: number, from = 50) => dragPatch(sc(), 'pos', from, dx, 0).trig!.pos;
+  near(pos(-0.1), 40, 0, 'one division left');
+  near(pos(0.0033), 50.5, 0, 'snapped to 0.5 %');
+  near(pos(-2), 0, 0, 'left limit');
+  near(pos(2), 100, 0, 'right limit');
+
+  const band = sc({}, {}, { type: 'RUNT' });
+  near(dragPatch(band, 'lvLow', -1, 0, -1).trig!.lvLow, 1 - 1 / 25, 1e-9, 'low stays below high');
+  near(dragPatch(band, 'lvHigh', 1, 0, 1).trig!.lvHigh, -1 + 1 / 25, 1e-9, 'high stays above low');
+
+  // Changed from the meter or the keys after the press: the patch must not undo it.
+  const later = sc({}, { on: true, coup: 'AC' }, { slope: 'NEG', level: 0.5 });
+  assert.equal(dragPatch(later, 'ch0', 0, 0, -1 / 8).ch![1].coup, 'AC');
+  assert.equal(dragPatch(later, 'pos', 50, 0.1, 0).trig!.slope, 'NEG');
+  near(dragPatch(later, 'level', 0, 0, -1 / 8).trig!.level, 1, 1e-9, 'from the press value, not the current one');
+}
+
+passed('check-logic');

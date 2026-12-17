@@ -6,7 +6,7 @@
 import { sleep } from '../link';
 import { isTerminal, parseDecodeCsv, parseDecodeResult, resultKey, saveState, type DecodeCsv, type DecodeResult } from '../decode/devcsv';
 import {
-  asProtocol, DEC_DEFAULTS, errorCode, parseSetupReplies, presetEdits, probeSupports, setupCommands, setupError, setupQueries, validateSetup,
+  asProtocol, SETUP_DEFAULTS, errorCode, parseSetupReplies, presetEdits, probeSupports, setupCommands, setupError, setupQueries, validateSetup,
   type DecEdits, type DecProtocol, type DecSettings, type Preset,
 } from '../decode/setup';
 import { alive, ctl, download, errText, fail, get, link, set } from './core';
@@ -151,7 +151,7 @@ export function ensureSetupProbe(): Promise<void> {
 
 // The switch and the settings of a protocol (the active one by default) onto the last read.
 export async function readSetup(protocol?: DecProtocol | null): Promise<DecSettings> {
-  const base = decodeData.settings ?? DEC_DEFAULTS;
+  const base = decodeData.settings ?? SETUP_DEFAULTS;
   const p = protocol !== undefined ? protocol : (asProtocol(await link.q('DEC:PROT?')) ?? base.protocol);
   const qs = setupQueries(p);
   const read = parseSetupReplies(base, qs, await link.texts([...qs, '*CLS']));

@@ -24,7 +24,7 @@ const contains = (hay: number[], needle: number[]) => needle.length > 0 && hay.s
 
 // Adds one fetched record. at: the session time the record starts (its fetch time), span: its length
 // in seconds, packets: its decoded packets with times inside the record. hit: a packet holds the pattern.
-export function addRecord(s: SniffSession, rec: { at: number; span: number; packets: Packet[] }, opts: SessionOpts = {}): { session: SniffSession; hit: boolean } {
+export function addSessionRecord(s: SniffSession, rec: { at: number; span: number; packets: Packet[] }, opts: SessionOpts = {}): { session: SniffSession; hit: boolean } {
   const cap = opts.cap ?? SESSION_CAP;
   const rows = s.rows.slice();
   if (s.endsAt !== null && rec.at > s.endsAt) rows.push({ kind: 'gap', t: s.endsAt, seconds: rec.at - s.endsAt });

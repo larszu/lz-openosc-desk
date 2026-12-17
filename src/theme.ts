@@ -16,7 +16,7 @@ function read() {
   };
   return {
     canvas: c('canvas'), plot: c('plot'), grid: c('grid'), axis: c('axis'), chartGrid: c('chart-grid'),
-    muted: c('muted'), accent: c('accent'), amber: c('amber'), fft: c('fft'), onChannel: c('on-channel'),
+    muted: c('muted'), accent: c('accent'), amber: c('amber'), fft: c('fft'), math: c('math'), onChannel: c('on-channel'),
     ch: [c('ch1'), c('ch2')],
     trigAlpha: css.getPropertyValue('--trig-alpha').trim(),
   };

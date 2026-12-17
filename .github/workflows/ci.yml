@@ -64,6 +64,9 @@ jobs:
       - name: Single-file build
         run: npm run build:single && test "$(ls dist/single)" = openosc-panel.html
 
+      # No Wireless Module bundle step: the module's flash budget (scripts/bundle.mjs, 256 KiB) is Fyfar's; this fork's
+      # desktop features put the page past it, and the module serves Fyfar's own copy.
+
       - name: Self-checks
         run: npm run check
 

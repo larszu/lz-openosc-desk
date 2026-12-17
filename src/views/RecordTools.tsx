@@ -2,7 +2,7 @@
 // (#144) and measurement trend over captures (#143). Each works on the record Analyses fetched.
 import { Download } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { MATH_OPS, mathTrace, traceStats, type MathOp } from '../analysis/mathtrace';
+import { MATH_OPS, mathTrace, traceStats, type MathTraceOp } from '../analysis/mathtrace';
 import { alignRef, checkLimits, diffTrace, maskCheck, runAdd, runEmpty, runSigma, tallyAdd, type Limit, type Ref, type Tally } from '../analysis/reference';
 import type { Frame } from '../dsp';
 import { MEAS_KEYS, measure } from '../dsp';
@@ -46,7 +46,7 @@ const f4 = (x: number | undefined) => (x === undefined || !Number.isFinite(x) ? 
 const pick = (rec: Frame[], ch: 0 | 1) => rec.find((x) => x.ch === ch) ?? null;
 
 export function MathTab({ rec }: { rec: Frame[] }) {
-  const [op, setOp] = useState<MathOp>('sub');
+  const [op, setOp] = useState<MathTraceOp>('sub');
   const [k, setK] = useState(1);
   const [src, setSrc] = useState<0 | 1>(0);
   const info = MATH_OPS.find((o) => o.id === op)!;

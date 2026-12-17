@@ -3,7 +3,7 @@
 // Calls run on the app's one Link (src/io/core.ts), so the UI and the agent share the FIFO chain and the
 // store: a setting an agent changes shows in the UI, and goes out as the same diff the UI's edit would.
 // Every write reports the exact SCPI lines it sent and a readback. In a browser this module does nothing.
-import { harmonics, minPeriods } from '../analysis/harmonics';
+import { harmonicTable, minPeriods } from '../analysis/harmonics';
 import { decodeLtc } from '../analysis/ltc';
 import { ripple } from '../analysis/ripple';
 import { ampLimit, dmmBase, DMM_FUNCS, FW, fwHas, genMaxHz, MODELS, PROFILE_OF, TIMEBASES, vdiv, type FwFeature, type Profile } from '../device';
@@ -13,11 +13,13 @@ import { decodeLine, lineChoice, lineMode, lineSources, type LineSource } from '
 import type { FftSpan, FftWindow, Frame } from '../dsp';
 import type { Folder } from '../files';
 import { applySetup, decodeData, ensureSetupProbe, fetchRecord, gunzip, listFolder, pressKey, readFile, setMode } from '../io';
-import { ctlBatch, errText, get, lastSent, link, type Key } from '../io/core';
+import { ctlText, errText, get, lastSent, link, type Key } from '../io/core';
 import { dmmDiff } from '../io/dmm';
 import { genDiff } from '../io/gen';
 import { readScreen } from '../io/panel';
-import { forgetWav, parseMeas, rereadScope, scopeDiff, scopeData, wavRun, withReadsPaused } from '../io/scope';
+import { forgetWav, parseMeas, rereadScope, wavRun, withReadsPaused } from '../io/scope';
+import { scopeData } from '../io/scopeData';
+import { scopeDiff } from '../io/scopeSettings';
 import { sleep } from '../link';
 import { parseHex } from '../protocol/hex';
 import { interpret as interpretBytes } from '../protocol/index';
@@ -141,7 +143,7 @@ async function dmmConfigure(a: Args, sent: string[]): Promise<Out> {
   let cur = get().dmm, ranges = get().ranges;
   if (a.function !== undefined && a.function !== cur.func) {
     const next = { ...cur, func: a.function as State['dmm']['func'] };
-    sent.push(...ctlBatch(dmmDiff(cur, next), false));
+    sent.push(...ctlText(dmmDiff(cur, next), false));
     await applyPatch('dmm', next);
     // The new function's ranges, read here: the flush reads them only after its CONF has settled.
     const [list] = await link.texts(['SYST:DMM:RANG:LIST?'], 12000);
@@ -152,7 +154,7 @@ async function dmmConfigure(a: Args, sent: string[]): Promise<Out> {
     const idx = a.range_max !== undefined ? rangeIndex(ranges, a.range_max as number) : cur.range;
     if (idx === null) throw new ToolError(`No ranges listed for ${cur.func}: it has one fixed range.`);
     const next = { ...cur, auto: a.range_max !== undefined ? false : (a.auto as boolean), range: idx };
-    sent.push(...ctlBatch(dmmDiff(cur, next), false));
+    sent.push(...ctlText(dmmDiff(cur, next), false));
     await applyPatch('dmm', next);
   }
   const rb = await readback(['FUNC?', 'AUTO?', 'SYST:DMM:RES?']);
@@ -192,7 +194,7 @@ async function scopeSettings(a: Args, sent: string[]): Promise<Out> {
   const edit = scopeEdit(before, a, get().idn?.fw);
   if ('error' in edit) throw new ToolError(edit.error);
   const cmds = scopeDiff(before, edit.scope);
-  if (cmds.length) sent.push(...ctlBatch(cmds, false));
+  if (cmds.length) sent.push(...ctlText(cmds, false));
   await applyPatch('scope', edit.scope);
   const rb = await readback(SCOPE_READBACK);
   return { data: { applied: scopeView(get().scope, get().scopeStatus), notes: edit.notes, device_error: deviceError(errors), readback: rb } };
@@ -234,7 +236,7 @@ async function analysesTool(a: Args): Promise<Out> {
   if (a.kind === 'ripple') return { data: { ...base, ...rippleView(ripple(f, vdiv(c), c.coup === 'AC'), c.coup === 'AC') } };
   if (a.kind === 'ltc') return { data: { ...base, ...ltcView(decodeLtc(f)) } };
   const win = (a.window as FftWindow | undefined) ?? 'BLACK';
-  const h = harmonics(f, win, (a.n as number | undefined) ?? 10);
+  const h = harmonicTable(f, win, (a.n as number | undefined) ?? 10);
   if (!h) throw new ToolError(`No fundamental: needs a sine with at least ${minPeriods(win)} periods in the record (a slower timebase, or check the channel).`);
   return { data: { ...base, window: win, ...harmonicsView(h) } };
 }
@@ -333,7 +335,7 @@ async function pressKeyTool(a: Args, sent: string[]): Promise<Out> {
   const gate = pressKeyGate(a, get().idn?.fw, useAgent.getState().locked);
   if ('error' in gate) throw new ToolError(gate.error);
   const scope = get().profile === 'DS1052', errors = get().errors;
-  sent.push(...(gate.key === 'MODE' ? [...(scope ? ['WAV:SNAP'] : []), gate.cmd] : ctlBatch([...(scope ? ['WAV:SNAP'] : []), gate.cmd, '*OPC?'], false)));
+  sent.push(...(gate.key === 'MODE' ? [...(scope ? ['WAV:SNAP'] : []), gate.cmd] : ctlText([...(scope ? ['WAV:SNAP'] : []), gate.cmd, '*OPC?'], false)));
   const ok = await pressKey(gate.key, gate.long);
   if (!ok) throw new ToolError(`${gate.cmd} failed: ${deviceError(errors) ?? 'no reply'}`);
   return { data: { pressed: gate.key, long: gate.long, note: gate.key === 'MODE' ? 'MODE may re-enumerate USB: call identify before the next tool' : undefined } };
@@ -396,6 +398,10 @@ function genNext(a: Args): State['gen'] {
     if (!m.amplitude) throw new ToolError(`The ${model} has no amplitude setting (its levels are DAC profiles, set in the app).`);
     next.amp = +(a.amp_v as number).toFixed(1);
   }
+  if (next.shape === 'ARB') { // the arbitrary waveform plays: its table and rate are set in the app, the output switch is the agent's
+    if (a.freq_hz !== undefined || a.amp_v !== undefined) throw new ToolError('The arbitrary waveform is playing: its table and rate are set in the app (Generator, Arbitrary); choose a shape first.');
+    return next;
+  }
   const max = genMaxHz(model, idn?.fw)[next.shape];
   if (next.freq < m.minHz || next.freq > max) throw new ToolError(`${next.shape} on the ${model} plays ${m.minHz} Hz to ${max} Hz, not ${next.freq} Hz`);
   if (m.amplitude && next.amp > ampLimit(next.shape, next.freq)) throw new ToolError(`At most ${ampLimit(next.shape, next.freq)} V for ${next.shape} at ${next.freq} Hz`);
@@ -408,7 +414,7 @@ async function generatorSet(a: Args, sent: string[]): Promise<Out> {
   if (gate) throw new ToolError(gate);
   const before = get().gen, model = get().model, errors = get().errors;
   const next = genNext(a), cmds = genDiff(before, next, model);
-  if (cmds.length) sent.push(...ctlBatch(cmds, model === 'ZT706S'));
+  if (cmds.length) sent.push(...ctlText(cmds, model === 'ZT706S'));
   await applyPatch('gen', next);
   const rb = await readback(['SOUR:FUNC?', 'SOUR:FREQ?', 'OUTP?', ...(MODELS[model].amplitude ? ['SOUR:VOLT?'] : [])]);
   return { data: { applied: { shape: next.shape, freq_hz: next.freq, output: next.out, ...(MODELS[model].amplitude ? { amp_v: next.amp } : {}) }, device_error: deviceError(errors), readback: rb } };

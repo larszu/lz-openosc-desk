@@ -4,8 +4,8 @@
 // Firmware 0.21.19 has no setter (every DEC: setting is -113): io/decode.ts probes which one runs.
 import { parseSI } from '../format';
 
-export const DEC_PROTOCOLS = ['UART', 'RS232', 'RS485', 'DMX512', 'I2C', 'SPI', 'LIN', 'CAN'] as const;
-export type DecProtocol = (typeof DEC_PROTOCOLS)[number];
+export const SETUP_PROTOCOLS = ['UART', 'RS232', 'RS485', 'DMX512', 'I2C', 'SPI', 'LIN', 'CAN'] as const;
+export type DecProtocol = (typeof SETUP_PROTOCOLS)[number];
 const PROTOCOL_LABEL: Record<DecProtocol, string> = {
   UART: 'UART (TTL)', RS232: 'RS-232', RS485: 'RS-485 / RS-422', DMX512: 'DMX512', I2C: 'I²C', SPI: 'SPI', LIN: 'LIN', CAN: 'CAN / CAN FD',
 };
@@ -16,7 +16,7 @@ const PROTOCOL_LABEL: Record<DecProtocol, string> = {
 export const RS422_HINT = 'RS-422 = differential like RS-485; one pair per direction';
 export type DecChoice = DecProtocol | 'RS422';
 type Choice = { id: DecChoice; label: string };
-export const DEC_CHOICES: readonly Choice[] = DEC_PROTOCOLS.flatMap((p): Choice[] =>
+export const DEC_CHOICES: readonly Choice[] = SETUP_PROTOCOLS.flatMap((p): Choice[] =>
   p === 'RS485' ? [{ id: p, label: 'RS-485' }, { id: 'RS422', label: 'RS-422' }] : [{ id: p, label: PROTOCOL_LABEL[p] }]);
 // The decoder protocol a choice runs on.
 export const choiceProtocol = (c: DecChoice): DecProtocol => (c === 'RS422' ? 'RS485' : c);
@@ -55,7 +55,7 @@ type FieldKey = Exclude<keyof DecSettings, 'protocol' | 'on'>;
 export type DecEdits = Partial<DecSettings>;
 
 // The firmware's defaults (the decoder starts off, with no protocol).
-export const DEC_DEFAULTS: DecSettings = {
+export const SETUP_DEFAULTS: DecSettings = {
   protocol: null, on: false,
   baud: 115200, bits: 8, parity: 'NONE', stop: 1, uartOrder: 'LSBF', uartPolarity: 'NORM', channel: 'CHAN1', rs232Thr: 0,
   rs485Source: 'DIFF', rs485Polarity: 'NORM', rs485Thr: 0, i2cSda: 'CHAN1',
@@ -69,9 +69,9 @@ export const DEC_DEFAULTS: DecSettings = {
 // one of those (the firmware refuses one between two steps with -222).
 type Kind = 'choice' | 'int' | 'volt' | 'stop' | 'pct' | 'sec';
 const SCALE: Record<Kind, number> = { choice: 1, int: 1, volt: 1e3, stop: 2, pct: 10, sec: 1e9 };
-export type DecField = { key: FieldKey; header: string; label: string; kind: Kind; tokens?: readonly string[]; low: number; high: number };
+export type SetupField = { key: FieldKey; header: string; label: string; kind: Kind; tokens?: readonly string[]; low: number; high: number };
 const BAUD = { low: 50, high: 20_000_000 }, MV = 400;
-const f = (key: FieldKey, header: string, label: string, kind: Kind, low = 0, high = 0, tokens?: readonly string[]): DecField =>
+const f = (key: FieldKey, header: string, label: string, kind: Kind, low = 0, high = 0, tokens?: readonly string[]): SetupField =>
   ({ key, header, label, kind, low, high, ...(tokens ? { tokens } : {}) });
 const choice = (key: FieldKey, header: string, label: string, tokens: readonly string[]) => f(key, header, label, 'choice', 0, tokens.length - 1, tokens);
 
@@ -117,7 +117,7 @@ const SINGLE = [F.thr1, F.thr2];
 const HYST = [F.hystMode, F.hyst];
 const FRAMING = [F.baud, F.bits, F.parity, F.stop, F.uartOrder];
 const RS485 = [F.rs485Source, F.rs485Polarity, F.rs485Thr];
-export const FIELDS: Record<DecProtocol, readonly DecField[]> = {
+export const FIELDS: Record<DecProtocol, readonly SetupField[]> = {
   UART: [...SINGLE, ...HYST, ...FRAMING, F.uartPolarity, F.uartSource],
   RS232: [...HYST, ...FRAMING, F.uartSource, F.rs232Thr],
   RS485: [...SINGLE, ...HYST, ...FRAMING, ...RS485],
@@ -130,13 +130,13 @@ export const FIELDS: Record<DecProtocol, readonly DecField[]> = {
 
 // The fields the setup form shows: the band only in manual hysteresis, the SPI pause or start point
 // only for the word start that uses it. Hidden ones are still kept and sent when changed.
-export function shownFields(s: DecSettings): readonly DecField[] {
+export function shownFields(s: DecSettings): readonly SetupField[] {
   if (!s.protocol) return [];
   return FIELDS[s.protocol].filter((x) => !(x.key === 'hyst' && s.hystMode === 'AUTO') && !(x.key === 'spiPause' && s.spiWord === 'MAN') && !(x.key === 'spiPoint' && s.spiWord === 'PAUS'));
 }
 
 // A value as the form shows it: times in µs, volts to the mV.
-export function fieldText(x: DecField, v: string | number): string {
+export function fieldText(x: SetupField, v: string | number): string {
   if (x.kind === 'sec') return `${trim(((v as number) * 1e6).toFixed(3))} us`;
   return x.kind === 'choice' ? String(v) : argText(x, v);
 }
@@ -154,7 +154,7 @@ export const choiceEdits = (c: DecChoice): DecEdits =>
   c === 'RS422' ? { protocol: 'RS485', on: true, rs485Source: 'DIFF', rs485Thr: 0 } : { protocol: c, on: true };
 const frame = (baud: number, parity: DecSettings['parity']): DecEdits => ({ baud, bits: 8, parity, stop: 1, uartOrder: 'LSBF' });
 const pelco = (baud: number): Preset => ({ id: `pelcod-${baud}`, label: `Pelco-D ${baud} 8N1`, protocol: 'RS485', values: { ...RS485_DIFF, ...frame(baud, 'NONE') } });
-export const PRESETS: readonly Preset[] = [
+export const SETUP_PRESETS: readonly Preset[] = [
   { id: 'sony9', label: 'Sony 9-pin (RS-422, 38400 8O1)', protocol: 'RS485', values: { ...RS485_DIFF, ...frame(38400, 'ODD') }, rs422: true },
   { id: 'visca', label: 'VISCA (RS-232, 9600 8N1)', protocol: 'RS232', values: frame(9600, 'NONE') },
   pelco(2400), pelco(4800), pelco(9600),
@@ -173,7 +173,7 @@ export const presetEdits = (p: Preset): DecEdits => ({ ...p.values, protocol: p.
 // 2400, 4800 or 9600: the one matching the line's rate, else its standard 2400.
 export function presetForProtocol(id: string, baud?: number): Preset | null {
   const key = id === 'pelcod' ? `pelcod-${[2400, 4800, 9600].includes(baud ?? 0) ? baud : 2400}` : id === 'tsl' ? 'tsl31' : id;
-  return PRESETS.find((p) => p.id === key) ?? null;
+  return SETUP_PRESETS.find((p) => p.id === key) ?? null;
 }
 
 // ---------------------------------------------------------------- commands
@@ -185,7 +185,7 @@ const trim = (x: string) => x.replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
 
 // A value as the command's argument: volts and percent in decimal, times in ns with their unit (never
 // in exponent notation), stop bits as 1/1.5/2.
-export function argText(field: DecField, v: string | number): string {
+export function argText(field: SetupField, v: string | number): string {
   if (field.kind === 'choice') return String(v);
   const n = v as number;
   if (field.kind === 'volt') return trim((whole(n, 'volt') / 1e3).toFixed(3));
@@ -197,8 +197,8 @@ export function argText(field: DecField, v: string | number): string {
   return String(whole(n, 'int'));
 }
 
-const fieldLine = (field: DecField, s: DecSettings) => `${field.header} ${argText(field, s[field.key])}`;
-const differs = (field: DecField, a: DecSettings, b: DecSettings) =>
+const fieldLine = (field: SetupField, s: DecSettings) => `${field.header} ${argText(field, s[field.key])}`;
+const differs = (field: SetupField, a: DecSettings, b: DecSettings) =>
   field.kind === 'choice' ? a[field.key] !== b[field.key] : whole(a[field.key] as number, field.kind) !== whole(b[field.key] as number, field.kind);
 
 // The DEC: lines that take the decoder from prev to next: only the fields next's protocol uses that
@@ -236,7 +236,7 @@ export function validateSetup(s: DecSettings): string[] {
   return out;
 }
 
-function rangeText(x: DecField): string {
+function rangeText(x: SetupField): string {
   if (x.kind === 'stop') return '1, 1.5 or 2';
   if (x.kind === 'sec') return '1 ns to 100 ms in 1 ns steps';
   const step = { int: 'whole numbers', volt: '1 mV steps', pct: '0.1 % steps' }[x.kind as 'int' | 'volt' | 'pct'];
@@ -245,7 +245,7 @@ function rangeText(x: DecField): string {
 
 // A typed value in the field's display unit: counts take k/M/G (38.4k), volts V/mV, times s/ms/us/ns,
 // percent an optional %. Null when it is no number.
-export function parseFieldInput(x: DecField, text: string): number | null {
+export function parseFieldInput(x: SetupField, text: string): number | null {
   // parseSI strips a unit the text ends with: '' would match every text, so counts get one no text has.
   const unit = { int: '\0', volt: 'V', pct: '%', sec: 's', stop: '\0', choice: '\0' }[x.kind];
   const v = parseSI(text, unit);
@@ -258,15 +258,15 @@ export function parseFieldInput(x: DecField, text: string): number | null {
 export const setupQueries = (p: DecProtocol | null) => ['DEC:STAT?', 'DEC:PROT?', ...(p ? FIELDS[p].map((x) => `${x.header}?`) : [])];
 
 // One reply in the field's display unit; null for NAN or anything else the field cannot hold.
-function parseValue(x: DecField, reply: string): string | number | null {
+function parseValue(x: SetupField, reply: string): string | number | null {
   const r = reply.trim().toUpperCase();
   if (x.kind === 'choice') return x.tokens!.includes(r) ? r : null;
   const n = Number(r);
   return r === '' || !Number.isFinite(n) ? null : n;
 }
 
-const ALL_FIELDS: readonly DecField[] = Object.values(F);
-const isProtocol = (r: string): r is DecProtocol => (DEC_PROTOCOLS as readonly string[]).includes(r);
+const ALL_FIELDS: readonly SetupField[] = Object.values(F);
+const isProtocol = (r: string): r is DecProtocol => (SETUP_PROTOCOLS as readonly string[]).includes(r);
 // DEC:PROT?'s answer as a protocol; null for OFF or NAN.
 export const asProtocol = (reply: string): DecProtocol | null => { const r = reply.trim().toUpperCase(); return isProtocol(r) ? r : null; };
 
@@ -337,7 +337,7 @@ export const SETUP_ARGS = Object.keys(ARG_ROUTES);
 // The protocol the arguments name: CANFD is the CAN decoder, RS422 the RS-485 one on CH1 − CH2; a preset
 // gives its own, and both must agree.
 function argProtocol(a: Args): { protocol?: DecProtocol; preset: Preset | null } | { error: string } {
-  const preset = a.preset === undefined ? null : PRESETS.find((p) => p.id === a.preset) ?? null;
+  const preset = a.preset === undefined ? null : SETUP_PRESETS.find((p) => p.id === a.preset) ?? null;
   if (a.preset !== undefined && !preset) return { error: `unknown preset ${String(a.preset)}` };
   const named = a.protocol === 'CANFD' ? 'CAN' : a.protocol === 'RS422' ? 'RS485' : (a.protocol as DecProtocol | undefined);
   if (preset && named && named !== preset.protocol) return { error: `preset ${preset.id} is for ${preset.protocol}, not ${String(a.protocol)}` };

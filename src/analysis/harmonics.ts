@@ -13,7 +13,7 @@ const lobeBins = (win: FftWindow) => LOBE[win] + 1;
 
 // Below this the fundamental's lobe runs into the DC leftover: no table at all.
 export const minPeriods = (win: FftWindow) => 2 * lobeBins(win);
-// Under 10 periods the lobes of neighbouring harmonics start to share bins.
+// Under 10 periods the lobes of neighbouring harmonicTable start to share bins.
 const FEW_PERIODS = 10;
 // An 8-bit ADC's ideal SINAD is 6.02·8 + 1.76 = 49.9 dB, 8 bits ENOB; the scope's front end and the
 // ADC's own errors cost about one bit, so a reading above 7 measures the scope, not the signal.
@@ -22,8 +22,8 @@ const ADC_ENOB = 7;
 type HarmonicNote = 'few-periods' | 'clipped' | 'aliased' | 'adc-floor';
 // What each note tells the person at the scope (the Analyses panel and the agent's analyses tool).
 export const HARMONIC_NOTE: Record<HarmonicNote, string> = {
-  'few-periods': 'Fewer than 10 periods in the record: neighbouring harmonics share bins. Use a slower timebase.',
-  clipped: 'Signal clipped: the clipping itself makes harmonics. Raise volts/div.',
+  'few-periods': 'Fewer than 10 periods in the record: neighbouring harmonicTable share bins. Use a slower timebase.',
+  clipped: 'Signal clipped: the clipping itself makes harmonicTable. Raise volts/div.',
   aliased: 'Harmonics above half the sample rate are left out. Use a faster timebase to see them.',
   'adc-floor': 'ENOB above 7 bits measures the scope, not the signal: an ideal 8-bit ADC reaches 49.9 dB SINAD.',
 };
@@ -80,7 +80,7 @@ function harmonicRows(s: Spectrum, win: FftWindow, f0: Lobe, n: number, m: numbe
 }
 
 // null when the record holds no sine to measure: nothing above the noise, or under minPeriods(win).
-export function harmonics(f: Frame, win: FftWindow = 'BLACK', n = 10): Harmonics | null {
+export function harmonicTable(f: Frame, win: FftWindow = 'BLACK', n = 10): Harmonics | null {
   const s = spectrumOf(f, win), pk = findPeak(s, 0, win);
   const pad = s.resHz / s.binHz, m = lobeBins(win) * pad, periods = pk.hz / s.resHz;
   if (!(pk.amp > 0) || periods < minPeriods(win)) return null;

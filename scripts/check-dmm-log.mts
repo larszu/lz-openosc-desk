@@ -1,15 +1,15 @@
 // Self-check for DMM recording and the logging trigger against a fake meter the test turns.
 // Run: `npm run check`.
-import assert from 'node:assert/strict';
+import { assert, passed } from './assert.mts';
 import { sleep } from '../src/link.ts';
 import { link, runLoop, stopLoop } from '../src/io/core.ts';
 import { setMode } from '../src/io/index.ts'; // also: the store → SCPI subscription
 import { dmmRec, logMatches, setTrig, startDmmLog, stopDmmLog } from '../src/dmmlog.ts';
 import { clearDmmData, dmmLoop } from '../src/io/dmm.ts';
 import { REC_MAX } from '../src/recording.ts';
-import { emptyStats } from '../src/dsp.ts';
+import { emptyStats } from '../src/stats.ts';
 import { NO_TRIG, useDev } from '../src/store.ts';
-import { check, dmmCsv, fakePort, freshDmm, IDN, lastValue, passed, recValues, until } from './fake-device.mts';
+import { dmmCsv, fakePort, freshDmm, IDN, lastValue, recValues, until } from './fake-device.mts';
 
 // A fake meter the test turns: function, ranges and reading. `seq` stands still while `held`.
 function fakeMeter() {
@@ -134,7 +134,6 @@ const nulls = () => recValues().filter(Number.isNaN).length;
 
   await stopLoop();
   await link.close();
-  check(23);
 }
 
 // --- the generator view keeps the meter profile: logging goes on there, each reading once, no break
@@ -177,7 +176,6 @@ const nulls = () => recValues().filter(Number.isNaN).length;
   await link.close();
   useDev.setState({ link: 'disconnected', mode: 'scope', profile: 'DS1052' });
   await freshDmm();
-  check(3);
 }
 
 // --- the reading limit: logging stops at REC_MAX with the data kept, and starts again only after Clear
@@ -199,7 +197,6 @@ const nulls = () => recValues().filter(Number.isNaN).length;
   await stopLoop();
   await link.close();
   await freshDmm();
-  check(4);
 }
 
 // --- a saved recording on offer is never overwritten: Start is refused until Restore or Discard.
@@ -214,7 +211,6 @@ const nulls = () => recValues().filter(Number.isNaN).length;
   startDmmLog();
   assert.equal(dmmState().logging, true, 'and works once it is gone');
   await freshDmm();
-  check(3);
 }
 
 // --- the logging trigger: a start condition arms, a stop condition ends any run, Repeat re-arms only
@@ -342,7 +338,6 @@ const nulls = () => recValues().filter(Number.isNaN).length;
   await stopLoop();
   await link.close();
   await idle();
-  check(21);
 }
 
 passed('check-dmm-log');

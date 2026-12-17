@@ -1,68 +1,71 @@
 // The scope trigger panel: Edge and the qualified types (Pulse width, Runt, Rise/fall time, FW.qualTrig).
-import { decidesHigh, FW, fwHas, isBand, TRIG_TIME, TRIG_TYPES, vdiv, type TrigType, type TrigWhen } from '../device';
+import { decidesHigh, FW, fwHas, isBand, TRIG_TIME, TRIG_TYPES, type TrigType, type TrigWhen } from '../device';
 import { fmtTime, fmtVolt, parseSI } from '../format';
-import { extent } from '../dsp';
+import { extent } from '../frame';
 import * as io from '../io';
 import { useDev, type ScopeTrig, type State } from '../store';
 import { Btn, CH_COLOR, Row, Seg, SiField, Slider, Toggle } from '../ui';
+import { N_, t } from '../i18n';
+import { bandLevel, levelRange } from './plotHandles';
 
 type Scope = State['scope'];
 type SetScope = (p: Partial<Scope>) => void;
 const SWEEPS = [{ id: 'AUTO', label: 'Auto' }, { id: 'NORM', label: 'Normal' }, { id: 'SING', label: 'Single' }] as const;
-const WHEN_LABEL: Record<TrigWhen, string> = { ANY: 'Any', LESS: '< max', GRE: '> min', INS: 'Inside', OUTS: 'Outside' };
+const WHEN_LABEL: Record<TrigWhen, string> = { ANY: N_('Any'), LESS: N_('< max'), GRE: N_('> min'), INS: N_('Inside'), OUTS: N_('Outside') };
 
 // One line for the top bar, the Trigger section and the PNG: "Runt ↑ CH1 1 V–2 V", "Pulse ↑ <50 µs CH1 2 V".
-export function trigText(t: ScopeTrig): string {
-  if (t.type === 'VID') return `Video CH${t.src}`; // its settings live on the meter only
-  const name = t.type === 'SLOP' ? (t.slope === 'POS' ? 'Rise' : 'Fall') : t.type === 'EDGE' ? '' : TRIG_TYPES.find((x) => x.id === t.type)?.label;
-  const arrow = t.type === 'SLOP' ? '' : t.slope === 'POS' ? '↑' : '↓';
-  const level = isBand(t.type) ? `${fmtVolt(t.lvLow)}–${fmtVolt(t.lvHigh)}` : fmtVolt(t.level);
-  return [name, arrow, t.type === 'EDGE' ? '' : condText(t), `CH${t.src}`, level].filter(Boolean).join(' ');
+export function trigText(tg: ScopeTrig): string {
+  if (tg.type === 'VID') return t('Video CH{n}', { n: tg.src }); // its settings live on the meter only
+  const found = TRIG_TYPES.find((x) => x.id === tg.type)?.label;
+  const name = tg.type === 'SLOP' ? (tg.slope === 'POS' ? t('Rise') : t('Fall')) : tg.type === 'EDGE' ? '' : found && t(found);
+  const arrow = tg.type === 'SLOP' ? '' : tg.slope === 'POS' ? '↑' : '↓';
+  const level = isBand(tg.type) ? `${fmtVolt(tg.lvLow)}–${fmtVolt(tg.lvHigh)}` : fmtVolt(tg.level);
+  return [name, arrow, tg.type === 'EDGE' ? '' : condText(tg), `CH${tg.src}`, level].filter(Boolean).join(' ');
 }
 
-function condText(t: ScopeTrig): string {
+function condText(tg: ScopeTrig): string {
   // The firmware orders a window's limits itself (measured 0.21.19), so show them ordered too.
-  const lo = fmtTime(Math.min(t.tLow, t.tUpp)), hi = fmtTime(Math.max(t.tLow, t.tUpp));
-  return { ANY: '', LESS: `<${fmtTime(t.tUpp)}`, GRE: `>${fmtTime(t.tLow)}`, INS: `in ${lo}–${hi}`, OUTS: `out ${lo}–${hi}` }[t.when];
+  const lo = fmtTime(Math.min(tg.tLow, tg.tUpp)), hi = fmtTime(Math.max(tg.tLow, tg.tUpp));
+  return { ANY: '', LESS: `<${fmtTime(tg.tUpp)}`, GRE: `>${fmtTime(tg.tLow)}`, INS: t('in {lo}–{hi}', { lo, hi }), OUTS: t('out {lo}–{hi}', { lo, hi }) }[tg.when];
 }
 
 function polarity(type: TrigType) {
-  if (type === 'PULS' || type === 'RUNT') return { label: 'Polarity', pos: '⊓ Positive', neg: '⊔ Negative' };
-  if (type === 'SLOP') return { label: 'Transition', pos: '↑ Rise', neg: '↓ Fall' };
-  return { label: 'Slope', pos: '↑ Rising', neg: '↓ Falling' };
+  if (type === 'PULS' || type === 'RUNT') return { label: t('Polarity'), pos: t('⊓ Positive'), neg: t('⊔ Negative') };
+  if (type === 'SLOP') return { label: t('Transition'), pos: t('↑ Rise'), neg: t('↓ Fall') };
+  return { label: t('Slope'), pos: t('↑ Rising'), neg: t('↓ Falling') };
 }
 
 export function TriggerBody({ s, set, say }: { s: Scope; set: SetScope; say: (m: string) => void }) {
   const qual = useDev((st) => fwHas(st.idn?.fw, 'qualTrig'));
-  const t = s.trig, band = isBand(t.type), pol = polarity(t.type), video = t.type === 'VID';
-  const setT = (p: Partial<ScopeTrig>) => set({ trig: { ...t, ...p } });
-  const need = qual ? undefined : `Needs OpenOSC ${FW.qualTrig} or newer`;
+  const tg = s.trig, band = isBand(tg.type), pol = polarity(tg.type), video = tg.type === 'VID';
+  const setT = (p: Partial<ScopeTrig>) => set({ trig: { ...tg, ...p } });
+  const need = qual ? undefined : t('Needs OpenOSC {fw} or newer', { fw: FW.qualTrig });
   // TIM:OFFS and TRIG:POS set the same firmware value (the trigger position), so both go to centre.
-  const center = () => set({ hoff: 0, trig: { ...t, pos: 50 } });
+  const center = () => set({ hoff: 0, trig: { ...tg, pos: 50 } });
   return (
     <div className="space-y-3">
-      <Row label="Type">
-        <Seg size="xs" value={t.type} onChange={(type) => setT({ type })}
+      <Row label={t('Type')}>
+        <Seg size="xs" value={tg.type} onChange={(type) => setT({ type })}
           options={[
-            ...TRIG_TYPES.map((o) => ({ ...o, disabled: o.id !== 'EDGE' && !qual, title: o.id === 'EDGE' ? undefined : need })),
-            ...(video ? [{ id: 'VID' as const, label: 'Video', disabled: true, title: 'Set on the meter: standard, sync and line are changed there' }] : []),
+            ...TRIG_TYPES.map((o) => ({ ...o, label: t(o.label), disabled: o.id !== 'EDGE' && !qual, title: o.id === 'EDGE' ? undefined : need })),
+            ...(video ? [{ id: 'VID' as const, label: t('Video'), disabled: true, title: t('Set on the meter: standard, sync and line are changed there') }] : []),
           ]} />
       </Row>
       {!video && (
         <Row label={pol.label}>
-          <Seg size="xs" value={t.slope} options={[{ id: 'POS', label: pol.pos }, { id: 'NEG', label: pol.neg }]} onChange={(slope) => setT({ slope })} />
+          <Seg size="xs" value={tg.slope} options={[{ id: 'POS', label: pol.pos }, { id: 'NEG', label: pol.neg }]} onChange={(slope) => setT({ slope })} />
         </Row>
       )}
-      <Row label="Sweep">
-        <Seg size="xs" value={s.sweep} options={[...SWEEPS]} onChange={(sweep) => (sweep === 'SING' ? void io.scopeSingle() : set({ sweep }))} />
+      <Row label={t('Sweep')}>
+        <Seg size="xs" value={s.sweep} options={SWEEPS.map((o) => ({ ...o, label: t(o.label) }))} onChange={(sweep) => (sweep === 'SING' ? void io.scopeSingle() : set({ sweep }))} />
       </Row>
-      {!video && (band ? <BandLevels s={s} setT={setT} /> : <LevelSlider s={s} v={t.level} label="Level" onChange={(level) => setT({ level })} />)}
-      {t.type !== 'EDGE' && !video && <TimeCondition t={t} setT={setT} say={say} />}
-      <Slider label="Position" value={t.pos} min={0} max={100} step={0.5} show={`${t.pos.toFixed(1)} %`} onChange={(pos) => setT({ pos })} />
-      <Toggle label="Noise reject" on={t.nrej} onChange={(nrej) => setT({ nrej })} />
+      {!video && (band ? <BandLevels s={s} setT={setT} /> : <LevelSlider s={s} v={tg.level} label={t('Level')} onChange={(level) => setT({ level })} />)}
+      {tg.type !== 'EDGE' && !video && <TimeCondition tg={tg} setT={setT} say={say} />}
+      <Slider label={t('Position')} value={tg.pos} min={0} max={100} step={0.5} show={`${tg.pos.toFixed(1)} %`} onChange={(pos) => setT({ pos })} />
+      <Toggle label={t('Noise reject')} on={tg.nrej} onChange={(nrej) => setT({ nrej })} />
       <div className="flex gap-2">
         {!band && !video && <Trigger50 s={s} set={set} say={say} />}
-        <Btn className="flex-1" title="Trigger mark to the middle of the screen (pretrigger 50 %)" onClick={center}>Center trigger</Btn>
+        <Btn className="flex-1" title={t('Trigger mark to the middle of the screen (pretrigger 50 %)')} onClick={center}>{t('Center trigger')}</Btn>
       </div>
     </div>
   );
@@ -72,60 +75,57 @@ export function TriggerBody({ s, set, say }: { s: Scope; set: SetScope; say: (m:
 function Trigger50({ s, set, say }: { s: Scope; set: SetScope; say: (m: string) => void }) {
   const go = () => {
     const f = io.scopeData.frames.find((fr) => fr.ch === s.trig.src - 1);
-    if (!f) return say('No frame from the trigger channel yet');
+    if (!f) return say(t('No frame from the trigger channel yet'));
     const lo = extent(f.lo ?? f.volts).mn, hi = extent(f.hi ?? f.volts).mx;
     set({ hoff: 0, trig: { ...s.trig, level: +((lo + hi) / 2).toPrecision(4), pos: 50 } });
   };
-  return <Btn className="flex-1" title="Level to the signal midpoint, pretrigger 50 %" onClick={go}>Trigger 50 %</Btn>;
+  return <Btn className="flex-1" title={t('Level to the signal midpoint, pretrigger 50 %')} onClick={go}>{t('Trigger 50 %')}</Btn>;
 }
 
-// A trigger level: the meter accepts the trigger channel's screen, ±4 div around its offset (8-bit codes).
 function LevelSlider({ s, v, label, onChange }: { s: Scope; v: number; label: string; onChange: (v: number) => void }) {
-  const src = s.ch[s.trig.src - 1], vd = vdiv(src);
   return (
-    <Slider label={label} value={v} min={(-4 - src.offsetDiv) * vd} max={(4 - src.offsetDiv) * vd} step={vd / 25}
+    <Slider label={label} value={v} {...levelRange(s)}
       show={fmtVolt(v)} color={CH_COLOR[s.trig.src - 1]} onChange={onChange} />
   );
 }
 
-// Runt and Rise/fall: low stays one slider step below high (the meter takes equal levels; its docs say
-// keep them distinct). The deciding level is named.
+// Runt and Rise/fall: the deciding level is named.
 function BandLevels({ s, setT }: { s: Scope; setT: (p: Partial<ScopeTrig>) => void }) {
-  const t = s.trig, gap = vdiv(s.ch[t.src - 1]) / 25, high = decidesHigh(t);
+  const trig = s.trig, high = decidesHigh(trig);
   return (
     <>
-      <LevelSlider s={s} v={t.lvHigh} label={high ? 'High level (trigger)' : 'High level'} onChange={(v) => setT({ lvHigh: Math.max(v, t.lvLow + gap) })} />
-      <LevelSlider s={s} v={t.lvLow} label={high ? 'Low level' : 'Low level (trigger)'} onChange={(v) => setT({ lvLow: Math.min(v, t.lvHigh - gap) })} />
+      <LevelSlider s={s} v={trig.lvHigh} label={high ? t('High level (trigger)') : t('High level')} onChange={(v) => setT({ lvHigh: bandLevel(s, 'lvHigh', v) })} />
+      <LevelSlider s={s} v={trig.lvLow} label={high ? t('Low level') : t('Low level (trigger)')} onChange={(v) => setT({ lvLow: bandLevel(s, 'lvLow', v) })} />
     </>
   );
 }
 
-function TimeCondition({ t, setT, say }: { t: ScopeTrig; setT: (p: Partial<ScopeTrig>) => void; say: (m: string) => void }) {
+function TimeCondition({ tg, setT, say }: { tg: ScopeTrig; setT: (p: Partial<ScopeTrig>) => void; say: (m: string) => void }) {
   const srate = useDev((st) => st.scopeStatus.srate);
   // Any is the Runt's; shown for another type only when the meter reports it (it accepts it for Pulse).
-  const whens = (Object.keys(WHEN_LABEL) as TrigWhen[]).filter((w) => w !== 'ANY' || t.type === 'RUNT' || t.when === 'ANY');
-  const lower = t.when === 'GRE' || t.when === 'INS' || t.when === 'OUTS';
-  const upper = t.when === 'LESS' || t.when === 'INS' || t.when === 'OUTS';
+  const whens = (Object.keys(WHEN_LABEL) as TrigWhen[]).filter((w) => w !== 'ANY' || tg.type === 'RUNT' || tg.when === 'ANY');
+  const lower = tg.when === 'GRE' || tg.when === 'INS' || tg.when === 'OUTS';
+  const upper = tg.when === 'LESS' || tg.when === 'INS' || tg.when === 'OUTS';
   // The firmware takes 1 ns … 1 s, but counts whole samples and needs the pulse inside the record
   // (docs/SCOPE_TRIGGERS.md): at the current rate, under one sample or over the record never qualifies.
   const commit = (key: 'tLow' | 'tUpp') => (text: string) => {
     const v = parseSI(text, 's');
     const { srate } = useDev.getState().scopeStatus, record = useDev.getState().scope.mdepth / srate;
     const known = Number.isFinite(srate) && srate > 0;
-    if (v === null || v < TRIG_TIME.min || v > TRIG_TIME.max) say(`"${text.trim()}" is not a time from 1 ns to 1 s: try 50us, 1.2 ms or 2e-6.`);
-    else if (known && v < 1 / srate) say(`${fmtTime(v)} is under one sample (${fmtTime(1 / srate)}) at this rate: pick a shorter Time/div first.`);
-    else if (known && v > record) say(`${fmtTime(v)} is longer than the record (${fmtTime(record)}): pick a longer Time/div first.`);
+    if (v === null || v < TRIG_TIME.min || v > TRIG_TIME.max) say(t('"{text}" is not a time from 1 ns to 1 s: try 50us, 1.2 ms or 2e-6.', { text: text.trim() }));
+    else if (known && v < 1 / srate) say(t('{time} is under one sample ({sample}) at this rate: pick a shorter Time/div first.', { time: fmtTime(v), sample: fmtTime(1 / srate) }));
+    else if (known && v > record) say(t('{time} is longer than the record ({record}): pick a longer Time/div first.', { time: fmtTime(v), record: fmtTime(record) }));
     else setT({ [key]: v });
   };
   return (
     <div className="space-y-2">
-      <Row label="Condition">
-        <Seg size="xs" value={t.when} options={whens.map((id) => ({ id, label: WHEN_LABEL[id] }))} onChange={(when) => setT({ when })} />
+      <Row label={t('Condition')}>
+        <Seg size="xs" value={tg.when} options={whens.map((id) => ({ id, label: t(WHEN_LABEL[id]) }))} onChange={(when) => setT({ when })} />
       </Row>
-      {lower && <TimeField label={t.when === 'GRE' ? 'Longer than' : 'Min'} v={t.tLow} onCommit={commit('tLow')} />}
-      {upper && <TimeField label={t.when === 'LESS' ? 'Shorter than' : 'Max'} v={t.tUpp} onCommit={commit('tUpp')} />}
+      {lower && <TimeField label={tg.when === 'GRE' ? t('Longer than') : t('Min')} v={tg.tLow} onCommit={commit('tLow')} />}
+      {upper && <TimeField label={tg.when === 'LESS' ? t('Shorter than') : t('Max')} v={tg.tUpp} onCommit={commit('tUpp')} />}
       {(lower || upper) && Number.isFinite(srate) && srate > 0 && (
-        <p className="text-[11px] text-muted">Resolution ≈ {fmtTime(1 / srate)} (one sample at the current rate)</p>
+        <p className="text-[11px] text-muted">{t('Resolution ≈ {res} (one sample at the current rate)', { res: fmtTime(1 / srate) })}</p>
       )}
     </div>
   );

@@ -45,3 +45,52 @@ export const axis = () => {
   const c = colors(), line = { stroke: c.chartGrid, width: 1 };
   return { stroke: c.muted, grid: line, ticks: line, font: '11px "Geist Mono Variable", monospace' };
 };
+
+// Vertical lines across the plot area at x values, labelled: dotted on the top row, solid (cursors, larger) on
+// the second. Canvas pixels throughout (valToPos with `true`, bbox, pxRatio).
+export type Mark = { x: number | null | undefined; label: string; solid?: boolean };
+export function drawMarks(u: uPlot, marks: Mark[]) {
+  const { ctx, bbox } = u, px = uPlot.pxRatio, right = bbox.left + bbox.width;
+  ctx.save();
+  ctx.textAlign = 'left'; // uPlot leaves the last axis' alignment (right for a left axis)
+  ctx.textBaseline = 'alphabetic';
+  ctx.lineWidth = px;
+  for (const m of marks) {
+    if (m.x == null) continue;
+    ctx.font = m.solid ? `600 ${12 * px}px "Geist Mono Variable", monospace` : `${10 * px}px "Geist Mono Variable", monospace`;
+    const x = Math.round(u.valToPos(m.x, 'x', true)), w = ctx.measureText(m.label).width;
+    if (x < bbox.left || x > right) continue;
+    ctx.strokeStyle = ctx.fillStyle = m.solid ? colors().accent : colors().muted;
+    ctx.setLineDash(m.solid ? [] : [2 * px, 3 * px]);
+    ctx.beginPath();
+    ctx.moveTo(x, bbox.top);
+    ctx.lineTo(x, bbox.top + bbox.height);
+    ctx.stroke();
+    ctx.fillText(m.label, x + 3 * px + w > right ? x - 3 * px - w : x + 3 * px, bbox.top + (m.solid ? 28 : 12) * px);
+  }
+  ctx.restore();
+}
+
+// Two cursor lines A and B on uPlot's overlay: a press grabs the nearer one (`xOf`: its x in CSS pixels),
+// a drag `place`s it at the pointer. Listeners go with the overlay when uPlot is destroyed.
+export type Pair = { drag: 'a' | 'b' | null };
+export function bindPair(u: uPlot, cur: Pair, xOf: (k: 'a' | 'b') => number, place: (k: 'a' | 'b', x: number) => void, moved: () => void) {
+  const el = u.over;
+  const move = (e: PointerEvent) => {
+    if (!cur.drag) return;
+    place(cur.drag, e.offsetX);
+    u.redraw(false);
+    moved();
+  };
+  const end = () => { cur.drag = null; };
+  el.style.touchAction = 'none';
+  el.addEventListener('pointerdown', (e) => {
+    if (!u.data[0].length) return;
+    cur.drag = Math.abs(xOf('a') - e.offsetX) <= Math.abs(xOf('b') - e.offsetX) ? 'a' : 'b';
+    el.setPointerCapture(e.pointerId);
+    move(e);
+  });
+  el.addEventListener('pointermove', move);
+  el.addEventListener('pointerup', end);
+  el.addEventListener('pointercancel', end);
+}

@@ -5,7 +5,8 @@
 import type { Model } from '../device';
 
 // image_board_id in the firmware's config/boards/*.json: "70" "3S" / "6S" as little-endian ASCII.
-export const BOARD_IDS: Record<Model, number> = { ZT703S: 0x37303353, ZT706S: 0x37303653 };
+// The ZT702S has no entry: its board id is not known here, so no image is taken for it (nothing guessed).
+export const BOARD_IDS: Partial<Record<Model, number>> = { ZT703S: 0x37303353, ZT706S: 0x37303653 };
 
 const enc = new TextEncoder();
 

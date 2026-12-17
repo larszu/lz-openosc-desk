@@ -218,7 +218,7 @@ export function fftView(f: Frame, o: FftOpts) {
   if (samples < MIN_FFT_SAMPLES) return { error: fftNoteText('few', samples, samples) };
   const s = spectrumOf(f, o.win), spanHz = fftSpanHz(s, o.span), peak = findPeak(s, o.vdiv, o.win), { mn, mx } = extent(f.volts);
   const screen = f.screen ?? samples;
-  const ids = fftNotes({ samples, screen, clipped: clippedOf(f), swing: mx - mn, vdiv: o.vdiv, peak, spanHz });
+  const ids = fftNotes({ samples, screen, clipped: clippedOf(f), swing: mx - mn, vdiv: o.vdiv, peak, spanHz, wireless: false, thd: null });
   const sep = Math.max(1, Math.round((LOBE_RES * s.resHz) / s.binHz));
   return {
     channel: f.ch + 1, window: o.win, samples, sample_rate: round(1 / f.xinc), unit: 'dBV rms',

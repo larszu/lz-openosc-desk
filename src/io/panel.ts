@@ -18,7 +18,7 @@ export async function pressKey(key: PanelKeyId, long: boolean): Promise<boolean>
     const ok = (await ctl([...(scope ? ['WAV:SNAP'] : []), cmd, '*OPC?'], keyTimeout(ms, TIMEBASES[get().scope.tb] * 10 * 1000))) === null;
     // The key acted behind the app: read the device's settings back instead of trusting the store.
     rereadScope();
-    if (get().mode === 'gen') await readGen(true);
+    if (get().mode === 'gen') await readGen();
     return ok;
   };
   return scope ? withReadsPaused(send) : send();

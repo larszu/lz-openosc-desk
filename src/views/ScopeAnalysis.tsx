@@ -1,7 +1,7 @@
 import { clsx } from 'clsx';
 import { ChevronRight, FlaskConical } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { HARMONIC_NOTE, harmonics, minPeriods } from '../analysis/harmonics';
+import { HARMONIC_NOTE, harmonicTable, minPeriods } from '../analysis/harmonics';
 import { decodeLtc, LTC_NOTE } from '../analysis/ltc';
 import { ripple, RIPPLE_AC_HINT } from '../analysis/ripple';
 import { vdiv } from '../device';
@@ -87,7 +87,7 @@ function Notes({ items }: { items: string[] }) {
 }
 
 function HarmonicsTab({ f, win, setWin }: { f: Frame; win: FftWindow; setWin: (w: FftWindow) => void }) {
-  const h = useMemo(() => harmonics(f, win), [f, win]);
+  const h = useMemo(() => harmonicTable(f, win), [f, win]);
   return (
     <div className="space-y-3">
       <Row label="Window"><Select label="Window" value={win} options={FFT_WINDOWS.map((id) => ({ id, label: WINDOWS[id] }))} onChange={setWin} /></Row>

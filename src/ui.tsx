@@ -1,6 +1,9 @@
 import { clsx } from 'clsx';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
-import { Children, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { t } from './i18n';
+import { Children, useEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
+import { IMP_R } from './bodeMath';
+import { parseR } from './format';
 import { colors } from './theme';
 
 // For DOM styles; canvas code takes colors().ch.
@@ -33,6 +36,66 @@ export function SiField({ value, fmt, onCommit, label, inputRef, disabled, class
       className={className}
     />
   );
+}
+
+// A typed resistance (IMP_R range: Bode's series R, MATH ÷ R): apply(v) on a good one, else a note to show (Refusal).
+export function useOhms(apply: (v: number) => void) {
+  const [note, setNote] = useState<string | null>(null);
+  const commit = (text: string) => {
+    const v = parseR(text, IMP_R.min, IMP_R.max);
+    setNote(typeof v === 'string' ? v : null);
+    if (typeof v === 'number') apply(v);
+  };
+  return { note, commit };
+}
+
+// A canvas drawn by a rAF loop, never through React state: `tick` gives the values drawn (compared with ===) and the
+// draw; it runs only when one changed. Off: no loop.
+export function useChangedDraw(tick: () => { key: unknown[]; draw: () => void } | null, deps: unknown[], on = true) {
+  useEffect(() => {
+    if (!on) return;
+    let raf = 0, last: unknown[] = [];
+    const loop = () => {
+      raf = requestAnimationFrame(loop);
+      const t = tick();
+      if (!t || t.key.every((v, i) => v === last[i])) return;
+      last = t.key;
+      t.draw();
+    };
+    raf = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(raf);
+  }, [on, ...deps]); // deps: what tick closes over (refs); it reads the store itself
+}
+
+// Wall-clock seconds, re-rendering every second.
+export function useNow() {
+  const [t, setT] = useState(() => Date.now() / 1000);
+  useEffect(() => {
+    const id = setInterval(() => setT(Date.now() / 1000), 1000);
+    return () => clearInterval(id);
+  }, []);
+  return t;
+}
+
+// A short note: say(m) shows it for `ms`; hold(m) keeps it until the next say or hold(null).
+export function useToast() {
+  const [toast, hold] = useState<string | null>(null);
+  const say = (m: string, ms = 3000) => { hold(m); setTimeout(() => hold((prev) => (prev === m ? null : prev)), ms); };
+  return { toast, say, hold };
+}
+
+export const Refusal = ({ text, className = 'text-xs' }: { text: string | null; className?: string }) =>
+  text && <p role="alert" className={`${className} text-danger`}>{text}</p>;
+
+// The scope trace's and the FFT's canvas at its CSS size × dpr, cleared. Resizing reallocates the bitmap and resets
+// the context's state, so it happens only on a size change: callers set the state they use.
+export function fitCanvas(c: HTMLCanvasElement) {
+  const dpr = devicePixelRatio || 1;
+  const W = Math.round(c.clientWidth * dpr), H = Math.round(c.clientHeight * dpr);
+  if (c.width !== W || c.height !== H) { c.width = W; c.height = H; }
+  const g = c.getContext('2d')!;
+  g.clearRect(0, 0, W, H);
+  return { g, W, H, dpr };
 }
 
 // The division grid of the scope trace and the FFT: strokes the current path dotted.
@@ -70,11 +133,16 @@ export function M({ l, v, hint }: { l: string; v: string; hint?: string }) {
   );
 }
 
+// A view with a controls sidebar: two columns once `main` (App.tsx) has room. The sidebar stays in view
+// while the content scrolls, and scrolls on its own when taller than `main`.
+export const SPLIT = 'grid gap-4 @4xl/main:grid-cols-[1fr_300px]';
+export const SIDE = '@4xl/main:sticky @4xl/main:top-0 @4xl/main:max-h-[100cqh] @4xl/main:self-start @4xl/main:overflow-y-auto';
+
 export function Panel({ title, right, children, className }: { title?: ReactNode; right?: ReactNode; children: ReactNode; className?: string }) {
   return (
     <section className={clsx('rounded-lg border border-border bg-panel p-4', className)}>
       {(title || right) && (
-        <div className="mb-3 flex items-center justify-between gap-2">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm font-semibold text-fg">{title}</h2>
           {right}
         </div>
@@ -114,6 +182,27 @@ export function Seg<T extends string | number>({ value, options, onChange, size 
   );
 }
 
+// An xs Seg that turns into a Select where its toolbar (an @container/bar) is narrow.
+export function SegOrSelect<T extends string>({ label, value, options, onChange }: {
+  label: string; value: T; options: { id: T; label: string; title?: string; disabled?: boolean }[]; onChange: (v: T) => void;
+}) {
+  // A pointer pick gives the focus up: Space and the arrows are the scope's keys, and typingIn counts a select.
+  // A keyboard pick keeps it, to step on.
+  const byPointer = useRef(false);
+  const pick = (v: T) => {
+    onChange(v);
+    if (byPointer.current) (document.activeElement as HTMLElement).blur();
+  };
+  return (
+    <>
+      <Seg size="xs" className="@max-[58rem]/bar:hidden" value={value} options={options} onChange={onChange} />
+      <span className="hidden @max-[58rem]/bar:inline-flex" onPointerDown={() => { byPointer.current = true; }} onKeyDown={() => { byPointer.current = false; }}>
+        <Select label={label} value={value} options={options} onChange={pick} />
+      </span>
+    </>
+  );
+}
+
 export function Toggle({ on, onChange, label, disabled }: { on: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean }) {
   return (
     <label className={clsx('flex items-center justify-between gap-3 text-xs', disabled && 'opacity-40')}>
@@ -124,9 +213,12 @@ export function Toggle({ on, onChange, label, disabled }: { on: boolean; onChang
         aria-label={label}
         disabled={disabled}
         onClick={() => onChange(!on)}
-        className={clsx('relative h-5 w-9 shrink-0 rounded-full transition-colors', on ? 'bg-accent' : 'bg-surface border border-border')}
+        className="flex shrink-0 items-center"
       >
-        <span className={clsx('absolute top-0.5 h-4 w-4 rounded-full transition-all', on ? 'left-4.5 bg-knob' : 'left-0.5 bg-knob-off')} />
+        {/* The track is a child: on touch screens the button is 44px tall (index.css). */}
+        <span className={clsx('relative h-5 w-9 rounded-full border transition-colors', on ? 'border-transparent bg-accent' : 'border-border bg-surface')}>
+          <span className={clsx('absolute top-px h-4 w-4 rounded-full transition-all', on ? 'left-4.25 bg-knob' : 'left-px bg-knob-off')} />
+        </span>
       </button>
     </label>
   );
@@ -140,11 +232,11 @@ export function Stepper({ label, value, display, count, onChange, color }: {
     <div className="flex items-center justify-between gap-2 text-xs">
       <span className="text-muted">{label}</span>
       <div className="flex items-center rounded-md border border-border bg-canvas">
-        <button aria-label={`${label} down`} disabled={value <= 0} onClick={() => onChange(value - 1)} className="px-1.5 py-1 text-muted hover:text-fg disabled:opacity-30">
+        <button aria-label={t('{label} down', { label })} disabled={value <= 0} onClick={() => onChange(value - 1)} className="px-1.5 py-1 text-muted hover:text-fg disabled:opacity-30">
           <ChevronLeft size={13} />
         </button>
         <span className="min-w-19.5 text-center font-mono font-semibold tabular-nums" style={{ color }}>{display}</span>
-        <button aria-label={`${label} up`} disabled={value >= count - 1} onClick={() => onChange(value + 1)} className="px-1.5 py-1 text-muted hover:text-fg disabled:opacity-30">
+        <button aria-label={t('{label} up', { label })} disabled={value >= count - 1} onClick={() => onChange(value + 1)} className="px-1.5 py-1 text-muted hover:text-fg disabled:opacity-30">
           <ChevronRight size={13} />
         </button>
       </div>
@@ -162,7 +254,7 @@ export function Row({ label, children }: { label: string; children: ReactNode })
 }
 
 export function Select<T extends string | number>({ value, options, onChange, label }: {
-  value: T; options: { id: T; label: string }[]; onChange: (v: T) => void; label: string;
+  value: T; options: { id: T; label: string; disabled?: boolean }[]; onChange: (v: T) => void; label: string;
 }) {
   return (
     <select
@@ -171,14 +263,14 @@ export function Select<T extends string | number>({ value, options, onChange, la
       onChange={(e) => onChange(options.find((o) => String(o.id) === e.target.value)!.id)}
       className="rounded-md border border-border bg-canvas px-2 py-1 font-mono text-xs text-fg"
     >
-      {options.map((o) => <option key={String(o.id)} value={String(o.id)}>{o.label}</option>)}
+      {options.map((o) => <option key={String(o.id)} value={String(o.id)} disabled={o.disabled}>{o.label}</option>)}
     </select>
   );
 }
 
-export function Btn({ children, onClick, tone = 'neutral', active, className, title, disabled, popoverTarget }: {
+export function Btn({ children, onClick, tone = 'neutral', active, className, title, disabled, popoverTarget, style }: {
   children: ReactNode; onClick?: () => void; tone?: 'neutral' | 'accent' | 'success' | 'danger' | 'amber';
-  active?: boolean; className?: string; title?: string; disabled?: boolean; popoverTarget?: string;
+  active?: boolean; className?: string; title?: string; disabled?: boolean; popoverTarget?: string; style?: CSSProperties;
 }) {
   const tones = {
     neutral: active ? 'border-accent/60 bg-accent/15 text-fg' : 'border-border bg-surface text-fg hover:border-muted',
@@ -193,6 +285,7 @@ export function Btn({ children, onClick, tone = 'neutral', active, className, ti
       disabled={disabled}
       onClick={onClick}
       popoverTarget={popoverTarget}
+      style={style}
       className={clsx('inline-flex items-center justify-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-40', tones[tone], className)}
     >
       {children}
@@ -209,8 +302,13 @@ export function Stat({ label, value, tone }: { label: string; value: string; ton
   );
 }
 
-export function Slider({ label, value, min, max, step, show, onChange, color }: {
-  label: string; value: number; min: number; max: number; step: number; show: string; onChange: (v: number) => void; color?: string;
+// A key typed into a field that takes it (the SCPI console, a typed value); a range slider takes none.
+export const typingIn = (e: KeyboardEvent) => (e.target as Element).matches('input:not([type="range"]), textarea, select');
+
+// Double-click sets `reset` (null: off, for values where 0 is unwanted, like generator amplitude).
+export function Slider({ label, value, min, max, step, show, onChange, color, reset = 0 }: {
+  label: string; value: number; min: number; max: number; step: number; show: ReactNode; onChange: (v: number) => void; color?: string;
+  reset?: number | null;
 }) {
   return (
     <label className="block text-xs">
@@ -218,8 +316,64 @@ export function Slider({ label, value, min, max, step, show, onChange, color }: 
         <span className="text-muted">{label}</span>
         <span className="font-mono tabular-nums" style={{ color }}>{show}</span>
       </div>
-      <input type="range" min={min} max={max} step={step} value={value} onChange={(e) => onChange(+e.target.value)} onDoubleClick={() => onChange(0)} className="w-full" style={{ accentColor: color ?? 'var(--color-accent)' }} />
+      <input type="range" min={min} max={max} step={step} value={value} onChange={(e) => onChange(+e.target.value)} onDoubleClick={reset === null ? undefined : () => onChange(reset)} className="w-full" style={{ accentColor: color ?? 'var(--color-accent)' }} />
     </label>
+  );
+}
+
+// A native popover menu under its button: Escape or a click outside closes it. `className`: width and text size.
+export function Menu({ id, trigger, title, className, children }: { id: string; trigger: ReactNode; title: string; className: string; children: ReactNode }) {
+  return (
+    <>
+      <Btn popoverTarget={id} title={title} style={{ anchorName: `--${id}` }}>{trigger}</Btn>
+      <div id={id} popover="auto" style={{ positionAnchor: `--${id}` }}
+        className={clsx('inset-auto mt-1 mr-0 rounded-md border border-border bg-panel p-1 font-normal text-fg shadow-xl [position-area:bottom_span-left]', className)}>
+        {children}
+      </div>
+    </>
+  );
+}
+
+// One row of a Menu. A pick closes the menu, unless `keepOpen` (theme and language: to compare).
+export function MenuItem({ onClick, disabled, danger, pressed, keepOpen, lang, children }: {
+  onClick?: () => void; disabled?: boolean; danger?: boolean; pressed?: boolean; keepOpen?: boolean; lang?: string; children: ReactNode;
+}) {
+  return (
+    <button
+      disabled={disabled}
+      aria-pressed={pressed}
+      lang={lang}
+      onClick={(e) => { if (!keepOpen) e.currentTarget.closest<HTMLElement>('[popover]')?.hidePopover(); onClick?.(); }}
+      className={clsx('flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-surface disabled:opacity-40 disabled:hover:bg-transparent', danger && 'text-danger')}
+    >
+      {children}
+    </button>
+  );
+}
+
+// A native modal <dialog>: focus stays inside, the page behind is inert. With `onClose`, Escape and a click on the
+// backdrop close it; without, it waits for an answer from its own buttons (and reopens if the browser closes it anyway).
+export function Modal({ onClose, alert, labelledBy, className, children }: {
+  onClose?: () => void; alert?: boolean; labelledBy?: string; className?: string; children: ReactNode;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => { if (!ref.current!.open) ref.current!.showModal(); }, []);
+  const outside = (e: React.MouseEvent<HTMLDialogElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    return e.target === e.currentTarget && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom);
+  };
+  return (
+    <dialog
+      ref={ref}
+      role={alert ? 'alertdialog' : undefined}
+      aria-labelledby={labelledBy}
+      onCancel={(e) => { if (!onClose) e.preventDefault(); }}
+      onClose={() => (onClose ? onClose() : ref.current!.showModal())}
+      onClick={(e) => { if (onClose && outside(e)) onClose(); }}
+      className={clsx('m-auto flex-col rounded-lg border bg-panel text-fg open:flex backdrop:bg-black/60', className)}
+    >
+      {children}
+    </dialog>
   );
 }
 

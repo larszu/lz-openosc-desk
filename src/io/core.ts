@@ -1,12 +1,13 @@
 // Shared I/O plumbing: the one Link, command batches with error check, device → store
 // without echo, and loop control. Instrument modules build on this; index.ts wires them up.
 import type { Profile } from '../device';
-import { Link } from '../link';
-import { useDev, type State } from '../store';
+import { t } from '../i18n';
+import { headOf, Link, type Line } from '../link';
+import { set, useDev, type State } from '../store';
 
 export const link = new Link();
 export const get = useDev.getState;
-export const set = (p: Partial<State>) => useDev.setState(p);
+export { set };
 export const now = () => performance.now();
 export const num = (s: string) => parseFloat(s);
 export const on = (s: string) => s === '1' || s.toUpperCase() === 'ON';
@@ -26,32 +27,37 @@ export function fail(msg: string) {
 }
 
 // Command batch wrapped in *CLS … SYST:ERR? so failures surface (toast). Returns null on success, else
-// the device's error (`-221,"Settings conflict"`) or why the batch never ran.
+// the device's error (`-221,"Settings conflict"`) or why the batch never ran. `quiet`: the caller reports it.
 // ZT706S generator commands are each followed by *OPC?: every one waits ~0.6 s for the module's
 // acknowledge (up to 6 s), and the firmware queues only 4 parsed commands. The ZT703S's own DAC needs
 // no wait: the next command is dispatched after the setting is applied either way (scpi/engine.cpp).
-const isGen = (c: string) => /^(SOUR|OUTP)/i.test(c) && !c.includes('?');
+// The default wait: wireless links stall 2–6 s at times (module), where 3 s failed edits the meter had applied.
+// A caller's own timeout stands (Disconnect's quick decoder off).
+const isGen = (c: Line) => /^(SOUR|OUTP)/i.test(headOf(c)) && !headOf(c).includes('?');
+const ctlMs = () => (link.kind === 'usb' ? 3000 : 6000);
 // The exact lines ctl sends: the agent tools report them (src/mcp/bridge.ts).
-export const ctlBatch = (cmds: string[], opc: boolean) => ['*CLS', ...cmds.flatMap((c) => (opc && isGen(c) ? [c, '*OPC?'] : [c])), 'SYST:ERR?'];
+const ctlBatch = (cmds: Line[], opc: boolean) => ['*CLS', ...cmds.flatMap((c) => (opc && isGen(c) ? [c, '*OPC?'] : [c])), 'SYST:ERR?'];
+// The same lines as text (the agent tools list what they sent).
+export const ctlText = (cmds: Line[], opc: boolean) => ctlBatch(cmds, opc).map(headOf);
 // null when the device took every command, else its error (or why the batch failed).
-export async function ctl(cmds: string[], timeout = 3000): Promise<string | null> {
-  if (link.closed) return 'not connected';
+export async function ctl(cmds: Line[], timeout = ctlMs(), quiet = false): Promise<string | null> {
+  if (link.closed) return t('not connected');
   if (cmds.some(isGen)) timeout = Math.max(timeout, 8000);
   try {
     const out = await link.texts(ctlBatch(cmds, get().model === 'ZT706S'), timeout);
     const err = out.at(-1)!;
-    if (!err.startsWith('0,')) { fail(`${cmds.join('; ')} → ${err}`); return err; }
+    if (!err.startsWith('0,')) { if (!quiet) fail(t('{cmds} → {err}', { cmds: cmds.map(headOf).join('; '), err })); return err; }
     return null;
   } catch (e) {
-    if (!link.closed) fail(`${cmds.join('; ')} failed: ${errText(e)}`);
-    return errText(e) || 'failed';
+    if (!link.closed && !quiet) fail(t('{cmds} failed: {error}', { cmds: cmds.map(headOf).join('; '), error: errText(e) }));
+    return errText(e) || t('failed');
   }
 }
 
 // ---- sync bookkeeping (the store subscription that sends edits lives in index.ts)
-export type Key = 'scope' | 'dmm' | 'gen';
+export type Key = 'scope' | 'dmm' | 'gen' | 'dec';
 export const lastSent: Partial<Pick<State, Key>> = {};
-export const localAt: Record<Key, number> = { scope: 0, dmm: 0, gen: 0 };
+export const localAt: Record<Key, number> = { scope: 0, dmm: 0, gen: 0, dec: 0 };
 export let applying = false;
 
 // Device → store without echoing back as commands. Skipped right after a local edit so a
@@ -75,7 +81,7 @@ export const current = (id: number) => id === loopId;
 
 export function runLoop(name: string, body: (id: number) => Promise<void>) {
   const id = ++loopId;
-  loopP = body(id).catch((e) => { if (!link.closed) fail(`${name} loop stopped: ${errText(e)}`); });
+  loopP = body(id).catch((e) => { if (!link.closed) fail(t('{name} loop stopped: {error}', { name, error: errText(e) })); });
 }
 
 // Ends the running loop and waits for its `finally` (the scope releases its held frame).
@@ -93,3 +99,6 @@ export function download(name: string, blob: Blob) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
+
+// Every CSV export: `<stem>-<ms since 1970>.csv`.
+export const downloadCsv = (stem: string, parts: BlobPart[]) => download(`${stem}-${Date.now()}.csv`, new Blob(parts, { type: 'text/csv' }));

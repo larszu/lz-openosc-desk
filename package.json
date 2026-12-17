@@ -55,6 +55,12 @@
     "dist:linux": "npm run build && electron-builder --config electron-builder.cjs --linux --publish never",
     "cdp": "node scripts/desktop/cdp-eval.mjs",
     "desktop:debug": "npm run build && electron . --remote-debugging-port=9333",
+    "check:dmm-test": "node --import ./scripts/ts-resolve.mjs scripts/check-dmm-test.mts",
+    "check:cal": "node --import ./scripts/ts-resolve.mjs scripts/check-cal.mts",
+    "check:srzip": "node --import ./scripts/ts-resolve.mjs scripts/check-srzip.mts",
+    "check:i18n": "node --import ./scripts/ts-resolve.mjs scripts/check-i18n.mts",
+    "check:transports": "node --import ./scripts/ts-resolve.mjs scripts/check-transports.mts",
+    "build:bundle": "vite build --mode bundle && node scripts/bundle.mjs",
     "prepare": "npm run mcp:build"
   },
   "dependencies": {

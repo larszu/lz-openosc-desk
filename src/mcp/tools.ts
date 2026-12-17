@@ -4,7 +4,7 @@
 import { DMM_FUNCS, fwHas, SHAPES, TRIG_TYPES } from '../device';
 import { FOLDERS } from '../files';
 import { holdMs, keyCommand, needsConfirm, PANEL_KEYS, type PanelKeyId } from '../panel';
-import { DEC_PROTOCOLS, PRESETS, setupFromArgs } from '../decode/setup';
+import { SETUP_PROTOCOLS, SETUP_PRESETS, setupFromArgs } from '../decode/setup';
 import { BAUDS } from '../decode/uart';
 import { FFT_WINDOWS } from '../dsp';
 import { PROTOCOLS } from '../protocol/index';
@@ -130,8 +130,8 @@ export const CATALOG: readonly Tool[] = [
     events: { type: 'integer', description: 'Most events to return (default 200, 0 for the summary only)', minimum: 0, maximum: 5000 },
   }), false, 30),
   tool('decoder_setup', "Set up the instrument's protocol decoder (DEC: settings; needs OpenOSC with decoder setup over SCPI, not 0.21.19). Give a protocol or a preset; the other arguments change only what they name, routed to the protocol's own setting. on (default true) switches the decoder on with the protocol, on:false switches it off and keeps the settings. Returns the exact lines sent, a refused one with the device's error, and the readback.", obj({
-    protocol: { type: 'string', description: 'Decoder protocol; RS422 is the RS-485 decoder on CH1 − CH2 (the firmware has no separate RS-422 decoder; one pair per direction), CANFD is the CAN decoder', enum: [...DEC_PROTOCOLS, 'RS422', 'CANFD'] },
-    preset: { type: 'string', description: 'Line settings of a known protocol', enum: PRESETS.map((p) => p.id) },
+    protocol: { type: 'string', description: 'Decoder protocol; RS422 is the RS-485 decoder on CH1 − CH2 (the firmware has no separate RS-422 decoder; one pair per direction), CANFD is the CAN decoder', enum: [...SETUP_PROTOCOLS, 'RS422', 'CANFD'] },
+    preset: { type: 'string', description: 'Line settings of a known protocol', enum: SETUP_PRESETS.map((p) => p.id) },
     on: { type: 'boolean', description: 'Decoder on (default true) or off' },
     baud: { type: 'integer', description: 'UART, RS232, RS485, LIN: baud', minimum: 50, maximum: 20_000_000 },
     data_bits: { type: 'integer', description: 'UART family 5 to 9; SPI bits a word 4 to 16', minimum: 4, maximum: 16 },

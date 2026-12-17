@@ -2,6 +2,7 @@
 // (examples/make-captures.mts), built from the standard's layout so both use the same frames.
 
 // A UID as its six bytes: 16-bit manufacturer ID, 32-bit device ID, MSB first.
+export const h2 = (v: number[]) => v.map((b) => b.toString(16).padStart(2, '0')).join(' ');
 export const uidBytes = (mid: number, dev: number) => [mid >> 8, mid & 0xFF, dev >>> 24, (dev >> 16) & 0xFF, (dev >> 8) & 0xFF, dev & 0xFF];
 
 // Clause 6.2: START 0xCC, sub-START 0x01, message length, destination and source UID, TN, port ID

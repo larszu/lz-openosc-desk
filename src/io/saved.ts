@@ -2,9 +2,10 @@
 // (an empty recording clears it), so no other code calls in here except Restore and Discard. One tab
 // owns it (Web Lock); a failure only changes `saveState`, the recording in memory never depends on it.
 import { dmmRec, recChanged } from '../dmmlog';
-import type { DmmStats } from '../dsp';
+import type { DmmStats } from '../stats';
 import { flushPlan, type SavedChunk } from '../recording';
 import { useDev, type SaveOff, type State } from '../store';
+import { t } from '../i18n';
 import { errText, fail, get, set } from './core';
 
 const DB = 'openosc-panel', SCHEMA = 1, FLUSH_MS = 5000, LOCK = 'openosc-panel:dmm-recording';
@@ -100,14 +101,14 @@ export async function restoreSaved() {
       readMeta(tx),
       request<SavedChunk[]>(tx.objectStore('chunks').getAll()), // key order = chunk order
     ]);
-    if (!m || chunks.reduce((n, c) => n + c.t.length, 0) !== m.length) return fail('The saved recording is incomplete and cannot be restored. Discard it to start a new one.');
+    if (!m || chunks.reduce((n, c) => n + c.t.length, 0) !== m.length) return fail(t('The saved recording is incomplete and cannot be restored. Discard it to start a new one.'));
     dmmRec.load(chunks);
     mark = { gen: dmmRec.gen, length: dmmRec.length };
     // A crashed page never stopped logging: without this break a resume would draw across the crash.
     dmmRec.gap(dmmRec.last!);
     set({ ...recChanged(), recorded: m.recorded, dstats: m.dstats, logging: false, savedOffer: null });
   } catch (e) {
-    fail(`Restore failed: ${errText(e)}`);
+    fail(t('Restore failed: {error}', { error: errText(e) }));
   }
 }
 
@@ -120,7 +121,7 @@ export async function discardSaved() {
     mark = { gen: dmmRec.gen, length: 0 };
     set({ savedOffer: null });
   } catch (e) {
-    fail(`Discard failed: ${errText(e)}`);
+    fail(t('Discard failed: {error}', { error: errText(e) }));
   }
 }
 

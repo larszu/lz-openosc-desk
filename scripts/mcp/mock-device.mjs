@@ -26,7 +26,7 @@ function screenBlock() {
 }
 
 function device() {
-  let err = NO_ERROR, seq = 0, pending = '', busy = Promise.resolve();
+  let err = NO_ERROR, ese = '0', seq = 0, pending = '', busy = Promise.resolve();
   const config = {
     '*IDN?': IDN, 'SYST:REM?': '0', 'SYST:MODE?': 'DMM',
     'FUNC?': '"VOLT"', 'SYST:DMM:RANG:LIST?': '3,2.5,25,250', 'AUTO?': '1', 'SYST:DMM:HOLD?': '0', 'SYST:DMM:REL?': '0',
@@ -37,6 +37,8 @@ function device() {
   };
   const answer = (cmd) => {
     if (cmd === '*CLS') { err = NO_ERROR; return null; }
+    if (cmd.startsWith('*ESE ')) { ese = cmd.slice(5); return null; } // the link's handshake mark
+    if (cmd === '*ESE?') return ese;
     if (cmd === 'SYST:ERR?') { const e = err; err = NO_ERROR; return e; }
     if (cmd === 'SOUR:VOLT?') { err = '-241,"Hardware missing"'; return 'NAN'; } // a ZT703S, not a ZT706S
     // SYST:DMM:RES?: func id, value, status, sec value, sec qty, range idx, range mode, HOLD, REL, seq, ts

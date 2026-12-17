@@ -1,4 +1,7 @@
 // Text in and out: SI formatting of readouts and parsing of typed values. No device facts here.
+import { t } from './i18n';
+
+export const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
 export function fmtTime(s: number): string {
   const a = Math.abs(s);
@@ -36,9 +39,9 @@ export function fmtStable(v: number, unit: string, digits: number, prev?: number
   if (!Number.isFinite(v)) return { text: '—', exp: prev ?? 0 };
   const a = Math.abs(v), r = prev === undefined ? NaN : a / 10 ** prev;
   const natural = a ? Math.floor(Math.log10(a) / 3) * 3 : (prev ?? 0);
-  const exp = Math.min(9, Math.max(-12, (r >= 0.95 && r < 1000) || a === 0 ? (prev ?? natural) : natural));
+  const exp = clamp((r >= 0.95 && r < 1000) || a === 0 ? (prev ?? natural) : natural, -12, 9);
   const x = v / 10 ** exp;
-  const dp = x ? Math.min(digits - 1, Math.max(0, digits - 1 - Math.floor(Math.log10(Math.abs(x))))) : digits - 1;
+  const dp = x ? clamp(digits - 1 - Math.floor(Math.log10(Math.abs(x))), 0, digits - 1) : digits - 1;
   const s = x.toFixed(dp);
   if (Math.abs(+s) >= 1000 && exp < 9) return fmtStable(v, unit, digits, exp + 3); // 999.996 rounds to 1000.0
   return { text: `${s} ${SI_PREFIX[(exp + 12) / 3]}${unit}`, exp };
@@ -79,17 +82,27 @@ export const dmmValueText: DmmFormat = (v, sc, extra = 0) => {
 // Powers of ten per SI prefix; both micro signs (U+00B5 micro, U+03BC Greek mu) and u.
 const PREFIX_EXP = new Map(Object.entries({ p: -12, n: -9, u: -6, 'µ': -6, 'μ': -6, m: -3, k: 3, K: 3, M: 6, G: 9 }));
 
+// A typed resistance in [lo, hi] Ω (Bode's series R, MATH ÷ R): the value, or the note refusing it.
+export function parseR(text: string, lo: number, hi: number): number | string {
+  const v = parseSI(text, 'Ω'), ohm = (x: number) => fmtStable(x, 'Ω', 1).text;
+  if (v === null) return t('"{text}" is not a resistance: try 100, 4.7k or 1 kΩ.', { text: text.trim() });
+  return v < lo || v > hi ? t('R must be {min} to {max}.', { min: ohm(lo), max: ohm(hi) }) : v;
+}
+
 // Typed number: "50us", "50 µs", "1.2ms", "2e-6", "10 kHz", "-1.5 V". The unit is optional and
 // matched in any case; m is milli and M is mega (case matters only there). Null when it isn't one.
+// "4k7" is 4.7k (the prefix stands for the decimal point). Null for an overflow ("1e300G").
 export function parseSI(text: string, unit: string): number | null {
-  const m = text.trim().match(/^([+-]?(?:\d+(?:\.\d*)?|\.\d+))(?:[eE]([+-]?\d+))?\s*(.*)$/);
+  const t = text.trim().replace(/^([+-]?\d+)([pnuµμmkKMG])(\d+)/, '$1.$3$2');
+  const m = t.match(/^([+-]?(?:\d+(?:\.\d*)?|\.\d+))(?:[eE]([+-]?\d+))?\s*(.*)$/);
   if (!m) return null;
   let rest = m[3];
-  if (rest.toLowerCase().endsWith(unit.toLowerCase())) rest = rest.slice(0, -unit.length).trim();
+  if (unit && rest.toLowerCase().endsWith(unit.toLowerCase())) rest = rest.slice(0, -unit.length).trim();
   const p = rest === '' ? 0 : PREFIX_EXP.get(rest);
   if (p === undefined) return null;
   // Scaling the decimal exponent, not multiplying: 1.2 m is exactly 0.0012, not 0.0012000000000000001.
-  return parseFloat(`${m[1]}e${Number(m[2] ?? 0) + p}`);
+  const v = parseFloat(`${m[1]}e${Number(m[2] ?? 0) + p}`);
+  return Number.isFinite(v) ? v : null;
 }
 
 // Typed frequency: "10k", "10 kHz", "2.5MHz", "1e3", "500 mHz". Null when it isn't a positive number.

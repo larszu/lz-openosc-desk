@@ -24,6 +24,7 @@
   --color-axis: #5a6678;
   --color-chart-grid: #30363d;
   --color-fft: #d946ef;
+  --color-math: #4ade80;
   --color-on-accent: #ffffff;
   --color-on-fill: #000000;
   --color-on-danger: #ffffff;
@@ -60,6 +61,7 @@
   --color-axis: #62626c;
   --color-chart-grid: #26262b;
   --color-fft: #ff6ad5;
+  --color-math: #5dff8f;
   --color-on-accent: #09090b;
   --color-on-fill: #000000;
   --color-on-danger: #000000;
@@ -92,6 +94,7 @@
   --color-axis: #8290a5;
   --color-chart-grid: #e0e5ed;
   --color-fft: #a31ab0;
+  --color-math: #1d7a2a;
   --color-on-accent: #ffffff;
   --color-on-fill: #ffffff;
   --color-on-danger: #ffffff;
@@ -124,6 +127,7 @@
   --color-axis: #747f68;
   --color-chart-grid: #cfd5c7;
   --color-fft: #85198c;
+  --color-math: #2e6a10;
   --color-on-accent: #ffffff;
   --color-on-fill: #ffffff;
   --color-on-danger: #ffffff;
@@ -164,5 +168,19 @@ body {
 /* uPlot's live legend in a panel header (cursor values): Bode, DMM chart. */
 .head-legend .u-legend { display: block; margin: 0; font: inherit; text-align: right; }
 .head-legend .u-legend th { font-weight: normal; }
+/* One entry never breaks inside: on a narrow screen the legend wraps between entries. */
+.head-legend .u-series { white-space: nowrap; }
 /* DMM: room for the longest value, so hovering never rewraps the header and moves the chart. */
 .dmm-legend .u-value { display: inline-block; min-width: 11ch; text-align: left; }
+
+/* Menus sit under their button by CSS anchor positioning. Browsers without it (Safari < 26, older Firefox)
+   would leave an open menu off screen: centre it instead. */
+@supports not (position-area: bottom span-left) {
+  [popover]:popover-open {
+    inset: 0;
+    margin: auto;
+    max-width: calc(100vw - 1rem);
+    max-height: calc(100dvh - 1rem);
+    overflow: auto;
+  }
+}

@@ -2,8 +2,8 @@ import { clsx } from 'clsx';
 import { Loader2, RotateCcw, Send } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import {
-  choiceEdits, choiceOf, choiceProtocol, DEC_CHOICES, DEC_DEFAULTS, fieldText, parseFieldInput, PRESETS, presetEdits, presetForProtocol, RS422_HINT, setupCommands, shownFields, validateSetup,
-  type DecChoice, type DecEdits, type DecSettings, type DecField,
+  choiceEdits, choiceOf, choiceProtocol, DEC_CHOICES, SETUP_DEFAULTS, fieldText, parseFieldInput, SETUP_PRESETS, presetEdits, presetForProtocol, RS422_HINT, setupCommands, shownFields, validateSetup,
+  type DecChoice, type DecEdits, type DecSettings, type SetupField,
 } from '../decode/setup';
 import * as io from '../io';
 import { useDev } from '../store';
@@ -24,7 +24,7 @@ export function DecoderSetup() {
   const [busy, setBusy] = useState(false);
   const [report, setReport] = useState<io.SetupReport | null>(null);
   const [rs422, setRs422] = useState(false); // the device knows only RS485: RS-422 is the user's choice
-  const base = settings ?? DEC_DEFAULTS;
+  const base = settings ?? SETUP_DEFAULTS;
   const shown: DecSettings = { ...base, ...edits };
   const problems = validateSetup(shown);
   const preview = setupCommands(base, shown);
@@ -66,7 +66,7 @@ export function DecoderSetup() {
       <div className="space-y-3">
         <div className="flex flex-wrap items-center gap-1.5 text-xs">
           <span className="text-muted">Presets</span>
-          {PRESETS.map((p) => <Btn key={p.id} onClick={() => { reset(); setRs422(!!p.rs422); edit(presetEdits(p)); }} title={`Fill in ${p.label}; Apply sends it${p.rs422 ? `. ${RS422_HINT}` : ''}`}>{p.label}</Btn>)}
+          {SETUP_PRESETS.map((p) => <Btn key={p.id} onClick={() => { reset(); setRs422(!!p.rs422); edit(presetEdits(p)); }} title={`Fill in ${p.label}; Apply sends it${p.rs422 ? `. ${RS422_HINT}` : ''}`}>{p.label}</Btn>)}
         </div>
         {!settings && <p className="text-xs text-muted">Reading the decoder settings…</p>}
         {!shown.protocol && <p className="text-xs text-muted">The decoder is off. Choose a protocol or a preset; the protocol the instrument kept is not readable while it is off.</p>}
@@ -91,7 +91,7 @@ export function DecoderSetup() {
 }
 
 // One setting: a keyword list, or a typed number in the field's unit (38.4k, 10 us, 0.7 V).
-function FieldInput({ field, value, onEdit }: { field: DecField; value: string | number; onEdit: (v: string | number) => void }) {
+function FieldInput({ field, value, onEdit }: { field: SetupField; value: string | number; onEdit: (v: string | number) => void }) {
   const [text, setText] = useState<string | null>(null);
   if (field.kind === 'choice') {
     return (
