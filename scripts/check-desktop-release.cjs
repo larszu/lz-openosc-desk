@@ -1,4 +1,4 @@
-// Validates the real --publish never outputs in both manual and tag CI runs.
+// Validates the real --publish never outputs in PR, manual and tag CI runs.
 const { readFileSync, readdirSync, statSync } = require('node:fs');
 const { join } = require('node:path');
 const platform = process.argv[2];

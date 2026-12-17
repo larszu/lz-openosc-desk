@@ -8,7 +8,7 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/release.yml'
-      - '.github/scripts/check-desktop-release.cjs'
+      - 'scripts/check-desktop-release.cjs'
       - 'electron-builder.cjs'
       - 'package.json'
       - 'package-lock.json'
@@ -19,7 +19,7 @@ permissions:
 
 concurrency:
   group: desktop-release-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
@@ -56,7 +56,7 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: node node_modules/electron-builder/cli.js --config electron-builder.cjs ${{ matrix.target }} --publish never
       - name: Validate staged desktop files
-        run: node .github/scripts/check-desktop-release.cjs ${{ runner.os }} release
+        run: node scripts/check-desktop-release.cjs ${{ runner.os }} release
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'push'
         with:
