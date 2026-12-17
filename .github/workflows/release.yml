@@ -1,14 +1,25 @@
 name: Release desktop apps
 
-# A v-tag builds macOS (arm64 + x64), Windows (x64) and Linux (x64) and attaches them to the release,
-# plus the single-file browser app (openosc-panel.html, runs from a double-click).
 on:
   push:
     tags: ['v*']
+  # Pull requests and manual runs can package, but only a tag push may publish.
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/release.yml'
+      - '.github/scripts/check-desktop-release.cjs'
+      - 'electron-builder.cjs'
+      - 'package.json'
+      - 'package-lock.json'
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: desktop-release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -23,37 +34,115 @@ jobs:
           - os: ubuntu-latest
             target: --linux
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v5
         with:
           node-version: 24
-          cache: npm
+          package-manager-cache: false
+      - name: Set desktop package version from the pushed tag
+        if: github.event_name == 'push'
+        env:
+          TAG: ${{ github.ref_name }}
+        shell: bash
+        run: npm version --no-git-tag-version --allow-same-version --ignore-scripts "${TAG#v}"
       - run: npm ci
       - run: npm run build
-      - name: Package
+      - name: Package without publishing
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-        run: npx electron-builder --config electron-builder.cjs ${{ matrix.target }} --publish always
+        run: node node_modules/electron-builder/cli.js --config electron-builder.cjs ${{ matrix.target }} --publish never
+      - name: Validate staged desktop files
+        run: node .github/scripts/check-desktop-release.cjs ${{ runner.os }} release
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push'
+        with:
+          name: desktop-${{ matrix.os }}
+          path: |
+            release/*.dmg
+            release/*.zip
+            release/*.exe
+            release/*.deb
+            release/*.AppImage
+            release/*.blockmap
+            release/latest*.yml
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
 
   single-file:
-    # electron-builder creates the draft/release in the build job; attach after it.
-    needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v5
         with:
           node-version: 24
-          cache: npm
+          package-manager-cache: false
       - run: npm ci
       - name: Single-file build
         run: npm run build:single && test "$(ls dist/single)" = openosc-panel.html
-      - name: Attach to the release
-        if: startsWith(github.ref, 'refs/tags/')
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push'
+        with:
+          name: desktop-single
+          path: dist/single/openosc-panel.html
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: [build, single-file]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: desktop-*
+          path: staged
+      - name: Validate, upload once, and publish
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
-        run: gh release upload "$TAG" dist/single/openosc-panel.html --clobber --repo "$GITHUB_REPOSITORY"
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          mac_dmg=(staged/desktop-macos-latest/*.dmg)
+          mac_zip=(staged/desktop-macos-latest/*.zip)
+          win_exe=(staged/desktop-windows-latest/*.exe)
+          linux_app=(staged/desktop-ubuntu-latest/*.AppImage)
+          linux_deb=(staged/desktop-ubuntu-latest/*.deb)
+          panel=staged/desktop-single/openosc-panel.html
+          (( ${#mac_dmg[@]} >= 2 && ${#mac_zip[@]} >= 2 &&
+             ${#win_exe[@]} >= 2 && ${#linux_app[@]} >= 1 && ${#linux_deb[@]} >= 1 ))
+          [[ -s "$panel" ]]
+          files=(staged/desktop-macos-latest/* staged/desktop-windows-latest/* staged/desktop-ubuntu-latest/* "$panel")
+          names=()
+          declare -A seen
+          for f in "${files[@]}"; do
+            [[ -f "$f" && -s "$f" ]]
+            name="${f##*/}"
+            [[ -z "${seen[$name]+x}" ]]
+            seen[$name]=1
+            names+=("$name")
+          done
+
+          # Do not silently modify an older release, including a partial one.
+          existing=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
+          if grep -Fqx -- "$TAG" <<< "$existing"; then
+            echo "::error::Release already exists for $TAG; review it manually."
+            exit 1
+          fi
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes "${files[@]}"
+          actual=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | sort)
+          expected=$(printf '%s\n' "${names[@]}" | sort)
+          [[ "$actual" == "$expected" ]]
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
