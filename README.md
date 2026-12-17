@@ -516,6 +516,17 @@ To host your own copy, run `npm run build` and serve `dist/` from any static hos
 On GitHub: fork the repo, set *Settings → Pages → Source* to **GitHub Actions**, then run
 *Actions → Deploy to GitHub Pages → Run workflow*.
 
+### Desktop packaging and releases
+
+To package locally without publishing, run `npm ci`, then `npm run dist:mac`,
+`npm run dist:win` or `npm run dist:linux` on the matching platform. Packaging changes
+are checked on all three platforms by the release workflow on pull requests. A manual
+workflow run also builds and validates without publishing, even if a tag is selected.
+
+Only pushing a new `v*` tag can publish. Its version is used for desktop packages,
+then one job verifies the complete download set (desktop packages and the standalone
+HTML) before publishing one draft. An existing release for the tag is never overwritten.
+
 ## Contributing
 
 Issues and pull requests are welcome, ZT702S and ZT706S reports most of all. Before sending code, run
