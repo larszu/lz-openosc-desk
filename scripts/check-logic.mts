@@ -29,6 +29,7 @@ import { alignRef, checkLimits, diffTrace, maskCheck, runAdd, runEmpty, runSigma
 import { parseB4Lens, percent16 } from '../src/protocol/b4lens.ts';
 import { CUSTOM_FORMAT, draftFromCluster, parseCustom, validateDef, type CustomDef } from '../src/protocol/custom.ts';
 import { awgBlock, checkCodes, isAwgBlock, loadPlan, parseCsv, rateFor, repeatHz, shapeCodes } from '../src/awg.ts';
+import { pollerTable, uartBits } from '../src/protocol/poller.ts';
 import { packetsCsv } from '../src/protocol/packetsCsv.ts';
 import { dmxSlots, parseDmx } from '../src/protocol/dmx.ts';
 import { dmxGlitches, dmxWatch, WATCH_MAX } from '../src/protocol/dmxwatch.ts';
@@ -1229,6 +1230,23 @@ for (const [s, want, what] of [
     assert.ok(parseCsv('1\nabc\n').error?.startsWith('line 2'), 'awg: csv error names the line');
     assert.deepEqual([repeatHz(1_024_000, 1024), rateFor(1000, 1024, 'ZT703S'), rateFor(1e6, 1024, 'ZT703S')], [1000, 1_024_000, 6_250_000], 'awg: rate and frequency');
     checks += 8;
+  }
+
+  // Status poller (#11): the AWG table, played back as volts, decodes to the telegram with the real UART decoder.
+  {
+    const telegram = [0x20, 0x00, 0x20];
+    for (const [frame, cfg] of [['8O1', { bits: 8 as const, parity: 'O' as const, stop: 1 as const }], ['8N1', { bits: 8 as const, parity: 'N' as const, stop: 1 as const }], ['8E1', { bits: 8 as const, parity: 'E' as const, stop: 1 as const }]] as const) {
+      const p = pollerTable(telegram, 38400, frame, 1024, 6_250_000, 2);
+      if ('error' in p) throw new Error(p.error);
+      const volts = Float32Array.from([...new Array(10 * p.spb).fill(4095), ...p.codes, ...p.codes], (c) => (c / 4095) * 3.3);
+      const got = decodeLine({ line: 'CH1', volts, dt: 1 / p.rate }, { baud: 38400, ...cfg, inverted: false }, { threshold: 1.65, hysteresis: 0.3 });
+      assert.deepEqual([got.bytes.map((b) => b.value), got.errors.parity + got.errors.framing, p.codes.length <= 1024, p.spb >= 5], [[...telegram, ...telegram], 0, true, true], `poller: ${frame} round trip`);
+    }
+    const tooLong = pollerTable(new Array(40).fill(1), 9600, '8N1', 1024, 6_250_000);
+    assert.ok('error' in tooLong && tooLong.error.includes('shorten'), 'poller: a telegram that does not fit says so');
+    assert.deepEqual(uartBits([0x01], '8E1'), [0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 1], 'poller: even parity bit, LSB first');
+    assert.deepEqual(uartBits([0x01], '8O1').slice(9), [0, 1], 'poller: odd parity bit');
+    checks += 6;
   }
 
   // A frame cut by the record end is dropped, not read past the end.

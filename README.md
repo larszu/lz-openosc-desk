@@ -40,6 +40,7 @@ Then click **Connect device** and choose the meter's serial port.
 
 ### Multimeter
 
+- **Status poller** (Generator, Arbitrary waveform): a hex telegram becomes a repeating UART table at the chosen baud and frame; for status inquiries only.
 - **Arbitrary waveform** (Generator, firmware 0.22.x): shape or CSV table (2-1024 points on the ZT703S, codes 0-4095), loaded with the output off through SOUR:ARB:DATA; the Output switch plays it.
 - **Custom protocols** (Unknown protocol workbench): "Save as protocol" turns the largest telegram group into a versioned JSON definition (sync, fixed length, fields with value names, checksum), kept in localStorage, importable and exportable, and decodes with it.
 - **Agent access (MCP)** is also in the offline view, which marks the tools that need a device.
