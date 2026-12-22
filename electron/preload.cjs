@@ -40,3 +40,16 @@ contextBridge.exposeInMainWorld('openoscGames', {
 
 // "Show all serial ports": the shell asks which port instead of taking the OpenOSC one (electron/serial.cjs).
 contextBridge.exposeInMainWorld('openoscSerial', { all: () => ipcRenderer.invoke('serial:all') });
+
+// Updates of the app itself (issue #179; electron/updates.cjs, src/io/appUpdate.ts).
+contextBridge.exposeInMainWorld('openoscUpdate', {
+  check: (auto) => ipcRenderer.invoke('app-update:check', auto),
+  download: () => ipcRenderer.invoke('app-update:download'),
+  cancel: () => ipcRenderer.invoke('app-update:cancel'),
+  install: () => ipcRenderer.invoke('app-update:install'),
+  onProgress: (cb) => {
+    const fn = (_e, p) => cb(p);
+    ipcRenderer.on('app-update:progress', fn);
+    return () => ipcRenderer.removeListener('app-update:progress', fn);
+  },
+});

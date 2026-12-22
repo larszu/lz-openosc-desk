@@ -101,6 +101,7 @@ export type State = {
   panel: boolean; // the remote front panel (views/RemotePanel.tsx)
   fwUpdate: boolean; // the firmware update dialog (views/FirmwareUpdate.tsx)
   games: boolean; // the Retro-Go library dialog (views/Games.tsx), open in every shell like fwUpdate
+  appUpdate: boolean; // the app's own update dialog (views/AppUpdate.tsx), desktop only
   fwPreset: FwPreset | null; // an image the firmware dialog opens with instead of the latest release
   // Who holds the link across UI events: the Files dialog, a Bode sweep (up to the end of its restore) or the
   // Scope calibration dialog. While set, no live loop runs and a mode switch or the other holder is refused.
@@ -272,6 +273,7 @@ export const useDev = create<State>((set) => ({
   panel: false,
   fwUpdate: false,
   games: false,
+  appUpdate: false,
   fwPreset: null,
   offline: false,
   lease: null,

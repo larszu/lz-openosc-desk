@@ -5729,7 +5729,7 @@ function exOf(name: string) {
 }
 
 // --- Retro-Go builds from both sources (issue #89): bve's and the user's fork, the one for the device's
-// firmware offered first; the download allowlist names exactly the four repos ---
+// firmware offered first; the download allowlist names exactly these four repos and the app's own ---
 {
   assert.deepEqual(Object.values(RETROGO_REPOS), ['bve/OpenOSC-RetroGo', 'larszu/OpenOSC-RetroGo'], 'RETROGO_REPOS');
   assert.equal(retroGoRepoOf('lz'), 'larszu/OpenOSC-RetroGo', 'retroGoRepoOf lz');
@@ -5740,6 +5740,7 @@ function exOf(name: string) {
     'https://github.com/larszu/OpenOSC-RetroGo/releases/download/lz-openosc-v0.22.5-retrogo-v0.3.0/gb.rgc',
     'https://github.com/bve/OpenOSC/releases/download/v0.22.15/OpenOSC-Firmware-ZT703S-v0.22.15.OSC',
     'https://api.github.com/repos/larszu/OpenOSC/releases?per_page=30',
+    'https://api.github.com/repos/larszu/lz-openosc-desk/releases?per_page=30', // the app's own updates
     'https://release-assets.githubusercontent.com/github-production-release-asset/1/abc?sig=x',
   ]) assert.equal(allowedUrl(ok), true, `allowedUrl: ${ok}`);
   for (const bad of [

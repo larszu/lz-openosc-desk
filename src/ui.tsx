@@ -1,5 +1,5 @@
 import { clsx } from 'clsx';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react';
 import { t } from './i18n';
 import { Children, Component, useEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { IMP_R } from './bodeMath';
@@ -390,6 +390,16 @@ export function Modal({ onClose, alert, labelledBy, className, children }: {
     >
       {children}
     </dialog>
+  );
+}
+
+// A note at the bottom right that waits for an answer (an update to offer); it never takes the focus.
+export function Toast({ children }: { children: ReactNode }) {
+  return (
+    <div role="status" className="fixed right-4 bottom-8 z-40 flex max-w-sm items-start gap-2 rounded-md border border-accent/50 bg-panel px-3 py-2 text-xs text-fg shadow-xl">
+      <RefreshCw size={14} className="mt-0.5 shrink-0 text-accent" />
+      <div className="space-y-2">{children}</div>
+    </div>
   );
 }
 

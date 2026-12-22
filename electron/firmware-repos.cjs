@@ -18,7 +18,8 @@ const retroGoRepoOf = (source) => keyed(RETROGO_REPOS, source, 'Retro-Go source'
 // Release assets live on github.com and redirect to GitHub's object stores (whose signed paths name no
 // repo). On api.github.com and github.com the path must belong to an allowed repo.
 const STORES = new Set(['objects.githubusercontent.com', 'release-assets.githubusercontent.com']);
-const ALLOWED = [...Object.values(REPOS), ...Object.values(RETROGO_REPOS)].map((r) => r.toLowerCase());
+const APP_REPO = 'larszu/lz-openosc-desk'; // the desktop app's own releases (electron/updates.cjs)
+const ALLOWED = [APP_REPO, ...Object.values(REPOS), ...Object.values(RETROGO_REPOS)].map((r) => r.toLowerCase());
 
 function allowedUrl(url) {
   let u;
@@ -31,4 +32,4 @@ function allowedUrl(url) {
   return false;
 }
 
-module.exports = { REPOS, RETROGO_REPOS, repoOf, retroGoRepoOf, allowedUrl };
+module.exports = { APP_REPO, REPOS, RETROGO_REPOS, repoOf, retroGoRepoOf, allowedUrl };
