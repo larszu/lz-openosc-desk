@@ -16,6 +16,7 @@ import { applying, ctl, current, errText, fail, get, type Key, lastSent, link, l
 import { flushDec, leaveDecoder } from './decoder';
 import { decodeLoop } from './decode';
 import { dmmLoop, flushDmm } from './dmm';
+import { linkLost } from './dmmWatch';
 import { filesIdle } from './files';
 import { calBegin, calEnd } from './cal';
 import { flushGen, readGen } from './gen';
@@ -26,6 +27,7 @@ export { alert, download, downloadCsv } from './core';
 export { applyPreset, applySetup, decodeData, ensureSetupProbe, exportDecodeCsv, readSetup, saveDecodeOnDevice, type SetupReport } from './decode';
 export { mirrorFrame, pressKey } from './panel';
 export { clearDmmData, exportDmmLog, exportTestCsv, setLoop } from './dmm';
+export { hideDataLost, setLostSound } from './dmmWatch';
 export { exportDecCsv } from './decoder';
 export { discardSaved, restoreSaved } from './saved';
 export { clearHistory, clearRef, freezeRef, historyOn, onHistory, loadRefCsv, scopeData, showHistory, shownMarks, shownMeas, stepHistory } from './scopeData';
@@ -97,6 +99,8 @@ useDev.subscribe((s, prev) => {
 // next session's loop from starting (startLoop). A Bode sweep takes it again once the same meter is back.
 useDev.subscribe((s, prev) => {
   if (prev.link === 'connected' && s.link !== 'connected') {
+    // Disconnect and a profile switch, in the panel or on the meter's keys (followProfile: the link stays open), are the user's own.
+    if (s.link === 'reconnecting' && link.closed) linkLost();
     stopDmmLog();
     leaveOwed = false; // a meter met later never saw this Decoder
     if (s.lease) set({ lease: null });

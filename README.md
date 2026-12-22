@@ -80,6 +80,8 @@ open the [live app](https://fyfar.github.io/openosc-panel/) in the free **Bluefy
 - **Pass/Fail testing of parts**: check resistors, diodes and capacitors against a reference and a
   tolerance, with an optional beep. Each part becomes a row, the batch gets its yield and
   statistics, and the list exports as CSV.
+- **Told when the data stops:** if the meter gives no new reading for 10 seconds while logging, or the connection drops, a red
+  line says since when, in every view, with **Continue logging** once it is back and a sound if you want one.
 - **Logging sessions and laps:** stop and go on in the same recording, mark laps, and hear a trigger start or stop
   (browser, and the Wireless Module's buzzer from OpenOSC 0.23.19).
 - **dB readout** in AC V and mV (dBm at 50 or 600 Ω, dBu, dBV or relative to a reading), and a **4-20 mA current

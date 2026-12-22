@@ -10,6 +10,7 @@ import { connectTexts, msgText } from './caps';
 import * as io from './io';
 import { choicesAt, here, linksAt, onModule, wsAddress } from './transports';
 import { language, LANGUAGES, N_, setLanguage, t } from './i18n';
+import { logMatches, shownFunc, startDmmLog } from './dmmlog';
 import { set, setWorkspace, THEMES, unsavedData, useDev, type State } from './store';
 import { boardLabel, cmdOff, modeTabOff, calOff, deviceOf, installOff, firmwareLabel, useDevice, workspaceOff } from './views/screens';
 import { setTheme } from './theme';
@@ -118,6 +119,7 @@ function Live() {
         {agentOpen && <AgentPanel />}
         {consoleOpen && <Console />}
       </div>
+      <DataLost />
       <SignalWarning />
       <StatusBar />
       {shot && <ScreenshotDialog />}
@@ -421,6 +423,33 @@ function StatusBar() {
         </a>
       </span>
     </footer>
+  );
+}
+
+// A recording that gets no more readings, in every view: silent (until the next reading) or ended by a lost link (until
+// closed or logging starts again). Going on is offered where its reading shows
+// and fits the recorded data.
+function DataLost() {
+  const lost = useDev((s) => s.dataLost);
+  const canStart = useDev((s) => {
+    const { func, tc } = shownFunc(s);
+    return s.link === 'connected' && s.mode === 'dmm' && !s.logging && !s.armed && logMatches(s.recorded, func, s.fahrenheit, tc);
+  });
+  if (!lost) return null;
+  const time = new Date(lost.at).toLocaleTimeString([], { hour12: false });
+  return (
+    <div role="alert" className="flex items-center gap-2 border-t border-danger/50 bg-panel px-4 py-1 text-xs text-danger">
+      <TriangleAlert size={13} className="shrink-0" />
+      <span className="flex-1">
+        {lost.why === 'link'
+          ? t('Logging ended: the connection to the multimeter was interrupted. Last reading at {time}.', { time })
+          : t('No new reading from the multimeter since {time}. Logging goes on when it answers again.', { time })}
+      </span>
+      {lost.why === 'link' && canStart && <Btn className="px-2 py-0.5" onClick={startDmmLog}>{t('Continue logging')}</Btn>}
+      <button type="button" aria-label={t('Hide this warning')} title={t('Hide this warning')} className="shrink-0 text-muted hover:text-fg" onClick={io.hideDataLost}>
+        <X size={13} />
+      </button>
+    </div>
   );
 }
 

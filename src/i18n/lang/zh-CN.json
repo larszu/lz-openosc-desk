@@ -990,5 +990,8 @@
   "This view stopped. The connection and the other views still work.": "此视图已停止。连接和其他视图仍可使用。",
   "Try again": "重试",
   "Open Scope or Multimeter here to switch it back": "在此打开示波器或万用表即可切回",
-  "Device shows {mode}": "设备显示 {mode}"
+  "Device shows {mode}": "设备显示 {mode}",
+  "Sound when readings stop": "读数中断时发出提示音",
+  "Logging ended: the connection to the multimeter was interrupted. Last reading at {time}.": "记录已结束：与万用表的连接中断。最后读数时间 {time}。",
+  "No new reading from the multimeter since {time}. Logging goes on when it answers again.": "自 {time} 起未收到万用表的新读数。恢复响应后将继续记录。"
 }
