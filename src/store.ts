@@ -164,6 +164,10 @@ export type State = {
   armed: boolean; // waiting for `trig.start`; never while logging
   trig: Trig; // app-only: never in the `dmm` slice, which is diffed into SCPI
   trigSound: boolean; // alerts on trigger starts and stops; off on every load, kept across function changes
+  // Logging or armed and no more readings (io/dmmWatch.ts): since when (ms), and whether the meter is silent or the link
+  // was lost, which ended the log. lostSound: alerts on it; off on every load.
+  dataLost: { at: number; why: 'silent' | 'link' } | null;
+  lostSound: boolean;
   update: boolean; // a newer deploy exists (src/pwa.ts); the user decides when to reload
   offline: boolean; // working without a device: the offline shell (src/offline.ts)
 
@@ -318,6 +322,8 @@ export const useDev = create<State>((set) => ({
   armed: false,
   trig: NO_TRIG,
   trigSound: false,
+  dataLost: null,
+  lostSound: false,
 
   dmm: { func: 'VDC', auto: true, range: 0, hold: false, holdMode: 'MAN', rel: false, cj: null, tcType: null },
   ranges: [],

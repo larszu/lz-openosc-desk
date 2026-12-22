@@ -6,6 +6,7 @@ import { link, runLoop, stopLoop } from '../src/io/core.ts';
 import { setMode } from '../src/io/index.ts'; // also: the store → SCPI subscription
 import { dmmPreview, dmmRec, logMatches, setTrig, setTrigSound, startDmmLog, stopDmmLog } from '../src/dmmlog.ts';
 import { clearDmmData, dmmLoop } from '../src/io/dmm.ts';
+import { hideDataLost, setLostSound } from '../src/io/dmmWatch.ts';
 import { Recording, REC_MAX } from '../src/recording.ts';
 import { emptyStats } from '../src/stats.ts';
 import { NO_TRIG, useDev } from '../src/store.ts';
@@ -14,9 +15,9 @@ import { dmmCsv, fakePort, freshDmm, IDN, lastValue, recValues, until, asMeter }
 // A fake meter the test turns: function, ranges and reading. `seq` stands still while `held`. `buzzer`: the
 // Wireless Module's (scpi/common.cpp): played, refused -221 (no module, no buzzer, link off), or -113 before 0.23.19.
 function fakeMeter() {
-  const m = { id: 0, func: 'VOLT', ranges: '3,2.5,25,250', value: '1.5', status: 0, seq: 1000, held: false, buzzer: 'plays' as 'plays' | 'none' | 'old', err: '' };
+  const m = { id: 0, func: 'VOLT', ranges: '3,2.5,25,250', value: '1.5', status: 0, seq: 1000, held: false, hold: 0, buzzer: 'plays' as 'plays' | 'none' | 'old', err: '' };
   const dev = fakePort((c) => {
-    if (c === 'SYST:DMM:RES?') return `${m.id},${m.value},${m.status},NAN,0,1,1,0,0,${m.held ? m.seq : ++m.seq},0`;
+    if (c === 'SYST:DMM:RES?') return `${m.id},${m.value},${m.status},NAN,0,1,1,${m.hold},0,${m.held ? m.seq : ++m.seq},0`;
     if (c.startsWith('SYST:WIRE:BUZZ ')) { m.err = { plays: '', none: '-221,"Settings conflict"', old: '-113,"Undefined header"' }[m.buzzer]; return null; }
     if (c === 'SYST:ERR?') { const e = m.err || '0,"No error"'; m.err = ''; return e; }
     const cfg: Record<string, string> = {
@@ -34,6 +35,15 @@ function fakeMeter() {
     await until(() => (useDev.getState().reading?.seq ?? 0) >= to, `reading ${value}`);
   };
   return { m, dev, VDC, RES, feed };
+}
+// The meter loop runs on V DC, on firmware with the buzzer.
+async function onVolts({ m, dev, VDC, feed }: ReturnType<typeof fakeMeter>, value: string) {
+  useDev.setState({ reading: null, ...asMeter({ model: 'ZT703S', serial: 'T', fw: '0.23.31' }) });
+  await link.open(dev.port);
+  await freshDmm();
+  runLoop('dmm', dmmLoop);
+  Object.assign(m, VDC);
+  await feed(value);
 }
 const dmmState = () => useDev.getState();
 const nulls = () => recValues().filter(Number.isNaN).length;
@@ -184,6 +194,76 @@ const nulls = () => recValues().filter(Number.isNaN).length;
   await stopLoop();
   await link.close();
   useDev.setState({ link: 'disconnected', mode: 'scope', profile: 'DS1052' });
+  await freshDmm();
+}
+
+// --- readings that stop (#152): told once while logging or armed, after 10 s and five polls, gone with the next
+// reading; a lost link says why the log ended; a user's Disconnect, HOLD and an idle panel say nothing
+{
+  const fake = fakeMeter(), { m, dev, feed } = fake;
+  const realNow = performance.now.bind(performance);
+  let ahead = 0;
+  performance.now = () => realNow() + ahead;
+  const polls = async (n: number) => { const sent = () => dev.written.filter((c) => c === 'SYST:DMM:RES?').length, to = sent() + n; await until(() => sent() >= to, 'polls go on'); };
+  const lost = () => dmmState().dataLost?.why ?? null;
+  const beeps = () => dev.written.filter((c) => c.startsWith('SYST:WIRE:BUZZ')).length;
+  await onVolts(fake, '1.5');
+
+  m.held = true;
+  ahead += 11_000;
+  await polls(8);
+  assert.equal(lost(), null, 'nothing is logged: a silent meter is no loss');
+  m.held = false;
+  await feed('1.5');
+
+  setLostSound(true);
+  startDmmLog();
+  await feed('1.5');
+  m.held = true;
+  await polls(8);
+  assert.equal(lost(), null, 'a few polls without news are within the 10 s');
+  const before = Date.now();
+  ahead += 11_000;
+  await until(() => lost() === 'silent', 'the silence is told');
+  assert.ok(dmmState().dataLost!.at < before - 9_000 && dmmState().logging, 'since the last reading, and logging goes on');
+  await until(() => beeps() === 1, 'one Low tone');
+  assert.deepEqual([Number.isNaN(lastValue()), dmmRec.last === dmmRec.t(dmmRec.length - 2)], [true, true], 'the line breaks at the last reading');
+  hideDataLost();
+  await polls(8);
+  assert.deepEqual([lost(), beeps()], [null, 1], 'hidden: the same silence is not told twice');
+  m.held = false;
+  await feed('1.6');
+  m.held = true;
+  ahead += 11_000;
+  await until(() => lost() === 'silent', 'the next silence is told again');
+  m.held = false;
+  await until(() => lost() === null, 'and gone with the next reading');
+  Object.assign(m, { hold: 1, held: true });
+  await until(() => dmmState().dmm.hold, 'HOLD on the meter');
+  ahead += 11_000;
+  await polls(8);
+  assert.equal(lost(), null, 'a held reading stands still on purpose');
+  Object.assign(m, { hold: 0, held: false });
+  await until(() => !dmmState().dmm.hold, 'HOLD off');
+
+  useDev.setState({ link: 'connected' });
+  setLostSound(false);
+  useDev.setState({ link: 'reconnecting' });
+  assert.deepEqual([lost(), dmmState().logging], ['link', false], 'a lost link ends the log and says so');
+  useDev.setState({ link: 'connected' });
+  assert.equal(lost(), 'link', 'still said once the meter is back');
+  startDmmLog();
+  assert.equal(lost(), null, 'until logging starts again');
+  useDev.setState({ link: 'disconnected' });
+  assert.deepEqual([lost(), dmmState().logging], [null, false], 'Disconnect is the user\'s own: nothing to say');
+  useDev.setState({ link: 'connected' });
+  useDev.setState({ link: 'reconnecting' });
+  assert.equal(lost(), null, 'a link lost while nothing is logged is the connection\'s matter');
+  useDev.setState({ link: 'disconnected' });
+
+  performance.now = realNow;
+  await stopLoop();
+  await link.close();
   await freshDmm();
 }
 
@@ -353,15 +433,10 @@ const nulls = () => recValues().filter(Number.isNaN).length;
 // --- sessions and laps: Arm/Start to Stop/Disarm is one session, a Repeat stop ends only the lap, the CSV numbers
 // both; the trigger's Sound beeps on the meter only for trigger events, quietly when it has no buzzer
 {
-  const { m, dev, VDC, feed } = fakeMeter();
+  const fake = fakeMeter(), { m, dev, VDC, feed } = fake;
   const buzzes = () => dev.written.filter((c) => c.startsWith('SYST:WIRE:BUZZ'));
   const csvTail = () => [...new Set(dmmCsv().trim().split('\n').slice(1).map((r) => r.split(',').slice(-2).join(',')))];
-  useDev.setState({ reading: null, ...asMeter({ model: 'ZT703S', serial: 'T', fw: '0.23.31' }) });
-  await link.open(dev.port);
-  await freshDmm();
-  runLoop('dmm', dmmLoop);
-  Object.assign(m, VDC);
-  await feed('0.2');
+  await onVolts(fake, '0.2');
 
   setTrig({ start: { above: true, v: 1 }, stop: { above: false, v: 0.5 }, repeat: true });
   setTrigSound(true);

@@ -990,5 +990,8 @@
   "This view stopped. The connection and the other views still work.": "Этот экран остановился. Соединение и другие экраны работают.",
   "Try again": "Повторить",
   "Open Scope or Multimeter here to switch it back": "Откройте здесь Осциллограф или Мультиметр, чтобы вернуть его",
-  "Device shows {mode}": "Устройство показывает {mode}"
+  "Device shows {mode}": "Устройство показывает {mode}",
+  "Sound when readings stop": "Звук, если показания прекратились",
+  "Logging ended: the connection to the multimeter was interrupted. Last reading at {time}.": "Запись завершена: связь с мультиметром прервалась. Последнее показание в {time}.",
+  "No new reading from the multimeter since {time}. Logging goes on when it answers again.": "Нет новых показаний мультиметра с {time}. Запись продолжится, когда он снова ответит."
 }

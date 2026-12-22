@@ -452,6 +452,7 @@ function LogPanel({ sc }: { sc: Scale }) {
   const fahrenheit = useDev((s) => s.fahrenheit);
   const full = useDev(atLimit);
   const offered = useDev((s) => s.savedOffer !== null);
+  const lostSound = useDev((s) => s.lostSound);
   // Data of another function or unit stays until cleared: nothing can be added to it.
   const other = !logging && logged > 0 && !logMatches(recorded, func, fahrenheit, tc) ? recorded : null;
   const blocked = offered
@@ -466,6 +467,7 @@ function LogPanel({ sc }: { sc: Scale }) {
         <SessionRows />
         <SaveStatus />
         <TriggerRows sc={sc} />
+        <Toggle label={t('Sound when readings stop')} on={lostSound} onChange={(on) => { if (on) unlockTone(); io.setLostSound(on); }} />
         <StartButton blocked={blocked || null} />
         <div className="grid grid-cols-2 gap-2">
           <Btn disabled={!logged} onClick={io.exportDmmLog}><Download size={13} /> CSV</Btn>

@@ -990,5 +990,8 @@
   "This view stopped. The connection and the other views still work.": "Questa vista si è fermata. La connessione e le altre viste funzionano ancora.",
   "Try again": "Riprova",
   "Open Scope or Multimeter here to switch it back": "Apri qui Oscilloscopio o Multimetro per tornarci",
-  "Device shows {mode}": "Il dispositivo mostra {mode}"
+  "Device shows {mode}": "Il dispositivo mostra {mode}",
+  "Sound when readings stop": "Suono se le letture si interrompono",
+  "Logging ended: the connection to the multimeter was interrupted. Last reading at {time}.": "Registrazione terminata: la connessione al multimetro si è interrotta. Ultima lettura alle {time}.",
+  "No new reading from the multimeter since {time}. Logging goes on when it answers again.": "Nessuna nuova lettura dal multimetro dalle {time}. La registrazione continua quando risponde di nuovo."
 }

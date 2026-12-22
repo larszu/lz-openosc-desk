@@ -10,6 +10,7 @@ import type { State } from '../store';
 import { tcCelsius, tcOf, type TcType } from '../thermocouple';
 import { t } from '../i18n';
 import { need } from '../caps';
+import { dataPolled } from './dmmWatch';
 import { alert, alive, ctl, downloadCsv, get, lastSent, link, now, num, on, onOff, remote, set } from './core';
 
 type Dmm = State['dmm'];
@@ -147,6 +148,7 @@ export async function dmmLoop(id: number) {
       waited = await poll(p);
     } catch {
       if (link.closed) break;
+      dataPolled(false);
       p.cfgDue = 0; // a query timed out (Link has resynced): re-read the config, keep polling
     }
     if (now() - p.winT > 2000) {
@@ -170,6 +172,7 @@ async function poll(p: Poll): Promise<boolean> {
   const replies = await link.texts(toMeter([...(wait ? ['READ?', 'SYST:DMM:RES?', '*CLS'] : ['SYST:DMM:RES?']), ...(type ? [TYPE_Q] : [])]));
   // SYST:DMM:RES?: func id, value, status, sec value, sec qty, range idx, range mode, HOLD, REL, seq, ts
   const f = replies[wait ? 1 : 0].split(',');
+  dataPolled(f.length >= 10 && +f[9] !== lastSeq);
   if (f.length >= 10) {
     // A type changed on the meter's keys: this reading may be of either type, so it is not used.
     if (type && typeMoved(replies.at(-1))) { lastSeq = +f[9]; await readDmmCfg(); }
