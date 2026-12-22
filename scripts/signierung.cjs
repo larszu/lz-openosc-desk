@@ -84,4 +84,4 @@ function anwenden(basis, optionen = {}, env = process.env, protokoll = console.l
   return { ...basis, mac, win };
 }
 
-module.exports = { signierung, anwenden };
+module.exports = { anwenden };
