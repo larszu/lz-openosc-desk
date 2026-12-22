@@ -387,9 +387,9 @@ This is a fork of [OpenOSC Panel by Fyfar](https://github.com/Fyfar/openosc-pane
 
 Dies ist ein Fork von OpenOSC Panel (Fyfar) fuer die OpenOSC-Firmware von bve; Design und Name bleiben unveraendert.
 
-**Install (unsigned builds / unsignierte Builds)**
-- macOS: right-click the app, then Open (Rechtsklick, Oeffnen), once.
-- Windows: SmartScreen, More info, Run anyway (Weitere Informationen, Trotzdem ausfuehren).
+**Install / Installation**
+- macOS: signed with a Developer ID and notarized by Apple; drag the app to Applications and open it (signiert und notarisiert, normal oeffnen).
+- Windows (unsigned / unsigniert): SmartScreen, More info, Run anyway (Weitere Informationen, Trotzdem ausfuehren).
 - Linux: add your user to the `dialout` group for the serial port (`sudo usermod -aG dialout $USER`, then log in again).
 
 **App updates (desktop app only)**
@@ -397,7 +397,7 @@ Dies ist ein Fork von OpenOSC Panel (Fyfar) fuer die OpenOSC-Firmware von bve; D
 - Checking, downloading and installing are three separate steps, each your own click. The download goes to your Downloads folder and is compared with the SHA-256 GitHub lists for the release; a wrong, incomplete or cancelled download is deleted.
 - *Install* opens the disk image (macOS), the installer (Windows) or your package manager (`.deb`). For the portable `.exe` and the AppImage it shows the new file, and you replace the old one. Settings stay.
 - No install while a Bode sweep, a DMM log, a file transfer, a calibration, an export or the firmware dialog is open.
-- The packages are not signed: the SHA-256 shows that the file is the released one, not who built it.
+- The macOS packages are signed and notarized. The Windows and Linux packages are not: there the SHA-256 shows that the file is the released one, not who built it.
 - This is separate from **Update firmware…**, which updates the instrument.
 
 **Desktop only:** serial access over USB works in the desktop app and in Chromium browsers with Web Serial; the MCP stdio server and file access to the instrument need the desktop build.
