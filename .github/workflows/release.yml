@@ -78,7 +78,8 @@ jobs:
       - name: Package
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          # CSC_IDENTITY_AUTO_DISCOVERY nicht auf false setzen: electron-builder findet dann auch das
+          # Zertifikat aus CSC_LINK nicht und baut still unsigniert.
         run: npx electron-builder --config electron-builder.cjs ${{ matrix.target }} --publish always
 
   single-file:
