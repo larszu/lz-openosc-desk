@@ -76,9 +76,10 @@ export const HOOKUPS: Record<Exclude<ProtoId, 'tsl4' | 'custom'>, Hookup> = {
     note: 'RS-232 swings about ±5 to ±12 V; check the range before clipping.',
   },
   b4lens: {
-    connector: '12-pin Hirose (B4 lens)',
-    pins: [{ pin: 'serial TX line', signal: 'camera to lens', probe: 'CH1 against GND' }, { pin: 'serial RX line', signal: 'lens to camera', probe: 'CH2 against GND' }, { pin: 'GND', signal: 'signal ground', probe: 'probe ground' }],
-    note: 'Pin numbers are in the lens manual; the lines are TTL or RS-232 level (check with the RS-232 line check before assuming one), and the lens supply is on the same connector: keep the probe off it.',
+    connector: 'Lens RS-232 port (box lens DE-9, handheld 10-pin Hirose) or 12-pin Hirose (B4 lens)',
+    pins: [{ pin: 'RS-232 port 2 (RxD)', signal: 'host to lens', probe: 'CH1 against GND' }, { pin: 'RS-232 port 3 (TxD)', signal: 'lens to host', probe: 'CH2 against GND' }, { pin: 'RS-232 port 5', signal: 'GND', probe: 'probe ground' },
+      { pin: 'serial TX line', signal: 'camera to lens', probe: 'CH1 against GND' }, { pin: 'serial RX line', signal: 'lens to camera', probe: 'CH2 against GND' }, { pin: 'GND', signal: 'signal ground', probe: 'probe ground' }],
+    note: 'The RS-232 port pins are those of the Fujinon L10 specification. For the 12-pin connector the pin numbers are in the lens manual; the lines are TTL or RS-232 level (check with the RS-232 line check before assuming one), and the lens supply is on the same connector: keep the probe off it.',
   },
   midi: {
     connector: 'DIN-5 (current loop)',

@@ -20,16 +20,22 @@ type Expect =
 
 const ACK: Expect = { kind: 'fixed', group: 1, cmd2: 0x01, n: 0, what: 'ACK' };
 const DEVICE_TYPE: Expect = { kind: 'fixed', group: 1, cmd2: 0x11, n: 2, what: 'Device Type' };
+const data7 = (cmd2: number, n: number, what: string): Expect => ({ kind: 'fixed', group: 7, cmd2, n, what });
 
 // Keyed by group (CMD1 >> 4) and CMD2, as in sony9.ts: the data count is not part of the identity.
 const key = (group: number, cmd2: number) => (group << 8) | cmd2;
 // 00.0C LOCAL DISABLE, 00.1D LOCAL ENABLE: Return 10.01 ACK. 00.11 DEVICE TYPE REQUEST: Return
 // 12.11 DEVICE TYPE (2 data bytes, the device ID).
-// Group 2 transport control (20.00 STOP .. 24.31 CUE UP WITH DATA): Return 10.01 ACK.
+// Group 2 transport control (20.00 STOP .. 20.6B FREEZE ON): Return 10.01 ACK.
+// Group 6 edit senses (p. 7): 60.10 -> 74.10, 60.11 -> 74.11, 60.30 -> 71.30, 60.31 -> 74.31, 60.36 -> 71.36.
 const FIXED = new Map<number, Expect>([
   [key(0, 0x0C), ACK], [key(0, 0x1D), ACK], [key(0, 0x11), DEVICE_TYPE],
-  ...[0x00, 0x01, 0x02, 0x04, 0x05, 0x0F, 0x10, 0x20, 0x11, 0x12, 0x13, 0x21, 0x22, 0x23, 0x30, 0x31]
+  ...[0x00, 0x01, 0x02, 0x04, 0x05, 0x0F, 0x10, 0x20, 0x11, 0x12, 0x13, 0x21, 0x22, 0x23, 0x30, 0x31,
+    0x40, 0x41, 0x42, 0x54, 0x55, 0x60, 0x61, 0x63, 0x64, 0x65, 0x6A, 0x6B]
     .map((c) => [key(2, c), ACK] as [number, Expect]),
+  [key(6, 0x10), data7(0x10, 4, 'In Data')], [key(6, 0x11), data7(0x11, 4, 'Out Data')],
+  [key(6, 0x30), data7(0x30, 1, 'Edit Preset Data')], [key(6, 0x31), data7(0x31, 4, 'Preroll Time Data')],
+  [key(6, 0x36), data7(0x36, 1, 'Timer Mode Status')],
 ]);
 // Group 4 preset/select control (44.04 PRESET TIMECODE and the other 4X presets): Return 10.01 ACK.
 const PRESET_GROUP = 4;
@@ -61,6 +67,11 @@ function timeExpect(d: number): Expect | null {
   return { kind: 'time', t74, t78 };
 }
 
+// 61.0A TC GEN DATA SENSE, DATA-1 (p. 14): 01 the time, 10 the user bits, 11 both.
+const TC_GEN: Record<number, Expect> = {
+  0x01: data7(0x08, 4, 'TC Gen Data'), 0x10: data7(0x09, 4, 'TC Gen User Bits'), 0x11: data7(0x08, 8, 'TC Gen Data'),
+};
+
 // 61.20 STATUS SENSE: DATA-1 high nibble the first status byte, low nibble the count; Return 7X.20
 // STATUS DATA with that many bytes.
 function expectOf(cmd: Packet): Expect | null {
@@ -68,6 +79,7 @@ function expectOf(cmd: Packet): Expect | null {
   if (group === PRESET_GROUP) return ACK;
   if (group === 6 && cmd2 === 0x20) return data.length ? { kind: 'status', n: data[0] & 0x0F } : null;
   if (group === 6 && cmd2 === 0x0C) return data.length ? timeExpect(data[0]) : null;
+  if (group === 6 && cmd2 === 0x0A) return TC_GEN[data[0]] ?? null;
   return FIXED.get(key(group, cmd2)) ?? null;
 }
 
@@ -95,6 +107,8 @@ function judge(e: Expect, r: Packet): Verdict {
     return length(pair(e.group, e.n, e.cmd2), [e.n]);
   }
   if (group !== 7) return wrongType();
+  // 70.0D REQUEST TIME DATA MISSING: the deck has none of the time asked for (pp. 7 and 16).
+  if (e.kind === 'time' && cmd2 === 0x0D) return length(pair(7, 0, 0x0D), [0]);
   if (e.kind === 'status') return cmd2 === 0x20 ? length(pair(7, e.n, 0x20), [e.n]) : wrongType();
   const in74 = e.t74.includes(cmd2), in78 = e.t78.includes(cmd2);
   if (!in74 && !in78) return wrongType();

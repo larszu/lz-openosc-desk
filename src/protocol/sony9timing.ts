@@ -3,7 +3,7 @@
 // parseSony9 and the byte times they came from; needs both directions of the link captured.
 import type { SerialByte } from '../decode/bytes';
 import { latencyStats, type Latency } from './explore';
-import { addMark, byLine, byteTime, gapS, limitMs, ms, packetByteTimes, withMarks, type Mark } from './frame';
+import { addMark, byLine, byteTime, gapS, limitMs, ms, packetByteTimes, withMarks, type LineFrame, type Mark } from './frame';
 import { PASTE_LINE } from './hex';
 import { SONY9_BYTE_GAP_S, SONY9_LINE } from './sony9';
 import type { Packet } from './types';
@@ -13,6 +13,11 @@ import type { Packet } from './types';
 // controller gives up after 10 msec. Sony 9-967-242-01 (1989), section 4 "Communication Protocol",
 // item (4), page 4.
 const SONY9_REPLY_S = 9e-3;
+
+// The limits of one command/reply link and who answers on it. The Fujinon L10 lens link (b4lens.ts)
+// works the same way, one reply per command, so it shares this check.
+export type LinkLimits = { frame: LineFrame; replyS: number; byteGapS: number; who: string };
+const SONY9_LIMITS: LinkLimits = { frame: SONY9_LINE.frame, replyS: SONY9_REPLY_S, byteGapS: SONY9_BYTE_GAP_S, who: 'deck' };
 
 const TIMING_NOTE = {
   oneLine: 'Reply timing needs both directions (CH1 and CH2).',
@@ -42,10 +47,10 @@ function firstAt(ps: Packet[], t: number): number {
   return lo;
 }
 
-export function sonyTiming(packets: Packet[], bytes: SerialByte[], baud: number = SONY9_LINE.baud): SonyTiming {
+export function sonyTiming(packets: Packet[], bytes: SerialByte[], baud: number = SONY9_LINE.baud, lim: LinkLimits = SONY9_LIMITS): SonyTiming {
   if (bytes.some((b) => b.line === PASTE_LINE)) return { packets, summary: null, pairs: [], note: TIMING_NOTE.pasted };
   if (byLine(bytes).length < 2) return { packets, summary: null, pairs: [], note: TIMING_NOTE.oneLine };
-  const byteS = byteTime(baud, SONY9_LINE.frame);
+  const byteS = byteTime(baud, lim.frame);
   const times = packetByteTimes(packets, bytes);
   const endOf = (p: Packet) => { const t = times.get(p) ?? [p.t]; return t[t.length - 1] + byteS; };
   const marks = new Map<Packet, Mark>();
@@ -63,13 +68,13 @@ export function sonyTiming(packets: Packet[], bytes: SerialByte[], baud: number 
     const ps = lineOf(l);
     ps.forEach((p, i) => {
       const idle = maxIdle(times.get(p) ?? [], byteS);
-      if (idle > gapS(byteS)) mark(p, `byte gap ${ms(idle)}`, `${ms(idle)} pause inside this telegram, within the ${limitMs(SONY9_BYTE_GAP_S)} limit`);
+      if (idle > gapS(byteS)) mark(p, `byte gap ${ms(idle)}`, `${ms(idle)} pause inside this telegram, within the ${limitMs(lim.byteGapS)} limit`);
       const next = ps[i + 1];
       if (!p.err?.includes('incomplete') || !next) return;
       const gap = next.t - endOf(p);
-      const over = gap > SONY9_BYTE_GAP_S;
+      const over = gap > lim.byteGapS;
       if (over) gapsOver++;
-      mark(p, `byte gap ${ms(gap)}`, `${ms(gap)} pause after this telegram's last byte${over ? `, over the ${limitMs(SONY9_BYTE_GAP_S)} the deck waits` : ''}`);
+      mark(p, `byte gap ${ms(gap)}`, `${ms(gap)} pause after this telegram's last byte${over ? `, over the ${limitMs(lim.byteGapS)} the ${lim.who} waits` : ''}`);
     });
   }
 
@@ -93,19 +98,19 @@ export function sonyTiming(packets: Packet[], bytes: SerialByte[], baud: number 
       const r = replyIn(l, end - byteS / 2, until);
       if (!r) {
         // The last command of a capture had no deck reply only if the capture ran past its limit.
-        if (until === Infinity && lastT < end + SONY9_REPLY_S) return;
+        if (until === Infinity && lastT < end + lim.replyS) return;
         missing++;
-        mark(c, 'no reply', `no deck reply before ${until === Infinity ? 'the capture ended' : 'the next command'}`);
+        mark(c, 'no reply', `no ${lim.who} reply before ${until === Infinity ? 'the capture ended' : 'the next command'}`);
         return;
       }
       used.add(r);
       pairs.push({ cmd: index.get(c)!, reply: index.get(r)! });
       const latencyS = Math.max(0, r.t - end);
       latencies.push({ latencyS });
-      const isLate = latencyS > SONY9_REPLY_S;
+      const isLate = latencyS > lim.replyS;
       if (isLate) late++;
       mark(c, `reply ${ms(latencyS)}${isLate ? ' · LATE' : ''}`,
-        `${r.name} ${ms(latencyS)} after the command's end${isLate ? `, over the ${limitMs(SONY9_REPLY_S)} limit` : ''}`);
+        `${r.name} ${ms(latencyS)} after the command's end${isLate ? `, over the ${limitMs(lim.replyS)} limit` : ''}`);
     });
   }
 
@@ -113,12 +118,12 @@ export function sonyTiming(packets: Packet[], bytes: SerialByte[], baud: number 
 }
 
 // The one line under the packet table.
-export function timingLine(t: SonyTiming): string {
+export function timingLine(t: SonyTiming, lim: LinkLimits = SONY9_LIMITS): string {
   const s = t.summary;
   if (!s) return t.note ?? '';
   const lat = s.latency;
   const head = lat
     ? `Reply time min ${(lat.min * 1000).toFixed(1)} / median ${(lat.median * 1000).toFixed(1)} / max ${ms(lat.max)}`
     : 'No command/reply pairs';
-  return [head, `${s.late} over ${limitMs(SONY9_REPLY_S)}`, `${s.missing} missing`, `${s.gapsOver} byte gaps over ${limitMs(SONY9_BYTE_GAP_S)}`].join(' · ');
+  return [head, `${s.late} over ${limitMs(lim.replyS)}`, `${s.missing} missing`, `${s.gapsOver} byte gaps over ${limitMs(lim.byteGapS)}`].join(' · ');
 }
