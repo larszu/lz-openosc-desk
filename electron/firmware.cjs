@@ -20,10 +20,11 @@ const DRIVE_WAIT_MS = 60000;
 const UA = 'lz-openosc-desk'; // GitHub's API refuses requests without a User-Agent; a generic one
 
 // Nothing is fetched outside the allowlist (electron/firmware-repos.cjs): the firmware repos and the
-// Retro-Go build repos (bve/OpenOSC-RetroGo, larszu/OpenOSC-RetroGo) on GitHub, and GitHub's object
+// Retro-Go build repos (bve/OpenOSC-RetroGo, larszu/OpenOSC-RetroGo) and the app's own on GitHub, and GitHub's object
 // stores a release asset redirects to. Every redirect hop is checked again.
 
-function get(url, max, accept, hops = 5) {
+// The 200 response, unread. electron/updates.cjs streams an app package from it to a file.
+function open(url, max, accept, hops = 5) {
   return new Promise((resolve, reject) => {
     if (!allowedUrl(url)) return reject(new Error(`refusing to fetch from ${url}`));
     const req = https.get(url, { headers: { 'User-Agent': UA, Accept: accept }, timeout: 30000 }, (res) => {
@@ -31,22 +32,26 @@ function get(url, max, accept, hops = 5) {
       if (statusCode >= 300 && statusCode < 400 && headers.location) {
         res.resume();
         if (!hops) return reject(new Error('too many redirects'));
-        return resolve(get(new URL(headers.location, url).toString(), max, accept, hops - 1));
+        return resolve(open(new URL(headers.location, url).toString(), max, accept, hops - 1));
       }
       if (statusCode !== 200) { res.resume(); return reject(new Error(`HTTP ${statusCode} from ${new URL(url).hostname}`)); }
       if (+(headers['content-length'] ?? 0) > max) { res.destroy(); return reject(new Error('file too large')); }
-      const parts = [];
-      let n = 0;
-      res.on('data', (c) => {
-        n += c.length;
-        if (n > max) { res.destroy(); reject(new Error('file too large')); } else parts.push(c);
-      });
-      res.on('end', () => resolve(Buffer.concat(parts)));
-      res.on('error', reject);
+      resolve(res);
     });
     req.on('timeout', () => req.destroy(new Error('timeout')));
     req.on('error', reject);
   });
+}
+
+async function get(url, max, accept) {
+  const parts = [];
+  let n = 0;
+  for await (const c of await open(url, max, accept)) {
+    n += c.length;
+    if (n > max) throw new Error('file too large'); // leaving the loop destroys the response
+    parts.push(c);
+  }
+  return Buffer.concat(parts);
 }
 
 async function releases(channel) {
@@ -154,4 +159,4 @@ function register() {
   ipcMain.handle('fw:stageRecovery', (e, a) => stageRecovery(e, a));
 }
 
-module.exports = { register, get, volumes, listDir };
+module.exports = { register, get, open, run, volumes, listDir };
