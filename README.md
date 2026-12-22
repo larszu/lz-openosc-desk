@@ -59,7 +59,7 @@ open the [live app](https://fyfar.github.io/openosc-panel/) in the free **Bluefy
 - **Status poller** (Generator, Arbitrary workspace): a hex telegram becomes a repeating UART table at the chosen baud and frame; for status inquiries only.
 - **Custom protocols** (Unknown protocol workbench): "Save as protocol" turns the largest telegram group into a versioned JSON definition (sync, fixed length, fields with value names, checksum), kept in localStorage, importable and exportable, and decodes with it.
 - **Agent access (MCP)** is also in the offline view, which marks the tools that need a device.
-- **B4 lens link** is a Protocol panel decoder (length, function, data, checksum frames at 38400); function names stay "unknown" until the Fujinon L10 table is added to `src/protocol/b4lens.ts`.
+- **B4 lens link (Fujinon L10)** is a Protocol panel decoder: iris, zoom and focus control and positions in %, lens name, F number, focal lengths, extender, switches and Precision Focus, by the function codes of Fujinon's L10 specification 1.40. With both directions captured, each command is paired with the lens's answer and timed against the 10 ms limit. Codes that specification does not list show as unknown with their raw data; it describes the lens's RS-232 port, so on the 12-pin connector take the names as likely, not certain. Not tried on a lens yet.
 - **Line check** (Analyses) also grades composite video sync: sync width, line period against 625/50 and 525/60, and sync amplitude, with the bandwidth limits stated.
 - **Record tools** (Scope, Analyses): Math traces (sum, difference, product with factor, ratio, invert, integrate, differentiate), up to 4 reference waveforms with RMS deviation and a mask, pass/fail limits on measurements with counters and running statistics.
 - **Edge latency** (Serial decode): time from a contact edge on CH1/CH2 (threshold, debounce) to the first matching message (name or hex prefix), with min/median/p95/max, histogram, edges without a message, messages without an edge, and CSV.
@@ -80,6 +80,12 @@ open the [live app](https://fyfar.github.io/openosc-panel/) in the free **Bluefy
 - **Pass/Fail testing of parts**: check resistors, diodes and capacitors against a reference and a
   tolerance, with an optional beep. Each part becomes a row, the batch gets its yield and
   statistics, and the list exports as CSV.
+- **Told when the data stops:** if the meter gives no new reading for 10 seconds while logging, or the connection drops, a red
+  line says since when, in every view, with **Continue logging** once it is back and a sound if you want one.
+- **Logging sessions and laps:** stop and go on in the same recording, mark laps, and hear a trigger start or stop
+  (browser, and the Wireless Module's buzzer from OpenOSC 0.23.19).
+- **dB readout** in AC V and mV (dBm at 50 or 600 Ω, dBu, dBV or relative to a reading), and a **4-20 mA current
+  loop** function with percent and your own scale (OpenOSC 0.23.30 or newer).
 - **Thermocouple types B, E, J, N, R, S and T**, besides type K. On OpenOSC 0.22.12 or newer the
   meter converts them itself; on older firmware the panel converts the meter's millivolts
   (NIST ITS-90) with a cold-junction temperature you enter.
@@ -106,6 +112,12 @@ open the [live app](https://fyfar.github.io/openosc-panel/) in the free **Bluefy
   traces fading on screen with persistence, as on the meter.
 - **Two reference traces:** freeze the trace on screen, or load a CSV you exported earlier, and
   compare it with the live signal.
+- **Live tests** (below the trace) on every capture the panel measures, a few a second:
+  - *References*: keep up to four traces, or load a scope CSV. Each has its own colour and name, keeps the volts/div it was
+    taken with and stays after a restart. The difference to one of them shows as a trace and as RMS deviation.
+  - *Trend*: one measurement over time with min, max, mean and σ, exported as CSV.
+  - *Limit test*: limits on measurements (min/max or nominal ± %) and a mask around a reference (± divisions), with
+    counters and the failing part marked. On a fail it can stop the scope, beep and save the capture as CSV.
 - **Export the full capture record**, not just what's on screen: as CSV, or as a PulseView (.sr)
   session that opens in PulseView and sigrok-cli as is. A PNG of the screen, with the readouts and
   cursor values, is one click too.
@@ -137,6 +149,7 @@ open the [live app](https://fyfar.github.io/openosc-panel/) in the free **Bluefy
   Bluetooth as over USB.
 - **The same results as the device's own Bode:** peak or notch, both −3 dB corners and the
   bandwidth, gain and phase margin, and the roll-off in dB per decade.
+- **Save, load and compare sweeps**, and export the plot as PNG.
 - **A and B cursors** that snap to measured points and read frequency, gain and phase at each, plus
   the difference between them. Hover for any point, drag to zoom, export every point as CSV.
 - **Impedance analyzer:** with a known resistor in series, the same sweep measures a capacitor, inductor or
@@ -180,14 +193,17 @@ open the [live app](https://fyfar.github.io/openosc-panel/) in the free **Bluefy
 - **Read the bytes as studio protocols**: Sony 9-pin, VISCA, Pelco-D, Pelco-P, TSL UMD 3.1/4.0/5.0,
   Probel SW-P-08, Panasonic PTZ (AW-HE/AW-UE, RS-422), Sony LANC (Control-L), ASCII lines (RS-232), MIDI and DMX512/RDM, with named commands, checksum OK/bad and a 512-slot DMX grid that marks changed
   slots; click up to 8 slots (or 16-bit coarse/fine pairs) to plot them over time with spikes, ±1
-  jitter and split 16-bit values flagged. Sony 9-pin Status Data replies read as deck state (play, record, servo lock, ...), and
+  jitter and split 16-bit values flagged. Sony 9-pin names the edit controller commands too (in/out points, preview, auto edit, edit preset
+  channels, the audio in/out points and speed, remaining-time and record-inhibit senses of later decks) and the playlist and seek commands of
+  disk recorders, gives jog, var and shuttle as a multiple of play speed, and reads Status Data replies as deck state (play, record, servo lock, ...);
   reply times and byte gaps are checked against the 9 ms / 10 ms protocol limits. Each reply is
   checked against its command (expected reply type and length, NAK reasons). The timecode the
   deck reports (LTC, VITC, Timer-1) is checked against its transport state at 24, 25, 29.97 DF or
   30 fps: jumps, frozen time in PLAY, time running in STOP, invalid values and DF violations. With
   house LTC on the other channel, the deck's reported time is compared with it (offset, lag, drift,
   freezes and LTC dropouts). The Device Type reply names the deck (Sony, Blackmagic HyperDeck and
-  others) with its 525/625 standard and notes the commands that deck does not support. VISCA commands
+  others) with its 525/625 standard and notes the commands that deck does not support
+  (for a HyperDeck every unanswered or refused command its manual does not list). VISCA commands
   are paired with their ACK and Completion per camera and socket (also on one shared RS-485
   line), with reply times, missing replies and error replies such as Command buffer full. Pan/tilt
   position commands and inquiry replies fill a per-camera state table. Panasonic PTZ reads both
@@ -219,7 +235,7 @@ open the [live app](https://fyfar.github.io/openosc-panel/) in the free **Bluefy
   on the captured bytes and ranks the likely protocols, with a note when the line rate looks wrong.
   Paste hex to try it without a device, or **save a capture** with its byte times and open it
   again later: every timing check runs offline. **Work offline** on the connect screen opens the
-  Protocol panel, saved captures and the [`examples/`](examples/) without a device (Sony 9-pin, VISCA, Pelco-D/P, TSL UMD 3.1 and 5.0, DMX512, RDM, Probel, Panasonic PTZ, LANC, MIDI, ASCII; `npm run examples` rewrites them)
+  Protocol panel, saved captures and the [`examples/`](examples/) without a device (Sony 9-pin, VISCA, Pelco-D/P, TSL UMD 3.1 and 5.0, DMX512, RDM, Probel, Panasonic PTZ, LANC, MIDI, ASCII, Fujinon L10; `npm run examples` rewrites them)
   (`ascii-switcher.json`: Extron-style ties, a version query and one unanswered command).
 - **A workbench for undocumented links:** telegram lengths, a field map per shape, a checksum
   hunter (sums, XOR, CRCs) and request/reply latency, exported as JSON or CSV. An A/B diff of two
@@ -376,6 +392,14 @@ Dies ist ein Fork von OpenOSC Panel (Fyfar) fuer die OpenOSC-Firmware von bve; D
 - Windows: SmartScreen, More info, Run anyway (Weitere Informationen, Trotzdem ausfuehren).
 - Linux: add your user to the `dialout` group for the serial port (`sudo usermod -aG dialout $USER`, then log in again).
 
+**App updates (desktop app only)**
+- At start the app checks this repository's releases and tells you when a newer version has a package for your system. Switch it off under *Check at start*; **⋮ → Check for app updates…** (also on the connect screen) always works.
+- Checking, downloading and installing are three separate steps, each your own click. The download goes to your Downloads folder and is compared with the SHA-256 GitHub lists for the release; a wrong, incomplete or cancelled download is deleted.
+- *Install* opens the disk image (macOS), the installer (Windows) or your package manager (`.deb`). For the portable `.exe` and the AppImage it shows the new file, and you replace the old one. Settings stay.
+- No install while a Bode sweep, a DMM log, a file transfer, a calibration, an export or the firmware dialog is open.
+- The packages are not signed: the SHA-256 shows that the file is the released one, not who built it.
+- This is separate from **Update firmware…**, which updates the instrument.
+
 **Desktop only:** serial access over USB works in the desktop app and in Chromium browsers with Web Serial; the MCP stdio server and file access to the instrument need the desktop build.
 
 **Safety:** the USB port and both inputs are not isolated (probe ground = computer ground). Run the laptop on battery or via an isolated USB hub. The Protocol panel shows a hookup guide with pinouts per protocol.
@@ -384,8 +408,12 @@ Dies ist ein Fork von OpenOSC Panel (Fyfar) fuer die OpenOSC-Firmware von bve; D
 
 - A **ZOYI ZT703S** with **OpenOSC 0.21.4 or newer** (tested on 0.21.4 to 0.21.19, 0.22 and
   0.23). Older or unrecognised firmware gets a warning before connecting, and features it lacks
-  stay off. The **ZT706S** works too: a ZT706S owner reported it working with the panel. Reports
+  stay off. The **ZT706S** works too (reported by an owner). Reports
   welcome.
+- **Other firmware** that describes itself as [COMMANDS.md](./COMMANDS.md) asks works too, with the instruments it
+  reports: switch on *Show all serial ports* on the connect screen (the desktop app then lists every port to pick from),
+  or type a WebSocket address on this computer. The desk's OpenOSC-only parts (panel keys, firmware update, Retro-Go,
+  files, meter decoder) stay off there, with the reason.
 - The one-channel **ZT702S / XE-702S** works with the
   [ZT702S port of OpenOSC](https://github.com/bve/OpenOSC-ZT702S) (0.23.19-702s or newer): one input, a
   square-only generator (0.1 Hz to 5 MHz) at a fixed logic level of about 3 V, no Bode. What it lacks stays

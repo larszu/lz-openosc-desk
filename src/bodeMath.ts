@@ -104,7 +104,9 @@ export function zResonance(zs: ZPt[]): { f: number; z: number } | null {
 type At = { f: number; v: number } | null; // a crossing: its frequency and the value it reports
 export type BodeResults = {
   centre: { f: number; db: number; notch: boolean } | null;
-  ref: 'passband' | 'peak'; // what f1/f2 are 3 dB under (a notch: each side's highest gain)
+  // What f1/f2 are 3 dB under (a notch: each side's highest gain). 'start' / 'stop': none, the highest gain is that
+  // end of the sweep and it isn't flat, so the passband lies beyond it (a low-pass swept from its corner up).
+  ref: 'passband' | 'peak' | 'start' | 'stop';
   f1: number | null; f2: number | null; bw: number | null; gm: At; pm: At;
   slope: number | null; // dB/decade over the last decade swept (the whole sweep when shorter)
 };
@@ -116,6 +118,21 @@ const NOTCH_DB = 6;
 // then f1/f2 are its resonance's half-power width, the number that matters there.
 const FLAT_DB_DEC = 3, FLAT_SPAN_DEC = 0.3, PASSBAND_DB = 20;
 export const wrap180 = (d: number) => d - 360 * Math.ceil((d - 180) / 360); // (-180, 180]
+
+// `pts` minus a reference (both sorted by f, the ref's phase continuous): the ref interpolated in log f at each point,
+// points outside its range dropped. Each phase difference is wrapped: the two curves were unwrapped from their own
+// first points, so they can sit a whole 360° apart. Make the result continuous afterwards.
+export function normalise(pts: BodePt[], ref: { f: number; v: number; ph: number }[]): BodePt[] {
+  const out: BodePt[] = [], last = ref.length - 1;
+  let j = 0;
+  for (const p of pts) {
+    if (!ref.length || p.f < ref[0].f || p.f > ref[last].f) continue;
+    while (j < last - 1 && ref[j + 1].f < p.f) j++;
+    const a = ref[j], b = ref[Math.min(j + 1, last)], k = b.f === a.f ? 0 : Math.log(p.f / a.f) / Math.log(b.f / a.f);
+    out.push({ f: p.f, db: p.db - (a.v + (b.v - a.v) * k), ph: wrap180(p.ph - (a.ph + (b.ph - a.ph) * k)) });
+  }
+  return out;
+}
 // Where `level` lies between a and b (0 at a, 1 at b); a flat pair crosses nothing.
 const between = (a: number, b: number, level: number) => (a === b || (level < a && level < b) || (level > a && level > b) ? null : (level - a) / (b - a));
 const logF = (p: BodePt, q: BodePt, t: number) => p.f * (q.f / p.f) ** t; // log-f interpolation
@@ -176,6 +193,9 @@ function rolloff(pts: BodePt[]): number | null {
   return b.db - (p.db + t * (q.db - p.db));
 }
 
+// The end of the sweep the passband lies beyond: the highest gain is at that end, which isn't a passband.
+const beyondEnd = (pts: BodePt[], high: number) => (high === 0 ? 'start' : high === pts.length - 1 ? 'stop' : null);
+
 export function bodeResults(pts: BodePt[]): BodeResults {
   const { gm, pm } = margins(pts), slope = rolloff(pts);
   if (!pts.length) return { centre: null, ref: 'peak', f1: null, f2: null, bw: null, gm, pm, slope };
@@ -186,6 +206,8 @@ export function bodeResults(pts: BodePt[]): BodeResults {
   const drop = pts[high].db - Math.max(extreme(pts, high, -1, false), extreme(pts, high, 1, false));
   const notch = rise >= NOTCH_DB && rise > drop, c = notch ? low : high;
   const ends = [passbandEnd(pts, 1, pts[high].db), passbandEnd(pts, -1, pts[high].db)].filter((v) => v !== null);
+  const beyond = notch || ends.length ? null : beyondEnd(pts, high);
+  if (beyond) return { centre: { f: pts[high].f, db: pts[high].db, notch }, ref: beyond, f1: null, f2: null, bw: null, gm, pm, slope };
   const level = (ends.length ? Math.max(...ends) : pts[high].db) - 3;
   const f1 = bound(pts, c, -1, notch ? below - 3 : level, notch);
   const f2 = bound(pts, c, 1, notch ? above - 3 : level, notch);

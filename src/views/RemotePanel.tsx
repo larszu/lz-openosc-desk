@@ -3,11 +3,11 @@
 import { clsx } from 'clsx';
 import { Loader2, Lock, Pause, Play, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { FW, fwHas } from '../device';
 import * as io from '../io';
 import { holdMs, keyForEvent, mirrorDelay, needsConfirm, PANEL_KEYS, type PanelKey, type PanelKeyId } from '../panel';
 import { useDev } from '../store';
 import { Btn } from '../ui';
+import { firmwareLabel, panelKeysOff, useDevice } from './screens';
 
 // Held this long on a key button, the click turns into a long press (sent then, while still held).
 const UI_LONG_MS = 500;
@@ -16,8 +16,7 @@ const AFTER_PRESS_MS = 250;
 const KEY = Object.fromEntries(PANEL_KEYS.map((k) => [k.id, k])) as Record<PanelKeyId, PanelKey>;
 
 export function RemotePanel() {
-  const fw = useDev((s) => s.idn?.fw);
-  const keys = fwHas(fw, 'panelKeys');
+  const dev = useDevice(), keysOff = panelKeysOff(dev);
   const [paused, setPaused] = useState(false);
   const mirror = useMirror(!paused);
   return (
@@ -31,9 +30,9 @@ export function RemotePanel() {
       </div>
       <div className="space-y-3 p-3">
         <MirrorImage frame={mirror.frame} paused={paused} />
-        {keys ? <KeyPad onPressed={mirror.soon} /> : (
+        {!keysOff ? <KeyPad onPressed={mirror.soon} /> : (
           <p className="rounded-md border border-border bg-canvas p-3 text-xs text-muted">
-            Panel keys need OpenOSC {FW.panelKeys} or newer (SYST:KEY); this device runs {fw ?? 'an unknown version'}. The screen mirror works.
+            {keysOff}; this device runs {firmwareLabel(dev)}. The screen mirror works.
           </p>
         )}
       </div>

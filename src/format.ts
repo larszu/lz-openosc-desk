@@ -12,6 +12,34 @@ export function fmtTime(s: number): string {
   return `${+s.toPrecision(4)} s`;
 }
 
+// A stopwatch reading: `m:ss`, `h:mm:ss`, `N d hh:mm:ss`; with `tenths`, `4.2 s` under a minute.
+export function fmtDuration(s: number, tenths = false): string {
+  s = Math.max(0, s); // a PC clock step back
+  if (tenths && s < 59.95) return `${s.toFixed(1)} s`;
+  const n = Math.round(s), d = Math.floor(n / 86400), h = Math.floor(n / 3600) % 24, m = Math.floor(n / 60) % 60, sec = n % 60;
+  const p = (x: number) => String(x).padStart(2, '0');
+  if (d) return `${d} d ${p(h)}:${p(m)}:${p(sec)}`;
+  return h ? `${h}:${p(m)}:${p(sec)}` : `${m}:${p(sec)}`;
+}
+
+// dB levels of an AC voltage, each 20·log10(V / ref): dBm @R is 1 mW into R, so ref = √(R · 1 mW).
+// dB rel's ref is the one the user captured.
+export const DB_TYPES = [
+  { id: 'dBm50', label: 'dBm @50Ω', unit: 'dBm', ref: Math.sqrt(0.05) },
+  { id: 'dBm600', label: 'dBm @600Ω', unit: 'dBm', ref: Math.sqrt(0.6) },
+  { id: 'dBu', label: 'dBu', unit: 'dBu', ref: Math.sqrt(0.6) },
+  { id: 'dBV', label: 'dBV', unit: 'dBV', ref: 1 },
+  { id: 'dBrel', label: 'dB rel', unit: 'dB', ref: null },
+] as const;
+export type DbType = (typeof DB_TYPES)[number]['id'];
+export const DB_IDS = DB_TYPES.map((d) => d.id);
+
+// null for no level: a reading that is not a positive number, or dB rel without a reference.
+export function dbLevel(v: number | null, type: DbType, rel: number | null): number | null {
+  const ref = DB_TYPES.find((d) => d.id === type)!.ref ?? rel;
+  return v !== null && Number.isFinite(v) && v > 0 && ref !== null && ref > 0 ? 20 * Math.log10(v / ref) : null;
+}
+
 export function fmtVolt(v: number): string {
   const a = Math.abs(v);
   if (a !== 0 && a < 1) return `${+(v * 1e3).toPrecision(4)} mV`;

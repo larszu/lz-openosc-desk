@@ -3,7 +3,7 @@
 // while its drive is mounted. The pure rules are in src/games/library.ts.
 import type { Asset } from '../firmware/image';
 import { sha256Hex } from '../firmware/image';
-import type { Model } from '../device';
+import type { Model } from '../caps';
 import { expectedCoreSha, parseShaSums, retroGoImageName, type Build, type Entry, type RetroGoSource } from '../games/library';
 import type { FwPreset } from '../store';
 

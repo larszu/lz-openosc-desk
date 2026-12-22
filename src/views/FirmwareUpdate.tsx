@@ -6,7 +6,7 @@ import { clsx } from 'clsx';
 import { CircleCheck, Cpu, ExternalLink, FolderOpen, Loader2, ShieldAlert, TriangleAlert, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { fwAtLeast, type Model } from '../device';
+import { installBoard, versionAtLeast, type Caps, type Model } from '../caps';
 import { CHANNELS, channelReleases, defaultFor, installedBuild, installRecord, KEYLESS_SINCE, keylessRelease, loadChannel, loadInstall, LZ_NOTE, recoveryAsset, saveChannel, saveInstall, type FirmwareChannel as Channel } from '../firmware/channels';
 import { saveRetroGo, type RetroGoInstall } from '../games/library';
 import { assess, deviceName, PACKAGE_RECOVERY, expectedSha, parseImage, pickAsset, sha256Hex, type Image, type Release } from '../firmware/image';
@@ -23,9 +23,9 @@ type Phase = { at: 'idle' } | { at: 'busy'; step: string; frac?: number } | { at
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const close = () => useDev.getState().set({ fwUpdate: false });
 
-async function fromRelease(rel: Release, model: Model, channel: Channel): Promise<Loaded | string> {
-  const asset = pickAsset(rel, model);
-  if (!asset) return `${rel.tag} has no OpenOSC-Firmware-${model}.OSC`;
+async function fromRelease(rel: Release, board: Model, channel: Channel): Promise<Loaded | string> {
+  const asset = pickAsset(rel, board);
+  if (!asset) return `${rel.tag} has no OpenOSC-Firmware-${board}.OSC`;
   const bytes = new Uint8Array(await bridge()!.download(asset.browser_download_url));
   const want = expectedSha(rel, asset), got = await sha256Hex(bytes);
   return { name: asset.name, bytes, image: parseImage(bytes), sha: { want: 'sha' in want ? want.sha : null, got }, error: 'error' in want ? want.error : undefined, origin: `${rel.name}${rel.prerelease && channel === 'official' ? ' (pre-release)' : ''}`, from: { channel, tag: rel.tag } };
@@ -51,7 +51,7 @@ function useSource(channel: Channel) {
   const choose = async (rel: Release) => {
     const mine = ++pick.current;
     take(rel.tag, null, `Downloading ${rel.tag}…`);
-    const f = await fromRelease(rel, useDev.getState().model, channel).catch((e: unknown) => `Download failed: ${errText(e)}`);
+    const f = await fromRelease(rel, installBoard(useDev.getState().caps), channel).catch((e: unknown) => `Download failed: ${errText(e)}`);
     if (pick.current !== mine) return;
     if (typeof f === 'string') setLoading(f); else take(rel.tag, f, '');
   };
@@ -86,9 +86,10 @@ const checkText = (r: { fw: string; ok: boolean }, version: string) =>
       : 'The device did not answer. Check the USB cable and that the firmware has started.';
 
 // assess() plus what only the view knows: a download without a checksum, a running Bode sweep.
-function gate(file: Loaded, model: Model, fw: string | undefined, trusted: boolean, bodeRunning: boolean) {
-  const v = assess({ image: file.image, model, newerOrSame: !fw || fwAtLeast(file.image.version, fw), sha: file.sha, trusted, recoveryReadsPackage: !fw || fwAtLeast(fw, PACKAGE_RECOVERY) });
-  const extra = [file.error, bodeRunning ? 'A Bode sweep is running: stop it first' : undefined].filter((b): b is string => !!b);
+function gate(file: Loaded, board: Model, device: Caps['install'], trusted: boolean, bodeRunning: boolean) {
+  const fw = device?.version;
+  const v = assess({ image: file.image, device: board, newerOrSame: !fw || versionAtLeast(file.image.version, fw), sha: file.sha, trusted, recoveryReadsPackage: !fw || versionAtLeast(fw, PACKAGE_RECOVERY) });
+  const extra = [file.error, device ? undefined : 'The connected device does not run OpenOSC', bodeRunning ? 'A Bode sweep is running: stop it first' : undefined].filter((b): b is string => !!b);
   return { warnings: v.warnings, blockers: [...extra, ...v.blockers] };
 }
 
@@ -116,7 +117,7 @@ function remember(file: Loaded, version: string) {
 }
 
 function Updater() {
-  const { model, idn, link, unsaved, bodeRunning } = useDev(useShallow((s) => ({ model: s.model, idn: s.idn, link: s.link, unsaved: unsavedData(s), bodeRunning: s.bode.running })));
+  const { board, install: device, link, unsaved, bodeRunning } = useDev(useShallow((s) => ({ board: installBoard(s.caps), install: s.caps.install, link: s.link, unsaved: unsavedData(s), bodeRunning: s.bode.running })));
   const [channel, setChannel] = useState<Channel>(loadChannel);
   const src = useSource(channel), file = src.file;
   const [recorded, setRecorded] = useState(0); // a new install record: the 'Device runs' line reads it again
@@ -125,7 +126,7 @@ function Updater() {
   const [phase, setPhase] = useState<Phase>({ at: 'idle' });
   useEffect(() => { if (useDev.getState().link === 'connected') probePath().then(setPath, () => setPath('B')); }, []);
 
-  const verdict = file && gate(file, model, idn?.fw, src.trusted, bodeRunning);
+  const verdict = file && gate(file, board, device, src.trusted, bodeRunning);
   const busy = phase.at === 'busy';
   const ready = !!verdict && !verdict.blockers.length && link === 'connected' && !!path && (!unsaved || discard) && phase.at === 'idle';
 
@@ -151,7 +152,7 @@ function Updater() {
     <Shell busy={busy}>
       <ChannelHeader channel={channel} onChange={pickChannel} busy={busy} src={src} path={path} recorded={recorded} />
       <ReleasePicker src={src} busy={busy} lz={channel === 'lz'} />
-      {file && <Summary file={file} model={model} fw={idn?.fw} path={path} warnings={verdict!.warnings} blockers={verdict!.blockers} />}
+      {file && <Summary file={file} board={board} fw={device?.version} path={path} warnings={verdict!.warnings} blockers={verdict!.blockers} />}
       {file && !file.sha && <Check on={src.trusted} set={src.setTrusted} disabled={busy}>I trust this file (a local build has no published checksum)</Check>}
       {unsaved && <Check on={discard} set={setDiscard} disabled={busy}>The open DMM log / Bode result stops. Export it first, or tick to go on</Check>}
       <p className="flex items-center gap-2 text-xs text-amber"><ShieldAlert size={14} className="shrink-0" /> Keep USB power connected and the device on until the new firmware has started.</p>
@@ -175,7 +176,7 @@ function Actions({ busy, ready, keyless, onInstall }: { busy: boolean; ready: bo
 // What the device runs, the channel switch and, for a release with keyless update on a device without
 // it, the Recovery steps. `recorded` changes after an install was remembered, so the label is read again.
 function ChannelHeader({ channel, onChange, busy, src, path, recorded }: { channel: Channel; onChange: (c: Channel) => void; busy: boolean; src: ReturnType<typeof useSource>; path: 'A' | 'B' | null; recorded: number }) {
-  const { model, idn } = useDev(useShallow((s) => ({ model: s.model, idn: s.idn })));
+  const { board, idn, fw } = useDev(useShallow((s) => ({ board: installBoard(s.caps), idn: s.idn, fw: s.caps.install?.version })));
   const official = useChannelList('official', channel, src.releases);
   const lz = useChannelList('lz', channel, src.releases);
   const build = useMemo(() => (idn ? installedBuild(loadInstall(idn.serial), idn, official, lz) : null), [idn, official, lz, recorded]);
@@ -183,9 +184,9 @@ function ChannelHeader({ channel, onChange, busy, src, path, recorded }: { chann
   const keyless = chosen && keylessRelease(channel, chosen.tag) ? chosen : undefined;
   return (
     <>
-      {idn?.fw && <p className="text-xs text-muted">Device runs: <span className="font-mono text-fg">{idn.fw}</span> ({build ?? 'unknown build'})</p>}
+      {idn && fw && <p className="text-xs text-muted">Device runs: <span className="font-mono text-fg">{fw}</span> ({build ?? 'unknown build'})</p>}
       <ChannelSwitch channel={channel} onChange={onChange} busy={busy} />
-      {keyless && path === 'B' && <RecoverySteps release={keyless} model={model} lz={channel === 'lz'} />}
+      {keyless && path === 'B' && <RecoverySteps release={keyless} board={board} lz={channel === 'lz'} />}
     </>
   );
 }
@@ -210,8 +211,8 @@ function ChannelSwitch({ channel, onChange, busy }: { channel: Channel; onChange
 // Keyless install needs a Recovery that has it (official from KEYLESS_SINCE, every LZ one); a device that
 // still answers -113 (path B) gets it the documented way (OpenOSC README, 'Step 1: install the Recovery
 // bootloader'). The app only links the release page.
-function RecoverySteps({ release, model, lz }: { release: Release; model: Model; lz: boolean }) {
-  const ztk = recoveryAsset(release, model)?.name ?? `OpenOSC-Recovery-${model}-v<version>.ZTK`;
+function RecoverySteps({ release, board, lz }: { release: Release; board: Model; lz: boolean }) {
+  const ztk = recoveryAsset(release, board)?.name ?? `OpenOSC-Recovery-${board}-v<version>.ZTK`;
   const page = release.url ?? (lz ? 'https://github.com/larszu/OpenOSC/releases' : 'https://github.com/bve/OpenOSC/releases');
   return (
     <div className="space-y-2 rounded-md border border-amber/40 bg-amber/10 p-3 text-xs">
@@ -226,7 +227,7 @@ function RecoverySteps({ release, model, lz }: { release: Release; model: Model;
         <li>Copy the <span className="font-mono">.ZTK</span> into its <span className="font-mono">firmware</span> folder</li>
         <li>Wait until the file is deleted from the drive</li>
         <li>The device restarts into OpenOSC Recovery (restart it yourself if it does not)</li>
-        {model === 'ZT703S' && <li>If it does not install, rename the file to <span className="font-mono">ZOYI-703S-FW-V143.ZTK</span> and copy it again (Boot v1.0.15 units)</li>}
+        {board === 'ZT703S' && <li>If it does not install, rename the file to <span className="font-mono">ZOYI-703S-FW-V143.ZTK</span> and copy it again (Boot v1.0.15 units)</li>}
       </ol>
       <div className="text-muted">Recovery then shows its menu and the device storage as a drive: copy the <span className="font-mono">.OSC</span> into <span className="font-mono">openosc/UPDATE</span> and install it there (UPDATE FIRMWARE, file, F3). From then on, updates from this dialog are keyless.</div>
     </div>
@@ -254,12 +255,12 @@ function ReleasePicker({ src, busy, lz }: { src: ReturnType<typeof useSource>; b
   );
 }
 
-function Summary({ file, model, fw, path, warnings, blockers }: { file: Loaded; model: string; fw?: string; path: 'A' | 'B' | null; warnings: string[]; blockers: string[] }) {
+function Summary({ file, board, fw, path, warnings, blockers }: { file: Loaded; board: string; fw?: string; path: 'A' | 'B' | null; warnings: string[]; blockers: string[] }) {
   const sha = file.sha;
   return (
     <div className="space-y-1 rounded-md border border-border bg-canvas p-3 text-xs">
       <div className="font-mono font-semibold">{file.name}</div>
-      <div className="text-muted">{file.origin} · {(file.bytes.length / 1024).toFixed(0)} KiB · version {file.image.version || '?'} · for {file.image.board ?? '?'} (device: {model}, OpenOSC {fw ?? '?'})</div>
+      <div className="text-muted">{file.origin} · {(file.bytes.length / 1024).toFixed(0)} KiB · version {file.image.version || '?'} · for {file.image.board ?? '?'} (device: {board}, OpenOSC {fw ?? '?'})</div>
       <div className="text-muted">
         SHA-256 {sha ? (sha.want === sha.got ? <span className="text-success">matches the release</span> : <span className="text-danger">does not match</span>) : 'not published (local file)'}
         {' · '}header and payload CRC {file.image.ok ? <span className="text-success">ok</span> : <span className="text-danger">bad</span>}

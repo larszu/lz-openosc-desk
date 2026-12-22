@@ -38,9 +38,9 @@ export function clearPersistence(p: Persistence) {
 
 // One record's frames (one per shown channel), drawn on the screen as `s` places them. `dtMs`: running time since
 // the previous record (the caller pauses it while stopped); `settingMs`: the persistence, Infinity for Infinite.
-export function addRecord(p: Persistence, frames: Frame[], s: State['scope'], interp: Interp, dtMs: number, settingMs: number) {
+export function addRecord(p: Persistence, frames: Frame[], s: State['scope'], interp: Interp, dtMs: number, settingMs: number, rollTb: number) {
   if (!frames.length) return;
-  const { t0, span } = timeWindow(s, frames[0], null);
+  const { t0, span } = timeWindow(s, frames[0], null, rollTb);
   const factor = 0.5 ** (fadedMs(p, dtMs, settingMs) / (settingMs / 2));
   for (const f of frames) {
     const c = f.ch, grid = p.grids[c];

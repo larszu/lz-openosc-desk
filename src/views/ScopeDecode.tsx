@@ -4,8 +4,8 @@
 import { clsx } from 'clsx';
 import { Download, Keyboard } from 'lucide-react';
 import { useState } from 'react';
-import { fwHas, FW, ONE_INPUT, oneInput } from '../device';
-import { DEC_FIELDS, decDetails, decFields, decMatch, decOptions, decProtocol, decProtocols, decRefusal, sbusChannels, ws2812Led, type DecField, type DecKey, type DecRes } from '../decoder';
+import { DEC_FIELDS, decDetails, decFields, decMatch, decProtocol, decRefusal, sbusChannels, ws2812Led, type DecField, type DecKey, type DecRes } from '../decoder';
+import { decFieldOptions, decoderOffText, decoderSetup, decProtocolChoices, useDevice, type Device } from './screens';
 import { fmtTime, parseSI } from '../format';
 import * as io from '../io';
 import { useDev, type State } from '../store';
@@ -51,13 +51,12 @@ const HEX_LINE = 47;
 const pick = (prot: string) => useDev.getState().patch('dec', { prot });
 
 function Setup() {
-  const fw = useDev((s) => s.idn?.fw);
-  const model = useDev((s) => s.model);
+  const dev = useDevice();
   const known = useDev((s) => s.decoder !== null);
   const offAtMeter = useDev((s) => s.decoder?.offAtMeter ?? false);
   const prot = useDev((s) => s.dec.prot);
   const on = useDev((s) => s.decoder?.on ?? false); // also a protocol this panel doesn't list (newer firmware)
-  if (!fwHas(fw, 'v022')) return null;
+  if (!decoderSetup(dev)) return null;
   return (
     <Panel
       title={t('Protocol')}
@@ -67,10 +66,9 @@ function Setup() {
         <div className="space-y-3">
           {offAtMeter && prot === 'OFF' && <p role="status" className="text-sm text-amber">{t('The decoder was turned off at the meter. Choose a protocol to decode again.')}</p>}
           <div className="flex flex-wrap gap-1.5">
-            {decProtocols(fw).map((p) => {
-              const off = p.lines === 'both' && oneInput(model);
-              return <Btn key={p.id} active={prot === p.id} disabled={off} title={off ? t(ONE_INPUT) : undefined} onClick={() => pick(p.id)}>{p.label}</Btn>;
-            })}
+            {decProtocolChoices(dev).map((p) => (
+              <Btn key={p.id} active={prot === p.id} disabled={!!p.off} title={p.off} onClick={() => pick(p.id)}>{p.label}</Btn>
+            ))}
           </div>
           {prot === 'OFF'
             ? !on && <p className="text-xs text-muted">{t("Nothing is decoded until you choose a protocol: that switches the meter's decoder on. Leaving the Decoder switches it off.")}</p>
@@ -90,7 +88,7 @@ const unitOf = (k: DecKey, f: DecField) => (f.kind === 'volt' ? 'V' : f.kind ===
 // against the meter's range and step before it is sent (a refusal is said here, nothing goes out).
 function Settings() {
   const dec = useDev((s) => s.dec);
-  const model = useDev((s) => s.model);
+  const dev = useDevice();
   const [note, setNote] = useState<string | null>(null);
   const p = decProtocol(dec.prot);
   const set = (k: DecKey, v: string | number) => { setNote(null); useDev.getState().patch('dec', { [k]: v }); };
@@ -108,8 +106,8 @@ function Settings() {
           <Row key={k} label={t(label)}>
             {f.kind === 'choice'
               ? f.options.length <= 5
-                ? <Seg size="xs" value={String(dec[k])} options={[...decOptions(f, model)]} onChange={(v) => set(k, v)} />
-                : <Select label={label} value={String(dec[k])} options={[...decOptions(f, model)]} onChange={(v) => set(k, v)} />
+                ? <Seg size="xs" value={String(dec[k])} options={[...decFieldOptions(dev, f)]} onChange={(v) => set(k, v)} />
+                : <Select label={label} value={String(dec[k])} options={[...decFieldOptions(dev, f)]} onChange={(v) => set(k, v)} />
               : <SiField label={label} value={+dec[k]} fmt={fmtOf(f)} onCommit={commit(k, f)}
                   className="w-28 rounded-md border border-border bg-canvas px-2 py-1 text-right font-mono text-xs tabular-nums outline-none focus:border-accent" />}
           </Row>
@@ -133,9 +131,10 @@ const STATUS: Record<string, string> = {
   ac_coupled: N_('A source channel is AC coupled: RS-485, DMX512 and Modbus RTU need DC (coupling at the right).'),
 };
 
-function message(d: State['decoder'], setup: boolean): string | null {
+function message(d: State['decoder'], dev: Device): string | null {
+  const setup = decoderSetup(dev);
   if (!d) return setup ? null : t('Reading the decoder…');
-  if (!d.on) return setup ? null : t('The decoder is off at the meter: turn it on there under Analyze → Decoder (setting it up here needs OpenOSC {fw}).', { fw: FW.v022 });
+  if (!d.on) return setup ? null : decoderOffText(dev) ?? null;
   if (!d.res) return t('Waiting for a decoded capture.');
   if (d.res.status !== 'done') return STATUS[d.res.status] ? t(STATUS[d.res.status]) : t('Decoder status: {status}', { status: d.res.status });
   if (!d.table) return t('Reading the events…');
@@ -151,11 +150,11 @@ function EventsTitle({ r, shown, total }: { r: DecRes | null | undefined; shown:
 
 function Events() {
   const d = useDev((s) => s.decoder);
-  const setup = useDev((s) => fwHas(s.idn?.fw, 'v022'));
+  const dev = useDevice(), setup = decoderSetup(dev);
   const [text, setText] = useState('');
   const [flagged, setFlagged] = useState(false);
   if (setup && !d?.on) return null; // the protocol list says it
-  const r = d?.res, msg = message(d, setup), events = d?.table?.events ?? [];
+  const r = d?.res, msg = message(d, dev), events = d?.table?.events ?? [];
   const ids = events.some((e) => e.id); // I2C address, CAN ID, Modbus address…: only when there are any
   const more = events.some((e) => Object.keys(e.extra).length);
   const filtering = flagged || text.trim() !== '';

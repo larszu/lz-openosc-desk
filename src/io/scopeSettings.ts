@@ -1,8 +1,9 @@
 // The scope's settings over SCPI: edits as commands (scopeDiff), the status/settings queries and their replies.
 import type { State } from '../store';
-import { REDUCTIONS, TIMEBASES, TRIG_READ_TYPES, VDIV_MV, fwHas, isBand, type TrigWhen, vdiv } from '../device';
+import { REDUCTIONS, TRIG_READ_TYPES, isBand, slopeOf, type TrigWhen, vdiv } from '../device';
 import { finite, get, link, nearest, now, num, on, onOff } from './core';
 import { swapChan } from '../link';
+import { qualTrig as hasQual } from '../caps';
 
 type Scope = State['scope'];
 type Status = State['scopeStatus'];
@@ -19,7 +20,7 @@ export function scopeDiff(a: Scope, b: Scope): string[] {
     // ponytail: Rigol sign convention assumed (shown = v + offset); flip here if traces move the wrong way.
     if (scal || A.offsetDiv !== B.offsetDiv) c.push(`${n}:OFFS ${+((B.offsetDiv - B.shiftDiv) * vd).toPrecision(4)}`); // the meter's view shift stays (#64)
   });
-  if (a.tb !== b.tb) c.push(`TIM:SCAL ${TIMEBASES[b.tb]}`);
+  if (a.tb !== b.tb) c.push(`TIM:SCAL ${b.tb}`);
   if (a.hoff !== b.hoff) c.push(`TIM:OFFS ${+b.hoff.toPrecision(4)}`);
   c.push(...trigDiff(a.trig, b.trig, qualTrig()));
   if (a.sweep !== b.sweep && b.sweep !== 'SING') c.push(`TRIG:SWE ${b.sweep}`);
@@ -90,7 +91,7 @@ export const QUAL_Q = {
 type Settings = Record<keyof typeof SETTINGS_Q, string>;
 type QualReply = Record<keyof typeof QUAL_Q, string>;
 export type StatusReply = Record<keyof typeof STATUS_Q, string>;
-const qualTrig = () => fwHas(get().idn?.fw, 'qualTrig');
+const qualTrig = () => hasQual(get().caps);
 
 export const byKey = <K extends string>(q: Record<K, string>, vals: string[]) =>
   Object.fromEntries(Object.keys(q).map((k, i) => [k, vals[i]])) as Record<K, string>;
@@ -125,9 +126,9 @@ type ScopeReplies = { status: StatusReply; settings: Settings | null; qual: Qual
 // Then the Display → Samples row (FW.mean), as `index,"name"`.
 const VIEW_Q = ['DISP:CONT? POSITION1', 'DISP:CONT? POSITION2'];
 const viewQ = (settings: boolean) => {
-  const fw = get().idn?.fw;
-  if (!settings || !fwHas(fw, 'v023')) return [];
-  return [...(link.swapped ? VIEW_Q.toReversed() : VIEW_Q), ...(fwHas(fw, 'mean') ? ['DISP:CONT? REDUCTION'] : [])];
+  const { view, mean } = get().caps.scope;
+  if (!settings || !view) return [];
+  return [...(link.swapped ? VIEW_Q.toReversed() : VIEW_Q), ...(mean ? ['DISP:CONT? REDUCTION'] : [])];
 };
 export async function readScopeReplies(settings: boolean, head: string[] = []): Promise<ScopeReplies | null> {
   if (groupedReads()) return readGrouped(settings, head);
@@ -167,7 +168,7 @@ export function swapGrouped(r: ScopeReplies): ScopeReplies {
 
 // The connection (`link.opens`) whose grouped reply came back short: single queries until the next one.
 let groupedOff = -1;
-const groupedReads = () => fwHas(get().idn?.fw, 'v022') && link.opens !== groupedOff;
+const groupedReads = () => get().caps.scope.grouped && link.opens !== groupedOff;
 
 async function readGrouped(settings: boolean, head: string[]): Promise<ScopeReplies | null> {
   const [stat, sett, ...view] = (await link.texts([...head, 'ACQ:STAT?', ...(settings ? ['ACQ:SETT?'] : []), ...viewQ(settings), '*CLS'])).slice(head.length);
@@ -213,7 +214,7 @@ export function settingsOf(r: Settings, q: QualReply | null, view: string[]): Pa
       on: on(r[`d${n}` as 'd1']),
       coup: r[`c${n}` as 'c1'] === 'AC' ? 'AC' as const : 'DC' as const,
       probe: Number.isFinite(probe) ? probe : c.probe,
-      vdivMv: Number.isFinite(vd) && Number.isFinite(probe) ? nearest(VDIV_MV, (vd / probe) * 1000) : c.vdivMv,
+      vdivMv: Number.isFinite(vd) && Number.isFinite(probe) ? nearest(get().caps.scope.vdivMv, (vd / probe) * 1000) : c.vdivMv,
       offsetDiv: Number.isFinite(offs) && vd > 0 ? +(offs / vd + shiftDiv).toFixed(2) : c.offsetDiv,
       shiftDiv,
     };
@@ -221,13 +222,13 @@ export function settingsOf(r: Settings, q: QualReply | null, view: string[]): Pa
   const tb = num(r.tb);
   return {
     ch: [ch(0), ch(1)],
-    ...(Number.isFinite(tb) ? { tb: TIMEBASES.indexOf(nearest(TIMEBASES, tb)) } : {}),
+    ...(Number.isFinite(tb) ? { tb: nearest(get().caps.scope.timebases, tb) } : {}),
     ...(Number.isFinite(num(r.hoff)) ? { hoff: num(r.hoff) } : {}),
     trig: {
       ...cur.trig,
       ...(q ? qualOf(q, cur.trig) : {}),
       src: r.src.endsWith('2') ? 2 : 1,
-      slope: r.slope.startsWith('NEG') ? 'NEG' : 'POS',
+      slope: slopeOf(r.slope),
       level: Number.isFinite(num(r.lev)) ? num(r.lev) : cur.trig.level,
       nrej: r.nrej === 'NAN' ? cur.trig.nrej : on(r.nrej),
       pos: Number.isFinite(num(r.pos)) ? num(r.pos) : cur.trig.pos,

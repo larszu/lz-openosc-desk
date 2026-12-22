@@ -58,6 +58,14 @@ export function spanAtLeast(min: number, max: number, span: number): [number, nu
   return [min - pad, max + pad];
 }
 
+// The Y span a trend needs to show the trigger `levels` with its readings: the window's extent, or the current
+// reading when the window shows none, widened to at least `span`. Null without levels (Auto Y then).
+export function fitLevels(extent: [number, number], current: number | null, levels: number[], span: number): [number, number] | null {
+  if (!levels.length) return null;
+  const [lo, hi] = extent[0] <= extent[1] ? extent : current === null ? [Infinity, -Infinity] : [current, current];
+  return spanAtLeast(Math.min(lo, ...levels), Math.max(hi, ...levels), span);
+}
+
 // Min/max of what a stepped trend draws inside [x0, x1]: the readings taken there and the one still held
 // at x0.
 export function windowExtent(t: number[], v: (number | null)[], x0: number, x1: number): [number, number] {
@@ -69,6 +77,25 @@ export function windowExtent(t: number[], v: (number | null)[], x0: number, x1: 
     hi = Math.max(hi, x);
   }
   return [lo, hi];
+}
+
+// A zoom span of the stopped DMM trend: at least ZOOM_MIN s, inside the recording [first, last], never wider.
+export type Span = [number, number];
+const ZOOM_MIN = 1;
+export function fitTrendZoom([a, b]: Span, first: number, last: number): Span {
+  const len = Math.max(ZOOM_MIN, b - a);
+  if (len >= last - first) return [first, Math.max(last, first + ZOOM_MIN)];
+  const lo = Math.min(Math.max(first, (a + b - len) / 2), last - len);
+  return [lo, lo + len];
+}
+
+// The zoom buttons: pan by half the span, halve or double it around its centre.
+export type ZoomStep = 'left' | 'right' | 'in' | 'out';
+export function stepTrendZoom([a, b]: Span, step: ZoomStep, first: number, last: number): Span {
+  const len = b - a, mid = (a + b) / 2;
+  const next: Span = step === 'left' ? [a - len / 2, b - len / 2] : step === 'right' ? [a + len / 2, b + len / 2]
+    : step === 'in' ? [mid - len / 4, mid + len / 4] : [mid - len, mid + len];
+  return fitTrendZoom(next, first, last);
 }
 
 // The point a stepped line draws at x: the last one at or before it (`near` is the closest one), null

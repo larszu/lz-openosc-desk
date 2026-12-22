@@ -272,3 +272,18 @@ function write(name: string, protocol: string, baud: number, frame: LineFrame, w
   clocksUntil(Infinity);
   write('midi-show.json', 'midi', 31250, '8N1', [{ out }], ['CH1']);
 }
+
+// Fujinon L10, 38400 8N1: the specification's own frames (416B10443504 pp. 4 and 17), the lens
+// answering 3 ms after each command. Connect, iris to 8080H, iris position 8020H, the positions to
+// send in one reply (the lens has no extender and drops 53H), then two of those replies.
+{
+  const host = wire('CH1', 38400, '8N1'), lens = wire('CH2', 38400, '8N1');
+  const frame = (code: number, data: number[] = []) => { const v = [data.length, code, ...data]; return [...v, -v.reduce((a, b) => a + b, 0) & 0xFF]; };
+  const multi = [0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC];
+  const talk: [number[], number[]][] = [
+    [frame(0x01), frame(0x01)], [frame(0x20, [0x80, 0x80]), frame(0x20)], [frame(0x30), frame(0x30, [0x80, 0x20])],
+    [frame(0x70, [0x30, 0x31, 0x32, 0x53]), frame(0x70, [0x30, 0x31, 0x32])], [frame(0x60), frame(0x60, multi)], [frame(0x60), frame(0x60, multi)],
+  ];
+  talk.forEach(([c, r], k) => lens.send(host.send(0.020 * k, c) + 0.003, r));
+  write('fujinon-l10.json', 'b4lens', 38400, '8N1', [host, lens], ['CH1', 'CH2']);
+}

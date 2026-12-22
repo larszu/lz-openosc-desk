@@ -46,9 +46,9 @@
   "boundaries": {
     "zones": [
       { "name": "io", "patterns": ["src/io/**", "src/link.ts", "src/transports.ts"] },
-      { "name": "core", "patterns": ["src/device.ts", "src/store.ts", "src/frame.ts", "src/bodeMath.ts", "src/meas.ts", "src/fft.ts", "src/stats.ts", "src/thermocouple.ts", "src/dmmlog.ts", "src/dmmtest.ts", "src/recording.ts", "src/format.ts", "src/srzip.ts", "src/persist.ts", "src/arb.ts", "src/decoder.ts", "src/scopeCsv.ts", "src/cal.ts", "src/i18n/index.ts", "src/i18n/loader.ts", "src/i18n/loader-inline.ts", "src/analysis/**", "src/protocol/**", "src/decode/**", "src/firmware/**", "src/games/**", "src/dmmcheck.ts", "src/dsp.ts", "src/examples.ts", "src/files.ts", "src/hookup.ts", "src/offline.ts", "src/panel.ts", "src/report.ts", "src/zoom.ts"] },
+      { "name": "core", "patterns": ["src/caps/**", "src/device.ts", "src/store.ts", "src/frame.ts", "src/bodeMath.ts", "src/bodeRefs.ts", "src/meas.ts", "src/fft.ts", "src/stats.ts", "src/thermocouple.ts", "src/dmmlog.ts", "src/dmmtest.ts", "src/recording.ts", "src/format.ts", "src/srzip.ts", "src/persist.ts", "src/arb.ts", "src/decoder.ts", "src/scopeCsv.ts", "src/cal.ts", "src/tone.ts", "src/loop.ts", "src/i18n/index.ts", "src/i18n/loader.ts", "src/i18n/loader-inline.ts", "src/analysis/**", "src/protocol/**", "src/decode/**", "src/firmware/**", "src/games/**", "src/dmmcheck.ts", "src/dsp.ts", "src/examples.ts", "src/files.ts", "src/hookup.ts", "src/offline.ts", "src/panel.ts", "src/report.ts", "src/zoom.ts"] },
       { "name": "agent", "patterns": ["src/mcp/**"] },
-      { "name": "ui", "patterns": ["src/**/*.tsx", "src/views/**", "src/prefs.ts", "src/theme.ts", "src/pwa.ts", "src/i18n/use.ts"] }
+      { "name": "ui", "patterns": ["src/**/*.tsx", "src/views/**", "src/prefs.ts", "src/bodeSaved.ts", "src/theme.ts", "src/pwa.ts", "src/i18n/use.ts"] }
     ],
     "rules": [
       { "from": "ui", "allow": ["ui", "io", "core", "agent"] },

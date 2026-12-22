@@ -7,7 +7,7 @@ import { RIPPLE_AC_HINT, type Ripple } from '../analysis/ripple';
 import type { SerialByte } from '../decode/bytes';
 import { diagnoseWiring, needsDiagnosis, type Fix } from '../decode/diagnose';
 import { autoBaud, autoLevels, fmtByte, levels, type Level, type LineResult, type LineSource, type UartCfg } from '../decode/uart';
-import { FW, fwHas, probesFor, TIMEBASES, VDIV_MV, type FwFeature } from '../device';
+import { msgText, qualTrig, type Caps } from '../caps';
 import {
   extent, fftNotes, fftNoteText, fftSpanHz, findPeak, MIN_FFT_SAMPLES, peakIn, spectrumOf,
   type FftSpan, type FftWindow, type Frame, type Meas, type Spectrum,
@@ -26,9 +26,9 @@ const nearestIdx = (list: readonly number[], v: number) =>
   list.reduce((b, x, i) => (Math.abs(Math.log(x / v)) < Math.abs(Math.log(list[b] / v)) ? i : b), 0);
 const round = (v: number) => +v.toPrecision(6);
 
-export function scopeView(s: Scope, status: State['scopeStatus']) {
+export function scopeView(s: Scope, status: State['scopeStatus'], caps: Caps) {
   return {
-    timebase_s: TIMEBASES[s.tb], offset_s: s.hoff, sweep: s.sweep, memory_depth: s.mdepth, roll: s.roll,
+    timebase_s: caps.scope.timebases[s.tb], offset_s: s.hoff, sweep: s.sweep, memory_depth: s.mdepth, roll: s.roll,
     channels: s.ch.map((c, i) => ({ channel: i + 1, on: c.on, coupling: c.coup, probe: c.probe, vdiv_v: round((c.vdivMv * c.probe) / 1000), offset_div: c.offsetDiv })),
     trigger: { type: s.trig.type, source: s.trig.src, slope: s.trig.slope, level_v: s.trig.level, pos_pct: s.trig.pos },
     status: { state: status.stat, sample_rate: status.srate },
@@ -39,15 +39,15 @@ type ScopeEdit = { scope: Scope; notes: string[] } | { error: string };
 
 // The channel part of a scope_settings set: V/div snaps to the firmware's steps at the input (mV,
 // before the probe), so the note says what was applied.
-function channelEdit(s: Scope, a: Args, notes: string[], fw: string | undefined): Scope['ch'] {
+function channelEdit(s: Scope, a: Args, notes: string[], caps: Caps): Scope['ch'] {
   const i = ((a.channel as number | undefined) ?? 1) - 1, c = { ...s.ch[i] };
   if (a.channel_on !== undefined) c.on = a.channel_on as boolean;
   if (a.coupling !== undefined) c.coup = a.coupling as 'DC' | 'AC';
-  if (a.probe !== undefined) { const probes = probesFor(fw); c.probe = probes[nearestIdx(probes, a.probe as number)]; }
+  if (a.probe !== undefined) { const { probes } = caps.scope; c.probe = probes[nearestIdx(probes, a.probe as number)]; }
   if (a.offset_div !== undefined) c.offsetDiv = a.offset_div as number;
   if (a.vdiv_v !== undefined) {
     const want = ((a.vdiv_v as number) * 1000) / c.probe;
-    c.vdivMv = VDIV_MV[nearestIdx(VDIV_MV, want)];
+    c.vdivMv = caps.scope.vdivMv[nearestIdx(caps.scope.vdivMv, want)];
     const got = round((c.vdivMv * c.probe) / 1000);
     if (got !== a.vdiv_v) notes.push(`CH${i + 1} V/div ${a.vdiv_v} V snapped to ${got} V`);
   }
@@ -59,16 +59,16 @@ function channelEdit(s: Scope, a: Args, notes: string[], fw: string | undefined)
 const CHANNEL_ARGS = ['channel_on', 'coupling', 'probe', 'offset_div', 'vdiv_v'];
 
 // scope_settings set: the store slice to patch (src/io/index.ts sends the diff), or why not.
-export function scopeEdit(s: Scope, a: Args, fw: string | undefined): ScopeEdit {
-  const notes: string[] = [];
-  if (a.trigger_type !== undefined && a.trigger_type !== 'EDGE' && !fwHas(fw, 'qualTrig')) return { error: 'Pulse, Runt and Rise/fall triggers need OpenOSC 0.21.19 or newer' };
+export function scopeEdit(s: Scope, a: Args, caps: Caps): ScopeEdit {
+  const notes: string[] = [], { timebases } = caps.scope;
+  if (a.trigger_type !== undefined && a.trigger_type !== 'EDGE' && !qualTrig(caps)) return { error: `Pulse, Runt and Rise/fall triggers: ${msgText(caps.why.qualTrig)}` };
   if ((a.vdiv_v as number | undefined) === 0) return { error: 'vdiv_v must be above 0' };
   let tb = s.tb;
   if (a.timebase_s !== undefined) {
-    tb = nearestIdx(TIMEBASES, a.timebase_s as number);
-    if (TIMEBASES[tb] !== a.timebase_s) notes.push(`timebase ${a.timebase_s} s snapped to ${TIMEBASES[tb]} s`);
+    tb = nearestIdx(timebases, a.timebase_s as number);
+    if (timebases[tb] !== a.timebase_s) notes.push(`timebase ${a.timebase_s} s snapped to ${timebases[tb]} s`);
   }
-  const ch = CHANNEL_ARGS.some((k) => a[k] !== undefined) ? channelEdit(s, a, notes, fw) : s.ch;
+  const ch = CHANNEL_ARGS.some((k) => a[k] !== undefined) ? channelEdit(s, a, notes, caps) : s.ch;
   const trig = { ...s.trig };
   if (a.trigger_type !== undefined) trig.type = a.trigger_type as Scope['trig']['type'];
   if (a.trigger_source !== undefined) trig.src = a.trigger_source as 1 | 2;
@@ -150,7 +150,7 @@ export function toBase64(bytes: Uint8Array): string {
 
 // ---------------------------------------------------------------- identify
 
-type IdentifyState = Pick<State, 'link' | 'model' | 'profile' | 'mode' | 'remote' | 'idn'>;
+type IdentifyState = Pick<State, 'link' | 'caps' | 'profile' | 'mode' | 'remote' | 'idn'>;
 const NO_LINK_HINT = 'Connect the device in the app (Connect button) first.';
 const SWITCHING_HINT = 'The device is switching profile (USB re-enumerates): call identify again in a few seconds.';
 
@@ -158,19 +158,18 @@ const SWITCHING_HINT = 'The device is switching profile (USB re-enumerates): cal
 // last session's *IDN?: an agent would read those as a connected scope (#111), so they become null and
 // the previous device, if any, is named last_seen. idn: this call's *IDN? reply.
 export function identifyResult(s: IdentifyState, connected: boolean, idn: string | null) {
+  const { serial, fw } = s.idn ?? {};
   if (!connected) {
-    const last = s.idn ? { last_seen: { model: s.model, serial: s.idn.serial, firmware: s.idn.fw } } : {};
+    const last = s.idn ? { last_seen: { model: s.caps.board, serial, firmware: fw } } : {};
     return {
       link: s.link, idn: null, model: null, serial: null, firmware: null, profile: null,
       instrument: null, view: s.mode, remote: s.remote, features: null, ...last,
       hint: s.link === 'switching' ? SWITCHING_HINT : NO_LINK_HINT,
     };
   }
-  const fw = s.idn?.fw;
-  const features = Object.fromEntries((Object.keys(FW) as FwFeature[]).filter((f) => f !== 'min').map((f) => [f, fwHas(fw, f)]));
   return {
-    link: s.link, idn, model: s.model, serial: s.idn?.serial ?? null, firmware: fw ?? null, profile: s.profile,
-    instrument: s.profile === 'DS1052' ? 'scope' : 'dmm', view: s.mode, remote: s.remote, features,
+    link: s.link, idn, model: s.caps.board, serial: serial ?? null, firmware: fw ?? null, profile: s.profile,
+    instrument: s.profile === 'DS1052' ? 'scope' : 'dmm', view: s.mode, remote: s.remote, features: s.caps.features,
   };
 }
 

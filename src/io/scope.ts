@@ -1,7 +1,7 @@
 // Oscilloscope: status/settings reads, windowed frame fetch, the live loop, persistence, run control, export.
 // Settings codec in scopeSettings.ts, shared data and history in scopeData.ts, screen/zoom windows in scopeZoom.ts.
-import { fwHas, isRolling, LINK_LABEL, PERSIST_INFINITE, TIMEBASES } from '../device';
-import { addMeas, measure, phaseDelay, type Meas } from '../meas';
+import { isRolling, LINK_LABEL, PERSIST_INFINITE } from '../device';
+import { addMeas, measureWithMarks, phaseDelay, type Meas } from '../meas';
 import { AutoChoice, autoInputs, type Frame, type RecordWindow } from '../frame';
 import { scopeCsvParts } from '../scopeCsv';
 import { t } from '../i18n';
@@ -10,11 +10,13 @@ import { addRecord, clearPersistence } from '../persist';
 import { sigrokSession } from '../srzip';
 import { mathShown, type State } from '../store';
 import { enterDecoder, readDecoder } from './decoder';
-import { alive, ctl, download, downloadCsv, errText, fail, get, link, now, num, on, remote, set } from './core';
+import { alive, ctl, download, downloadCsv, errText, fail, get, link, now, num, slowLink, on, remote, set } from './core';
 import { clamp } from '../format';
 import { LIVE_PTS, heldZoom, nap, resetZoom, screenWindow } from './scopeZoom';
 import { captureOf, interleaveState, readScopeReplies, scopeDiff, settingsOf, sweepOf, type StatusReply } from './scopeSettings';
+import { onMeasured } from './scopeLive';
 import { clearHistory, keepRecord, mathOf, scopeData, traceKey } from './scopeData';
+import { adapter } from './adapter';
 
 type Scope = State['scope'];
 
@@ -22,7 +24,7 @@ type Scope = State['scope'];
 // 32K window, two-DAC clock bench 2026-11-30); 16384 took 73 ms.
 const XY_PTS = 8192;
 // A full-window read takes 44–115 ms; one per frame cut 26 fps to 8 (ZT703S, 0.21.14).
-const FFT_MS = 500;
+export const FFT_MS = 500;
 // ponytail: a longer screen window ("Higher sample rate" memory) uses its middle: all of 512K takes ~0.9 s a read.
 export const FFT_MAX = 65536;
 const MEAS_MS = 300;
@@ -42,7 +44,7 @@ const MEAS_MS = 300;
 //   3.2 fps, 2048 → 11.6, 1024 → 20.5 queued). A figure with many periods on screen gets visibly polygonal.
 const WIRELESS_PTS = 320, BLE_PTS = 512, WIRELESS_VIEWS = 3, WIRELESS_MEAS_MS = 500, WIRELESS_XY_PTS = 1024;
 export const WIRELESS_FFT_MAX = 8192;
-const wireless = () => link.kind !== 'usb';
+const wireless = slowLink;
 const running = () => wireless() && get().scopeStatus.stat !== 'STOP';
 const livePts = () => (!running() ? LIVE_PTS : link.kind === 'ble' ? BLE_PTS : WIRELESS_PTS);
 const xyPts = () => (running() ? WIRELESS_XY_PTS : XY_PTS);
@@ -51,7 +53,7 @@ const measMs = () => (wireless() ? WIRELESS_MEAS_MS : MEAS_MS);
 // WAV:FRAM? waits for a fresh record and holds the link meanwhile; longer records use the
 // per-channel path, whose waits end after 1 s, so a settings change never queues behind a record.
 const FRAME_MAX_MS = 1000;
-const desktop = () => fwHas(get().idn?.fw, 'desktop');
+const desktop = () => get().caps.scope.frames;
 const dec = new TextDecoder();
 // Status (run state, sample rate, counters, Remote) every 500 ms. Settings as often while the device
 // keys work; under SYST:REM only the app changes them (MENU hold ends Remote, seen in the status), so
@@ -126,7 +128,7 @@ function applyStatus(r: StatusReply, swe: string) {
   const st = get().scopeStatus;
   set({
     scopeStatus: {
-      stat: r.stat, srate: num(r.srate),
+      stat: r.stat, srate: adapter ? st.srate : num(r.srate), // the adapter's: from its captures
       lastSweep: swe.startsWith('NORM') ? 'NORM' : swe.startsWith('AUTO') ? 'AUTO' : st.lastSweep,
       fcnt: [num(r.fc1), num(r.fc2)], qual: r.qual.split(',')[0],
       interleave: interleaveState(r.ist), capture: captureOf(r.prog, st.capture),
@@ -145,7 +147,7 @@ async function readDue(force = false, lease = false, ahead = 0) {
   const settings = force || t > due.settings;
   await readScope(force, settings, lease);
   due.status = now() + STATUS_MS;
-  if (settings) due.settings = now() + (get().remote ? LOCKED_SETTINGS_MS : SETTINGS_MS);
+  if (settings) due.settings = now() + (get().remote ? LOCKED_SETTINGS_MS : adapter?.settingsMs() ?? SETTINGS_MS);
 }
 
 // While a record is still filling, frame reads fail and readScope (which runs inside the
@@ -217,15 +219,15 @@ export function parseFrame(bin: Uint8Array, swapped = false): Frame[] {
 
 
 
-const strideOf = (n: number, pts: number) => (pts && n > pts ? Math.ceil(n / pts) : 1); // the firmware's rounding
+export const strideOf = (n: number, pts: number) => (pts && n > pts ? Math.ceil(n / pts) : 1); // the firmware's rounding
 
 // The points mode is a session setting: always state it (Bode and CSV need samples, not pairs). STR: every
 // stride-th sample; PEAK: min/max a bucket; MEAN: min/max and mean a bucket (FW.mean). Its preamble type is its index.
-type PointMode = 'STR' | 'PEAK' | 'MEAN';
+export type PointMode = 'STR' | 'PEAK' | 'MEAN';
 const MODES: PointMode[] = ['STR', 'PEAK', 'MEAN'];
-const modeCmd = (mode: PointMode) => (desktop() ? [`WAV:POIN:MODE ${mode}`] : []);
+export const modeCmd = (mode: PointMode) => (desktop() ? [`WAV:POIN:MODE ${mode}`] : []);
 // Only a decimated window has buckets; one sample a point is read as samples.
-const bucketMode = (mode: PointMode, stride: number) => (stride > 1 ? mode : 'STR');
+export const bucketMode = (mode: PointMode, stride: number) => (stride > 1 ? mode : 'STR');
 
 // Reads the whole-record preamble (WAV:POIN 0), cuts the screen window with WAV:STAR/STOP and fetches
 // at most `pts` points of it; `full` fetches the whole record (exports). `mode` PEAK/MEAN asks for buckets
@@ -253,14 +255,14 @@ export function fetchChannel(i: 0 | 1, pts: number, timeout: number, full = fals
 // Then the trigger index follows each frame.
 type Geo = { samples: number; interval: number; origin0: number; key: string; moved?: string }; // moved: trigKey() a misplaced record was seen under
 let lastRecord: Omit<Geo, 'key'> | null = null;
-function geoKey() {
+export function geoKey() {
   const { scope: s, scopeStatus: t } = get();
   return JSON.stringify([s.tb, s.mdepth, s.ch[0].on, s.ch[1].on, s.roll, s.interleave, s.trig.pos, t.srate]);
 }
 
 // How long a fresh record can take: its own duration, or the screen at the timebase now set (a
 // change not yet applied leaves the old record's geometry, e.g. 10 ms/div → 1 s/div).
-const recordMs = (geo: Geo) => 1000 * Math.max(geo.samples * geo.interval, 10 * TIMEBASES[get().scope.tb]);
+const recordMs = (geo: Geo) => 1000 * Math.max(geo.samples * geo.interval, 10 * get().scope.tb);
 
 // Both channels of one acquisition in one block (firmware ≥ 0.21.9). `view` (0.22.7): WAV:VIEW? sends `pts`
 // min/max pairs in the same format but releases the record once staged, so the meter keeps capturing while
@@ -349,6 +351,20 @@ export function resetMeasStats() {
   statsOf.seq = [NaN, NaN];
 }
 
+// The meter's readouts with the browser's rise time and pulse widths merged in (all the browser's without a
+// reply), and where the browser measured them.
+function channelMeas(f: Frame, reply: string) {
+  const { meas: host, marks } = measureWithMarks(f), dev = parseMeas(reply);
+  return { marks, meas: dev ? { ...dev, rise: host.rise, pwid: host.pwid, nwid: host.nwid, pt: host.pt } : host };
+}
+
+// MATH of this pass's frames (publish): the browser's readouts, clipped when either channel is.
+function mathMeas(clipped: boolean) {
+  if (!scopeData.math) return { meas: null, marks: null };
+  const m = measureWithMarks(scopeData.math);
+  return { meas: { ...m.meas, clipped }, marks: m.marks };
+}
+
 // The device's screen readouts over the window just fetched (WAV:STAR/STOP still set, the frame
 // still leased), so the numbers match the device's own footer, with the browser's rise time and pulse
 // widths; older firmware: all the browser's.
@@ -363,10 +379,13 @@ async function measureLive(got: Frame[], readUnder: string) {
   // The channel WAV:SOUR already names first: one source change a pass, not two (each a device pass, capture paused).
   const src = wavSent.get('WAV:SOUR'), order = [...got].sort((a, b) => +(`CHAN${b.ch + 1}` === src) - +(`CHAN${a.ch + 1}` === src));
   const replies = desktop() ? await wavRun(order.flatMap((f) => [`WAV:SOUR CHAN${f.ch + 1}`, 'WAV:MEAS? SCR']), 3000) : [];
-  const meas = scopeData.meas.map((m, i) => (s.ch[i]?.on ? m : null)); // a channel whose frame failed keeps its last; MATH below
+  // A channel whose frame failed keeps its last; MATH below.
+  const kept = <T,>(a: (T | null)[]) => a.map((m, i) => (s.ch[i]?.on ? m : null));
+  const meas = kept(scopeData.meas), marks = kept(scopeData.marks);
   const ms = order.map((f, k) => {
-    const host = measure(f), dev = parseMeas(replies[k]?.text ?? '');
-    return dev ? { ...dev, rise: host.rise, pwid: host.pwid, nwid: host.nwid, pt: host.pt } : host;
+    const c = channelMeas(f, replies[k]?.text ?? '');
+    marks[f.ch] = c.marks;
+    return c.meas;
   });
   const a = order.findIndex((f) => f.ch === 0), b = order.findIndex((f) => f.ch === 1);
   if (a >= 0 && b >= 0) Object.assign(ms[b], phaseDelay(order[a], order[b]));
@@ -377,14 +396,16 @@ async function measureLive(got: Frame[], readUnder: string) {
     // A clip on CH1 moves its edges too: CH2's phase and delay stay out of the statistics, still shown.
     addMeas(stats, f.ch, f.ch === 1 && ms[a]?.clipped ? { ...ms[k], phase: NaN, delay: NaN } : ms[k]);
   });
-  // MATH of this pass's frames (publish): the browser's readouts, clipped when either channel is.
-  const math = scopeData.math && { ...measure(scopeData.math), clipped: ms.some((m) => m.clipped) };
-  meas[2] = math;
-  if (math && !skip && stats === scopeData.stats) addMeas(stats, 2, math);
+  const math = mathMeas(ms.some((m) => m.clipped));
+  meas[2] = math.meas;
+  marks[2] = math.marks;
+  if (math.meas && !skip && stats === scopeData.stats) addMeas(stats, 2, math.meas);
   scopeData.meas = meas;
+  scopeData.marks = marks;
+  if (!skip) onMeasured(got, meas, () => void scopeStop());
 }
 
-type Live = {
+export type Live = {
   ready: boolean; lastSeq: number; seen: number; missed: number; winN: number; winT: number; viewN: number;
   geo: Geo | null; measDue: number; how: string; preview: boolean; fftCh: number; fftDue: number;
   decoder: boolean; // the last pass was the Decoder workspace's
@@ -404,6 +425,7 @@ export async function scopeLoop(id: number) {
   persistOf.passT = NaN;
   scopeData.math = null;
   scopeData.meas = [null, null, null];
+  scopeData.marks = [null, null, null];
   resetMeasStats();
   scopeData.fft = null;
   scopeData.overview = null;
@@ -510,12 +532,13 @@ async function readHeld(st: Live, got: Frame[], complete: boolean, readUnder: st
 // read MEAN, which has the PEAK pairs too. X-Y and MATH pair samples of both channels, so they ask for samples
 // (STR): a bucket's CH1 and CH2 minima are different instants.
 const samples = () => get().xy || mathShown(get());
-const howOf = (mode: PointMode) => (mode === 'STR' ? 'pts' : mode.toLowerCase());
+export const howOf = (mode: PointMode) => (mode === 'STR' ? 'pts' : mode.toLowerCase());
 const traceMode = (): PointMode =>
-  samples() ? 'STR' : get().scope.reduction !== 'PEAK' && fwHas(get().idn?.fw, 'mean') ? 'MEAN' : 'PEAK';
+  samples() ? 'STR' : get().scope.reduction !== 'PEAK' && get().caps.scope.mean ? 'MEAN' : 'PEAK';
 // `keep`: this pass reads from the record afterwards (readsDue), so it never takes the preview (0.22 level).
 async function fetchLive(st: Live, chans: (0 | 1)[], keep: boolean): Promise<Frame[]> {
   const mode = traceMode(), pts = mode === 'STR' ? xyPts() : livePts();
+  if (adapter) return adapter.liveFrames(st, pts, mode);
   const key = geoKey(), g = frameGeo(st.geo, key); // the settings this pass reads under, before any edit lands mid-pass
   if (g) return fetchAcquisition(st, g, chans, keep, pts, mode);
   st.how = `${pts} ${desktop() ? howOf(mode) : 'pts'}/ch`;
@@ -531,7 +554,7 @@ async function fetchLive(st: Live, chans: (0 | 1)[], keep: boolean): Promise<Fra
 // Both channels of one acquisition: a preview (0.22, PEAK only: WAV:VIEW? has no mean; nothing is read after it)
 // or a held WAV:FRAM?.
 function fetchAcquisition(st: Live, g: Geo, chans: (0 | 1)[], keep: boolean, pts: number, mode: PointMode) {
-  if (!keep && mode === 'PEAK' && g.moved !== trigKey() && fwHas(get().idn?.fw, 'v022')) return fetchPreview(st, g, chans, pts);
+  if (!keep && mode === 'PEAK' && g.moved !== trigKey() && get().caps.scope.preview) return fetchPreview(st, g, chans, pts);
   st.how = `FRAM ${pts} ${howOf(mode)}/ch`;
   return fetchFrame(g, pts, mode, false, mode !== 'PEAK' && !keep ? drawQueued(st, chans) : undefined); // X-Y, MATH and MEAN queue like a preview
 }
@@ -571,12 +594,12 @@ function chooseAuto(got: Frame[], fresh: boolean) {
 }
 
 function publish(got: Frame[], st: Live) {
-  const seq = got[0].seq, rec = st.geo ?? lastRecord;
-  if (get().scope.reduction === 'AUTO') chooseAuto(got, seq !== st.lastSeq);
-  persistRecord(got, seq !== st.lastSeq);
+  const seq = got[0].seq, rec = st.geo ?? lastRecord, fresh = adapter ? adapter.fresh(seq, st) : seq !== st.lastSeq;
+  if (get().scope.reduction === 'AUTO') chooseAuto(got, fresh);
+  persistRecord(got, fresh);
   if (get().zoom && get().zoom!.seq !== seq) resetZoom(); // a new record on the meter
   scopeData.record = rec && { samples: rec.samples, interval: rec.interval, origin0: rec.origin0, seq };
-  keepRecord(got, seq !== st.lastSeq);
+  keepRecord(got, fresh);
   scopeData.frames = got;
   scopeData.math = mathOf(got);
   scopeData.version++;
@@ -612,9 +635,9 @@ function persistRecord(got: Frame[], fresh: boolean) {
     clearPersist();
     return;
   }
-  if (!fresh || !st.persist || st.xy || heldZoom(st) || isRolling(st.scope)) return;
+  if (!fresh || !st.persist || st.xy || heldZoom(st) || isRolling(st.scope, st.caps.scope.rollTb)) return;
   const settingMs = st.persist === PERSIST_INFINITE ? Infinity : st.persist;
-  addRecord(scopeData.persist, got, st.scope, st.scopeInterp, persistOf.runMs - persistOf.at, settingMs);
+  addRecord(scopeData.persist, got, st.scope, st.scopeInterp, persistOf.runMs - persistOf.at, settingMs, st.caps.scope.rollTb);
   persistOf.at = persistOf.runMs;
 }
 
@@ -642,7 +665,7 @@ async function readOverview(seq: number) {
 }
 
 // The middle FFT_MAX samples of a window (WIRELESS_FFT_MAX running over wireless), or all of it.
-function fftWindow(w: RecordWindow): RecordWindow {
+export function fftWindow(w: RecordWindow): RecordWindow {
   const max = running() ? WIRELESS_FFT_MAX : FFT_MAX;
   const first = w.first + (Math.max(0, w.end - w.first - max) >> 1);
   return { ...w, first, end: Math.min(w.end, first + max) };
@@ -663,6 +686,7 @@ function spectrumDue(st: Live, live: Frame, win: RecordWindow) {
 async function readSpectrum(st: Live, got: Frame[]) {
   const { fft, fftSrc, xy } = get();
   if (!fft || xy) { scopeData.fft = null; return; }
+  if (adapter) return; // read with the trace
   const live = got.find((f) => f.ch === fftSrc) ?? got[0];
   if (paused || !live?.win || !live.scale) return;
   const win = fftWindow(live.win);
@@ -726,6 +750,7 @@ function recordOf(chans: (0 | 1)[]): Promise<Frame[]> {
     const wasRunning = ['RUN', 'AUTO', 'TD', 'WAIT'].includes(stat.text ?? ''); // unknown: left as it is
     if (wasRunning) await run(['STOP'], 1500);
     try {
+      if (adapter) return await adapter.wholeCapture(chans, run);
       const got: Frame[] = [];
       for (const i of chans) got.push(await fetchChannel(i, 0, 30000, true, 'STR', run));
       if (got.length > 1 && got[0].seq !== got[1].seq) throw new Error(t('channels came from different frames'));

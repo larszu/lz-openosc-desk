@@ -6,7 +6,7 @@
 import { clsx } from 'clsx';
 import { Archive, ArchiveRestore, CircleCheck, Cpu, Download, ExternalLink, FilePlus, HardDrive, Joystick, Loader2, RotateCcw, ShieldAlert, TriangleAlert, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { fwAtLeast } from '../device';
+import { installBoard, versionAtLeast } from '../caps';
 import * as io from '../io';
 import { downloadImage, gamesBridge, installCore, type Drive, type GamesBuild } from '../io/games';
 import {
@@ -62,7 +62,7 @@ function useBuilds() {
 function Library() {
   const { drive, refresh } = useDrive();
   const got = useBuilds();
-  const fw = useDev((s) => s.idn?.fw);
+  const fw = useDev((s) => (s.idn ? s.caps.install?.version : undefined));
   const [chosen, setChosen] = useState<string | null>(null); // source + tag; null: the one pickBuild offers
   const [note, setNote] = useState<Note>(null);
   const [busy, setBusy] = useState(false);
@@ -122,19 +122,19 @@ const keyOf = (b: GamesBuild) => `${b.source} ${b.tag}`;
 // The device's firmware against the build: what it runs (*IDN?), whether this app put a Retro-Go build
 // on it and whether the device still runs that version.
 function DeviceMatch({ build, builds }: { build: GamesBuild | null; builds: GamesBuild[] }) {
-  const idn = useDev((s) => s.idn);
+  const idn = useDev((s) => s.idn), fw = useDev((s) => s.caps.install?.version);
   const link = useDev((s) => s.link);
-  if (!idn?.fw) return <p className="text-muted">Connect the device to read its firmware version; the build offered is then the one for it.</p>;
+  if (!idn || !fw) return <p className="text-muted">Connect the device to read its firmware version; the build offered is then the one for it.</p>;
   const record = loadRetroGo(idn.serial), state = retroGoState(record, idn);
   return (
     <div className="space-y-1">
-      <p>Device{link === 'connected' ? '' : ' (last connected)'}: <span className="font-mono text-fg">OpenOSC {idn.fw}</span></p>
+      <p>Device{link === 'connected' ? '' : ' (last connected)'}: <span className="font-mono text-fg">OpenOSC {fw}</span></p>
       {state === 'match' && record && <p className="text-success">Retro-Go build {record.tag} ({record.source === 'lz' ? 'your fork' : 'bve'}) installed by this app matches the device firmware.</p>}
-      {state === 'replaced' && record && <p className="text-amber">This app installed Retro-Go {record.tag} for OpenOSC {record.openosc}; the device now reports {idn.fw}. Another firmware went on since: install a build for {idn.fw} to play again.</p>}
+      {state === 'replaced' && record && <p className="text-amber">This app installed Retro-Go {record.tag} for OpenOSC {record.openosc}; the device now reports {fw}. Another firmware went on since: install a build for {fw} to play again.</p>}
       {state === 'unknown' && <p className="text-muted">No Retro-Go install by this app is known for this device.</p>}
-      {build && (build.openosc === idn.fw
-        ? <p className="text-success">The chosen build carries OpenOSC {idn.fw}, the version the device runs.</p>
-        : <p className="text-amber">The chosen build carries OpenOSC {build.openosc}, not {idn.fw}: installing it {fwAtLeast(build.openosc, idn.fw) ? 'updates' : 'downgrades'} the firmware.{builds.some((b) => b.openosc === idn.fw) ? '' : ` No build for ${idn.fw} is published yet.`}</p>)}
+      {build && (build.openosc === fw
+        ? <p className="text-success">The chosen build carries OpenOSC {fw}, the version the device runs.</p>
+        : <p className="text-amber">The chosen build carries OpenOSC {build.openosc}, not {fw}: installing it {versionAtLeast(build.openosc, fw) ? 'updates' : 'downgrades'} the firmware.{builds.some((b) => b.openosc === fw) ? '' : ` No build for ${fw} is published yet.`}</p>)}
     </div>
   );
 }
@@ -142,11 +142,11 @@ function DeviceMatch({ build, builds }: { build: GamesBuild | null; builds: Game
 // The image is downloaded and checksummed here, then handed to the firmware dialog, which runs its
 // own checks (board, header, SHA-256) and the install. A local file takes the dialog's Open local .OSC.
 function FirmwareSteps({ builds, build, choose, busy, act }: { builds: GamesBuild[]; build: GamesBuild | null; choose: (k: string) => void; busy: boolean; act: Act }) {
-  const model = useDev((s) => s.model);
-  const name = retroGoImageName(model);
+  const board = useDev((s) => installBoard(s.caps));
+  const name = retroGoImageName(board);
   const openUpdate = () => useDev.getState().set({ games: false, fwUpdate: true });
   const download = () => void act(`Downloading and checking ${name}…`, async () => {
-    const fwPreset = await downloadImage(build!, model);
+    const fwPreset = await downloadImage(build!, board);
     useDev.getState().set({ games: false, fwUpdate: true, fwPreset });
     return null;
   });

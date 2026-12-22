@@ -60,8 +60,9 @@ async function serialportIo(): Promise<{ list: () => Promise<PortListing[]>; ope
 function declineOldFirmware(): { reason: string | null } {
   const out = { reason: null as string | null };
   useDev.subscribe((s, prev) => {
-    if (s.fwWarn === null || s.fwWarn === prev.fwWarn) return;
-    out.reason = s.fwWarn ? `OpenOSC ${s.fwWarn} is older than this server supports. Update the firmware (the app's Firmware view does it).` : 'The firmware version could not be read from *IDN?.';
+    if (!s.fwWarn || prev.fwWarn) return;
+    const version = s.caps.install?.version;
+    out.reason = version ? `OpenOSC ${version} is older than this server supports. Update the firmware (the app's Firmware view does it).` : 'The firmware version could not be read from *IDN?.';
     queueMicrotask(() => answerFw(false));
   });
   return out;
@@ -92,7 +93,7 @@ function keepConnected() {
   });
 }
 
-const describe = () => { const { idn, model, profile } = get(); return `${model} · OpenOSC ${idn?.fw ?? '?'} · ${profile} profile`; };
+const describe = () => { const { caps, profile } = get(); return `${caps.board} · ${caps.firmware} · ${profile} profile`; };
 
 // The package folder: the built file is dist-mcp/stdio.mjs.
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');

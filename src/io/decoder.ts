@@ -1,7 +1,6 @@
 // The meter's protocol decoder: its result and events (all firmware with DEC:*), and from FW.v022 its setup
 // (`dec` slice: protocol and settings, DEC:PROT / DEC:UART:BAUD …). Read only while the Decoder workspace is
 // shown (scopeLoop → readDecoder); leaving it switches the decoder off (leaveDecoder), nothing else runs elsewhere.
-import { fwHas } from '../device';
 import { DEC_FIELDS, decArg, decFields, decProtocol, decReadFields, decValue, type DecEvent, type DecKey, type Decoder, type DecRes, type DecSetup, type DecTable } from '../decoder';
 import { ctl, downloadCsv, get, link, localAt, now, on, remote, set } from './core';
 
@@ -11,7 +10,7 @@ const text = new TextDecoder();
 const due = { poll: 0, cfg: 0 };
 let hash = '';
 
-const decSetup = () => fwHas(get().idn?.fw, 'v022');
+const decSetup = () => !!get().caps.decoder?.setup;
 
 // The edit order the meter needs: the protocol first (it switches the decoder on or off), then the
 // settings in force for it. Nothing for settings of another protocol.

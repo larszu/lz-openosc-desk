@@ -12,10 +12,11 @@ import { dmxSlots } from '../protocol/dmx';
 import { WATCH_MAX } from '../protocol/dmxwatch';
 import { hexOf } from '../protocol/frame';
 import { parseHex } from '../protocol/hex';
+import { B4LENS_LIMITS } from '../protocol/b4lens';
 import { TC_RATES, timecodeTrack, type TcRate } from '../protocol/sony9tc';
 import { sonyVsLtc, type HouseLtc } from '../protocol/sony9ltc';
 import { replyCheckBad, replyCheckLine, sonyReplyCheck, type ReplyCheck } from '../protocol/sony9reply';
-import { sonyTiming, timingLine, type SonyTiming } from '../protocol/sony9timing';
+import { sonyTiming, timingLine, type LinkLimits, type SonyTiming } from '../protocol/sony9timing';
 import { tallyText, tslState } from '../protocol/tsl';
 import { viscaTiming, viscaTimingBad, viscaTimingLine, type ViscaTiming } from '../protocol/viscatiming';
 import { panaPtzTiming, panaTimingBad, panaTimingLine, type PanaTiming } from '../protocol/panaptztiming';
@@ -105,7 +106,7 @@ export const ProtocolPanel = memo(function ProtocolPanel(live: { streams: Stream
   const [asciiReplyMs, setAsciiReplyMs] = useState(ASCII_REPLY_S * 1000);
   const decoded = useMemo(() => (proto === 'unknown' ? [] : interpret(proto, bytes, baud, { asciiTerm: asciiTerm === 'auto' ? undefined : asciiTerm })), [proto, bytes, baud, asciiTerm]);
   const [tcRate, setTcRate] = useState<TcRate>('25');
-  const { packets, timing, replies, visca, pana, rdm, tc, ascii } = useTiming(proto, decoded, bytes, baud, tcRate, isPasted || !!offline ? undefined : live.breaks, asciiReplyMs / 1000);
+  const { packets, timing, replies, visca, pana, rdm, tc, ascii, lens } = useTiming(proto, decoded, bytes, baud, tcRate, isPasted || !!offline ? undefined : live.breaks, asciiReplyMs / 1000);
   const vsLtc = useMemo(() => vsHouseLtc(proto, decoded, isPasted || !!offline ? undefined : live.ltc), [proto, decoded, isPasted, offline, live.ltc]);
   const kinds = useMemo(() => [...new Set(packets.map((p) => p.kind))], [packets]);
   // A kind picked for one protocol may not occur in the next one: fall back to all, not to an empty list.
@@ -159,6 +160,7 @@ export const ProtocolPanel = memo(function ProtocolPanel(live: { streams: Stream
         {info && <PacketTable shown={shown} />}
         {proto === 'sony9' && <SonyDeckLine packets={packets} pairs={timing?.pairs} />}
         <SonyTimingLine timing={timing} />
+        <SonyTimingLine timing={lens} limits={B4LENS_LIMITS} />
         <ReplyCheckLine check={replies} />
         <SonyTcLine track={tc} rate={tcRate} onRate={setTcRate} />
         <SonyLtcLine result={vsLtc} note={live.ltc?.note ?? null} />
@@ -202,7 +204,7 @@ function CaptureBar({ bytes, pasted, streams, baud, pickBaud, proto, offline, on
   bytes: SerialByte[]; pasted: boolean; streams: Stream[]; baud?: number; pickBaud: number; proto: ProtoChoice; offline: Offline | null;
   onOpen: (c: Offline) => void; onClose: () => void;
 }) {
-  const firmware = useDev((s) => captureFirmware(s.link, s.idn?.fw));
+  const firmware = useDev((s) => captureFirmware(s.link, s.caps.install?.version));
   const pick = useRef<HTMLInputElement>(null);
   const [error, setError] = useState('');
   const save = () => {
@@ -297,12 +299,13 @@ function useTiming(proto: ProtoChoice, decoded: Packet[], bytes: SerialByte[], b
     const timing = proto === 'sony9' ? sonyTiming(decoded, bytes, baud) : null;
     const rate = TC_RATES.find((r) => r.id === tcRate) ?? TC_RATES[1];
     const tc = timing ? timecodeTrack(timing.packets, rate.fps, rate.df) : null;
+    const lens = proto === 'b4lens' ? sonyTiming(decoded, bytes, baud, B4LENS_LIMITS) : null;
     const replies = timing ? sonyReplyCheck(timing, tc?.packets) : null;
     const visca = proto === 'visca' ? viscaTiming(decoded, bytes, baud) : null;
     const pana = proto === 'panaptz' ? panaPtzTiming(decoded, bytes, baud) : null;
     const rdm = proto === 'dmx' ? rdmTiming(decoded, bytes, breaks) : null;
     const ascii = proto === 'ascii' ? asciiPairing(decoded, bytes, { replyS: asciiReplyS, baud }) : null;
-    return { packets: replies?.packets ?? visca?.packets ?? pana?.packets ?? rdm?.packets ?? ascii?.packets ?? decoded, timing, replies, visca, pana, rdm, tc, ascii };
+    return { packets: replies?.packets ?? visca?.packets ?? pana?.packets ?? rdm?.packets ?? ascii?.packets ?? lens?.packets ?? decoded, timing, lens, replies, visca, pana, rdm, tc, ascii };
   }, [proto, decoded, bytes, baud, tcRate, breaks, asciiReplyS]);
 }
 
@@ -311,11 +314,12 @@ const vsHouseLtc = (proto: ProtoChoice, decoded: Packet[], ltc?: HouseLtc) =>
   (proto === 'sony9' && ltc ? sonyVsLtc(decoded, ltc.frames, ltc.fps, ltc.df) : null);
 
 // Sony 9-pin reply timing in one line, or why it cannot be measured. Anything over a limit is red.
-function SonyTimingLine({ timing }: { timing: SonyTiming | null }) {
+// The lens link (b4lens) shares it with its own limits.
+function SonyTimingLine({ timing, limits }: { timing: SonyTiming | null; limits?: LinkLimits }) {
   if (!timing) return null;
   const s = timing.summary;
   const bad = !!s && (s.late > 0 || s.missing > 0 || s.gapsOver > 0);
-  return <p className={clsx('text-xs', bad ? 'text-danger' : 'text-muted')}>{timingLine(timing)}</p>;
+  return <p className={clsx('text-xs', bad ? 'text-danger' : 'text-muted')}>{timingLine(timing, limits)}</p>;
 }
 
 // Sony 9-pin replies against their commands; nothing when the timing could not pair. A wrong one is red.

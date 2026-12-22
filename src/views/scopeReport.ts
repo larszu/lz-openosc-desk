@@ -1,10 +1,11 @@
 // Gathers what the Scope view shows into a report (src/report.ts) and saves it as HTML (#81).
-import { dmmFormatter, dmmScale, DMM_FUNCS, TIMEBASES, vdiv } from '../device';
+import { dmmScale, DMM_FUNCS, vdiv } from '../device';
 import { MEAS_KEYS, stdDev } from '../dsp';
 import { fmtTime, fmtVolt } from '../format';
 import * as io from '../io';
 import { buildReport } from '../report';
 import { useDev } from '../store';
+import { dmmFormat } from './screens';
 import { trigText } from './ScopeTrigger';
 
 const num = (v: number | undefined) => (v === undefined || !Number.isFinite(v) ? '—' : String(+v.toPrecision(5)));
@@ -12,7 +13,7 @@ const num = (v: number | undefined) => (v === undefined || !Number.isFinite(v) ?
 export function reportDoc(canvas: HTMLCanvasElement) {
   const s = useDev.getState();
   const settings: [string, string][] = [
-    ['Timebase', `${fmtTime(TIMEBASES[s.scope.tb])}/div`],
+    ['Timebase', `${fmtTime(s.caps.scope.timebases[s.scope.tb])}/div`],
     ['Trigger', trigText(s.scope.trig)],
     ['Sweep', s.scope.sweep],
     ['Memory depth', String(s.scope.mdepth)],
@@ -24,7 +25,7 @@ export function reportDoc(canvas: HTMLCanvasElement) {
   const n = s.dstats.n;
   const fn = s.recorded?.func ?? s.dmm.func;
   const sc = dmmScale(fn, s.ranges[s.dmm.range], s.fahrenheit);
-  const fmt = (x: number) => Object.values(dmmFormatter(s.idn?.fw, fn)(x, sc, 2)).join(' ');
+  const fmt = (x: number) => Object.values(dmmFormat(s.caps, fn)(x, sc, 2)).join(' ');
   const label = DMM_FUNCS.find((f) => f.id === fn)?.label ?? fn;
   const dmm: [string, string][] | null = n
     ? [['Function', label], ['Readings', String(n)], ['Average', fmt(s.dstats.mean)], ['Minimum', fmt(s.dstats.min)], ['Maximum', fmt(s.dstats.max)], ['Std dev', fmt(stdDev(s.dstats))]]
