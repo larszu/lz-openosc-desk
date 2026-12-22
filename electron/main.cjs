@@ -13,6 +13,11 @@ const { createUpdater, registerUpdates } = require('./updates.cjs');
 
 const DIST = path.join(__dirname, '..', 'dist');
 const DEV_URL = process.env.OPENOSC_DEV_URL; // e.g. http://localhost:4199 while developing
+// Window and task bar icon on Windows and Linux (macOS takes the bundle icon). public/icon.png is
+// the padded app version from larszu/lz-icons; Vite copies it into dist/.
+const ICON = fs.existsSync(path.join(DIST, 'icon.png'))
+  ? path.join(DIST, 'icon.png')
+  : path.join(__dirname, '..', 'public', 'icon.png');
 
 // Web Serial needs a secure context: serve dist/ from a privileged app:// origin instead of file://.
 protocol.registerSchemesAsPrivileged([
@@ -98,6 +103,7 @@ function createWindow() {
     minWidth: 900,
     minHeight: 600,
     title: 'LZ OpenOSC Desk',
+    icon: ICON,
     backgroundColor: '#0b1220',
     webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, preload: path.join(__dirname, 'preload.cjs') },
   });
