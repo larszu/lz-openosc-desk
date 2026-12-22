@@ -993,11 +993,18 @@ await withScope({ fft: false, cfg: { 'CHAN2:DISP?': '0' } }, async (s) => {
   startTest();
   await until(() => live().test.tally.passed >= 2 && live().trend.length >= 2, 'live: captures pass, the trend grows');
   assert.deepEqual([live().trend[0].v, live().test.tally.failed, stops()], [2, 0, 0], 'live: the readout of the capture; nothing stopped');
-  useLive.setState({ limits: [{ pick: '0:vpp', mode: 'range', a: '', b: '1.5' }] });
+  // A limit being retyped says nothing yet: no capture may pass by it.
+  useLive.setState({ limits: [{ pick: '0:vpp', mode: 'range', a: '', b: '' }], mask: false });
+  const held = live().test.tally.tested, seen = live().trend.length;
+  await until(() => live().trend.length >= seen + 2, 'live: captures go on');
+  assert.equal(live().test.tally.tested, held, 'live: without a criterion nothing is counted');
+  useLive.setState({ trendPick: null });
+  assert.equal(live().trendOf, '0:vpp', 'live: a stopped trend still knows its readout');
+  useLive.setState({ limits: [{ pick: '0:vpp', mode: 'range', a: '', b: '1.5' }], mask: true });
   await until(() => live().test.tally.failed === 1, 'live: over the limit');
   assert.deepEqual([live().test.on, live().test.last?.why], [false, ['0:vpp']], 'live: Stop on fail ends the test, with the reason');
   await until(() => stops() === 1, 'live: and stops the scope');
-  useLive.setState({ refs: [], against: null, result: null, limits: [], mask: false, stop: false, trendPick: null, trend: [] });
+  useLive.setState({ refs: [], against: null, result: null, limits: [], mask: false, stop: false, trendPick: null, trendOf: null, trend: [] });
 });
 
 await withScope({ fft: true, cfg: { 'CHAN1:DISP?': '0' } }, async () => {

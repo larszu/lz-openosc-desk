@@ -27,6 +27,7 @@ type Live = {
   test: Test;
   now: Record<string, number> | null; // the last measured capture's readouts, by pick
   trendPick: string | null; trend: TrendPoint[]; trendFrom: number;
+  trendOf: string | null; // the readout the points are of: it stays when the trend stops
 };
 const KEY = 'lz-openosc-desk.scope-live';
 const NO_TEST: Test = { on: false, since: 0, tally: { tested: 0, passed: 0, failed: 0 }, last: null, saved: 0 };
@@ -34,7 +35,7 @@ const MAX_FILES = 20; // failing captures saved per test: a signal that always f
 
 export const useLive = create<Live>(() => ({
   refs: [], against: null, showDiff: false, result: null, limits: [], mask: false, tolDiv: 0.2,
-  stop: false, beep: false, save: false, test: NO_TEST, now: null, trendPick: null, trend: [], trendFrom: 0,
+  stop: false, beep: false, save: false, test: NO_TEST, now: null, trendPick: null, trend: [], trendFrom: 0, trendOf: null,
 }));
 const live = useLive.getState, set = useLive.setState;
 
@@ -53,7 +54,8 @@ export function loadLive() {
 function addRef(name: string, frame: Frame): string | null {
   const { refs, against } = live(), ch = get().scope.ch[frame.ch];
   if (refs.length >= MAX_REFS) return `${MAX_REFS} references are the most: remove one first`;
-  const id = Math.max(0, ...refs.map((r) => r.id)) + 1;
+  let id = 1; // the lowest free one: the colour goes by it, so no two references share one
+  while (refs.some((r) => r.id === id)) id++;
   const ref = { id, name, frame, vdiv: vdiv(ch), offsetDiv: ch.offsetDiv, shown: true };
   set({ refs: [...refs, ref], against: against ?? id });
   return isKept(ref) ? null : `${name}: too long to be stored, it lasts until the page is reloaded`;
@@ -89,9 +91,10 @@ export function dropRef(id: number) {
 export const patchRef = (id: number, p: Partial<Pick<LiveRef, 'name' | 'shown'>>) => set({ refs: live().refs.map((r) => (r.id === id ? { ...r, ...p } : r)) });
 
 // ---------------------------------------------------------------- trend (#143)
-export const startTrend = (trendPick: string | null) => set({ trendPick, trend: [], trendFrom: performance.now() });
-export function saveTrend(pick: string) {
-  downloadCsv('scope-trend', [trendCsv(`${pick[0] === '2' ? 'MATH' : `CH${+pick[0] + 1}`}_${pick.slice(2)}`, live().trend)]);
+export const startTrend = (pick: string) => set({ trendPick: pick, trendOf: pick, trend: [], trendFrom: performance.now() });
+export function saveTrend() {
+  const { trendOf: pick, trend } = live();
+  if (pick) downloadCsv('scope-trend', [trendCsv(`${pick[0] === '2' ? 'MATH' : `CH${+pick[0] + 1}`}_${pick.slice(2)}`, trend)]);
 }
 
 // ---------------------------------------------------------------- limit and mask test (#144)
@@ -100,7 +103,7 @@ const unitOf = (pick: string) => (pick[0] === '2' ? mathUnit(get().math.op, get(
 export const limitFor = (row: LimitRow): Limit | null => limitOf(row, unitOf(row.pick), parseSI);
 export const limitUnit = (row: LimitRow) => unitOf(row.pick);
 
-// Why the test can't start: null when it can.
+// Why the test can't start, or doesn't count while it runs (a limit being retyped): null when it can.
 export function testBlocker(s: Pick<Live, 'limits' | 'mask' | 'refs' | 'against'>): string | null {
   if (s.limits.some((l) => !limitFor(l))) return 'A limit has no readable number';
   if (s.mask && !s.refs.some((r) => r.id === s.against)) return 'The mask needs a reference';
@@ -130,5 +133,5 @@ export function onMeasured(got: Frame[], meas: (Meas | null)[], stop: () => void
   const now = values(meas);
   set({ result, now });
   if (s.trendPick) set({ trend: trendAdd(s.trend, { t: (performance.now() - s.trendFrom) / 1000, v: now[s.trendPick] ?? NaN }) });
-  if (s.test.on) test(got, now, result, stop);
+  if (s.test.on && !testBlocker(s)) test(got, now, result, stop); // without a criterion every capture would pass
 }

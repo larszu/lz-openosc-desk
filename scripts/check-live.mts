@@ -131,6 +131,9 @@ const sine = (t: number) => Math.sin(2 * Math.PI * 5000 * t), square = (t: numbe
   assert.deepEqual([live().refs[0].name, live().refs[0].shown], ['golden', false], 'renamed, hidden');
   dropRef(1);
   assert.deepEqual([live().refs.length, live().against], [3, 2], 'removed: the next one is compared');
+  assert.match(loadRefFile('f.csv', scopeCsv([frame(sine)])), /loaded/, 'the free place is taken again');
+  assert.deepEqual(live().refs.map((r) => r.id).sort(), [1, 2, 3, 4], 'with the free colour: no two references share one');
+  dropRef(1);
   assert.match(testBlocker(live())!, /Add a limit/, 'nothing to test');
   useLive.setState({ limits: [{ pick: '0:freq', mode: 'range', a: '', b: '' }] });
   assert.match(testBlocker(live())!, /no readable number/, 'an empty limit');

@@ -113,24 +113,24 @@ function RefRow({ r, used }: { r: LiveRef; used: boolean }) {
 const reading = (v: number, unit: string) => (Number.isFinite(v) ? fmtStable(v, unit, 4).text : '—');
 
 function Trend() {
-  const { trendPick, trend } = useLive();
+  const { trendPick, trend, trendOf } = useLive();
   const picks = measPickList(useDevice());
-  const [choice, setChoice] = useState(trendPick ?? '0:vpp');
+  const [choice, setChoice] = useState(trendOf ?? '0:vpp');
   const run = useMemo(() => trend.reduce((r, p) => addRun(r, p.v), emptyRun()), [trend]);
   const x = useMemo(() => trend.map((p) => p.t), [trend]), v = useMemo(() => trend.map((p) => p.v), [trend]);
-  const unit = limitUnit({ pick: trendPick ?? choice, mode: 'range', a: '', b: '' });
+  const unit = limitUnit({ pick: trendOf ?? choice, mode: 'range', a: '', b: '' });
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-2">
         <Select label="Measurement" value={choice} options={picks} onChange={(p) => { setChoice(p); if (trendPick) startTrend(p); }} />
         {trendPick ? <Btn onClick={() => useLive.setState({ trendPick: null })}><Square size={12} /> Stop</Btn> : <Btn tone="accent" onClick={() => startTrend(choice)}><Play size={12} /> Start</Btn>}
         {trendPick && <Btn onClick={() => startTrend(trendPick)}><RotateCcw size={13} /> Reset</Btn>}
-        <Btn disabled={!trend.length} onClick={() => saveTrend(choice)}><Download size={13} /> CSV</Btn>
+        <Btn disabled={!trend.length} onClick={saveTrend}><Download size={13} /> CSV</Btn>
       </div>
       {trend.length > 1 && <TracePlot series={[{ v, x, color: colors().accent }]} />}
       {trend.length > 0 ? (
         <p className="font-mono text-muted">
-          {trend.length} captures in {fmtDuration(trend[trend.length - 1].t - trend[0].t)} · last {reading(v[v.length - 1], unit)} · min {reading(run.min, unit)} · max {reading(run.max, unit)} · mean {reading(run.mean, unit)} · σ {reading(stdDev(run), unit)}
+          {picks.find((p) => p.id === trendOf)?.label ?? trendOf} · {trend.length} captures in {fmtDuration(trend[trend.length - 1].t - trend[0].t)} · last {reading(v[v.length - 1], unit)} · min {reading(run.min, unit)} · max {reading(run.max, unit)} · mean {reading(run.mean, unit)} · σ {reading(stdDev(run), unit)}
         </p>
       ) : <p className="text-muted">One point per capture the panel measures, a few a second. The last {TREND_MAX} stay.</p>}
     </div>
@@ -166,7 +166,7 @@ function LimitTest() {
         <span className="font-mono">tested {test.tally.tested} · <span className="text-success">passed {test.tally.passed}</span> · <span className={clsx(test.tally.failed > 0 && 'text-danger')}>failed {test.tally.failed}</span></span>
         {test.last && <span className="text-danger">last fail: {test.last.why.map(nameOf(picks)).join(', ')}</span>}
       </div>
-      {why && !test.on && <p className="text-amber">{why}.</p>}
+      {why && <p className="text-amber">{test.on && 'Not counting: '}{why}.</p>}
       {test.on && stopped && <p className="text-amber">The scope is stopped: run it to test the next captures.</p>}
       <p className="text-muted">Tests the captures the panel measures, a few a second, not every trigger of the meter. The mask compares what the plot shows; at most 20 failing captures are saved per test.</p>
     </div>
