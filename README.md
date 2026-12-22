@@ -192,14 +192,16 @@ open the [live app](https://fyfar.github.io/openosc-panel/) in the free **Bluefy
   Probel SW-P-08, Panasonic PTZ (AW-HE/AW-UE, RS-422), Sony LANC (Control-L), ASCII lines (RS-232), MIDI and DMX512/RDM, with named commands, checksum OK/bad and a 512-slot DMX grid that marks changed
   slots; click up to 8 slots (or 16-bit coarse/fine pairs) to plot them over time with spikes, ±1
   jitter and split 16-bit values flagged. Sony 9-pin names the edit controller commands too (in/out points, preview, auto edit, edit preset
-  channels), gives jog, var and shuttle as a multiple of play speed, and reads Status Data replies as deck state (play, record, servo lock, ...);
+  channels, the audio in/out points and speed, remaining-time and record-inhibit senses of later decks) and the playlist and seek commands of
+  disk recorders, gives jog, var and shuttle as a multiple of play speed, and reads Status Data replies as deck state (play, record, servo lock, ...);
   reply times and byte gaps are checked against the 9 ms / 10 ms protocol limits. Each reply is
   checked against its command (expected reply type and length, NAK reasons). The timecode the
   deck reports (LTC, VITC, Timer-1) is checked against its transport state at 24, 25, 29.97 DF or
   30 fps: jumps, frozen time in PLAY, time running in STOP, invalid values and DF violations. With
   house LTC on the other channel, the deck's reported time is compared with it (offset, lag, drift,
   freezes and LTC dropouts). The Device Type reply names the deck (Sony, Blackmagic HyperDeck and
-  others) with its 525/625 standard and notes the commands that deck does not support. VISCA commands
+  others) with its 525/625 standard and notes the commands that deck does not support
+  (for a HyperDeck every unanswered or refused command its manual does not list). VISCA commands
   are paired with their ACK and Completion per camera and socket (also on one shared RS-485
   line), with reply times, missing replies and error replies such as Command buffer full. Pan/tilt
   position commands and inquiry replies fill a per-camera state table. Panasonic PTZ reads both
