@@ -31,7 +31,7 @@ const key = (group: number, cmd2: number) => (group << 8) | cmd2;
 // Group 6 edit senses (p. 7): 60.10 -> 74.10, 60.11 -> 74.11, 60.30 -> 71.30, 60.31 -> 74.31, 60.36 -> 71.36.
 // Later decks: the 1996 summary (sony9.ts NAMES), command table: 20.34 .. 20.43 return ACK, 60.12 -> 74.12, 60.13 -> 74.13,
 // 61.21 -> 7X.21, 60.2B -> 76.2B, 60.2E -> 7X.2E, 60.3E -> 72.3E.
-// Disk recorders: HyperDeck manual pp. 31-34, commands with the reply "Acknowledge".
+// Disk recorders: HyperDeck manual pp. 31-34 (2026: pp. 60-63), commands with the reply "Acknowledge".
 const FIXED = new Map<number, Expect>([
   [key(0, 0x0C), ACK], [key(0, 0x1D), ACK], [key(0, 0x11), DEVICE_TYPE],
   ...[0x00, 0x01, 0x02, 0x04, 0x05, 0x0F, 0x10, 0x20, 0x11, 0x12, 0x13, 0x21, 0x22, 0x23, 0x30, 0x31,
@@ -44,7 +44,7 @@ const FIXED = new Map<number, Expect>([
   [key(6, 0x12), data7(0x12, 4, 'Audio In Data')], [key(6, 0x13), data7(0x13, 4, 'Audio Out Data')],
   [key(6, 0x21), data7(0x21, null, 'Extended Status Data')], [key(6, 0x2B), data7(0x2B, 6, 'Remaining Time Data')],
   [key(6, 0x2E), data7(0x2E, null, 'Speed Data')], [key(6, 0x3E), data7(0x3E, 2, 'Record Inhibit Status')],
-  [key(0, 0x02), ACK], [key(8, 0x02), ACK], [key(8, 0x03), ACK], [key(8, 0x04), ACK], [key(10, 0x01), ACK],
+  [key(0, 0x02), ACK], [key(8, 0x02), ACK], [key(8, 0x03), ACK], [key(8, 0x04), ACK], [key(8, 0x05), ACK], [key(8, 0x06), ACK], [key(10, 0x01), ACK],
 ]);
 // Group 4 preset/select control (44.04 PRESET TIMECODE and the other 4X presets): Return 10.01 ACK.
 const PRESET_GROUP = 4;

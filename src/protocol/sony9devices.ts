@@ -34,8 +34,8 @@ const DRASTIC = 'Drastic VVCR 9-pin protocol (1994), 12.11 DEVICE TYPE table, dr
 // Blackmagic Design "HyperDeck Disk Recorders" manual, March 2020, "Supported RS-422 Commands",
 // pp. 30-34: 00 11 DeviceTypeRequest returns NTSC 0xF0E0, PAL 0xF1E0, 24P 0xF2E0. The manual calls
 // that section "the full list of supported RS-422 commands", so a command the list leaves out is one
-// the HyperDeck does not take. The HyperDeck Studio manual of February 2026 (pp. 60-63) has the same
-// IDs, adds 82 02 and 87 04 and leaves out 21 38 and 21 39. The ID doesn't tell the two generations
+// the HyperDeck does not take. The same manual of February 2026 (pp. 60-63) has the same
+// IDs, adds 82 02, 87 04, 85 05 and 80 06 and leaves out 21 38 and 21 39. The ID doesn't tell the two generations
 // apart, so only a command that neither list has counts as unsupported.
 const BMD = 'Blackmagic HyperDeck manual (March 2020), Supported RS-422 Commands, pp. 30-34';
 const BMD_SHORT = 'Blackmagic HyperDeck manual, Supported RS-422 Commands';
@@ -49,7 +49,7 @@ const HYPERDECK_TAKES: ReadonlySet<number> = new Set([
   ...group(4, 0x10, 0x11, 0x14, 0x15, 0x18, 0x19, 0x1A, 0x1B, 0x20, 0x21, 0x22, 0x23, 0x31, 0x37, 0x40, 0x41),
   ...group(0x41, 0x42, 0x44), ...group(0x4F, 0x16),
   ...group(6, 0x0A, 0x0C, 0x10, 0x11, 0x12, 0x13, 0x20, 0x2B, 0x2E, 0x31, 0x36, 0x3E),
-  ...group(8, 0x02, 0x03, 0x04), ...group(10, 0x01, 0x15),
+  ...group(8, 0x02, 0x03, 0x04, 0x05, 0x06), ...group(10, 0x01, 0x15),
 ]);
 
 // The 525 (X = 0) and 625 (X = 1) entries of one "nX mm" source row.

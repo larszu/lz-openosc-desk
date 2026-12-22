@@ -2314,9 +2314,10 @@ for (const [args, want] of [
     'command | Speed Sense | ', 'reply | Speed Data | data 40', 'command | Outpoint Preview | ', 'command | Audio In Preset | 12:34:56:07', 'reply | Audio In Data | 12:34:56:07',
     'reply | VITC User Bits | user bits 12 34 56 78', 'reply | Remaining Time Data | data 01 02 03 04 05 06', 'command | Edit Preset | INSERT · VIDEO · AUDIO CH-2 · AUDIO CH-1 · DA3 · DA1',
     'command | Servo Ref Select | external', 'command | Color Frame Select | 4 field (later decks: 2 field)'], 'sony: later decks');
-  assert.deepEqual(['40 42', '41 42 03', '40 44', '41 44 01', '4F 16 00 05 43 4C 49 50 31 00 00 00 00 00 05 00 00', 'A1 01 FF', '81 03 02', '82 02 80 00'].map(sony), [
+  assert.deepEqual(['40 42', '41 42 03', '40 44', '41 44 01', '4F 16 00 05 43 4C 49 50 31 00 00 00 00 00 05 00 00', 'A1 01 FF', '81 03 02', '82 02 80 00', '85 05 00 64 00 00 00', '80 06'].map(sony), [
     'command | Spot Erase Off | ', 'command | Set Playback Loop | loop on, timeline', 'command | Audio Split Off | ', 'command | Set Stop Mode | freeze on last frame',
-    'command | Append Preset | data 00 05 43 4C 49 50 31 00 00 00 00 00 05 00 00', 'command | Auto Skip | -1 clips', 'command | BMD Seek Relative Clip | 2 clips', 'command | BMD Seek To Timeline Position | data 80 00'],
+    'command | Append Preset | data 00 05 43 4C 49 50 31 00 00 00 00 00 05 00 00', 'command | Auto Skip | -1 clips', 'command | BMD Seek Relative Clip | 2 clips', 'command | BMD Seek To Timeline Position | data 80 00',
+    'command | BMD Play | data 00 64 00 00 00', 'command | BMD Clip | '],
     'sony: disk recorder commands, told apart by CMD1 where a deck has the same CMD2');
   assert.deepEqual(['60 7F', '20 7E', '41 36 07'].map(sony), ['command | Group 6 cmd 0x7F | ', 'command | Group 2 cmd 0x7E | ', 'command | Timer Mode Select | data 07'], 'sony: what no table lists stays raw');
   p = one(parseSony9(sb('11 12 04 27')), 'sony nak');
@@ -2417,7 +2418,7 @@ for (const [args, want] of [
     ['Auto Edit', 'Anti-Clog Timer Disable', 'Anti-Clog Timer Enable', 'Edit Off', 'Edit On', 'Timer-1 Preset', 'User Bits Preset', 'Timer-1 Reset', 'In Recall', 'Out Recall', 'Edit Preset',
       'Timer Mode Select', 'Video Reference Disable Off', 'Video Reference Disable On', 'Edit Preset Sense', 'Group 4 cmd 0x7F', 'Spot Erase Off', 'Audio In Preset'], 'sony deck: the edit commands a HyperDeck does not list');
   assert.deepEqual(hdNotes(['20 40', '20 41', '20 43', '20 60', '20 61', '20 63', '40 10', '40 11', '44 14 00 00 00 00', '44 15 00 00 00 00', '40 18', '40 1B', '40 20', '40 23', '44 31 00 05 00 00', '40 40', '40 41',
-    '41 37 01', '60 10', '60 13', '60 2E', '60 31', '60 36', '61 0A 01', '82 02 00 00', 'A1 01 01', '41 42 01', '4F 16 00 05 43 4C 49 50 31 00 00 00 00 00 05 00 00']), [], 'sony deck: the edit commands a HyperDeck does list');
+    '41 37 01', '60 10', '60 13', '60 2E', '60 31', '60 36', '61 0A 01', '82 02 00 00', '87 04 01 00 00 00 05 00 00', '85 05 00 64 00 00 00', '80 06', 'A1 01 01', '41 42 01', '4F 16 00 05 43 4C 49 50 31 00 00 00 00 00 05 00 00']), [], 'sony deck: the edit commands a HyperDeck does list');
   // Replies of the later senses: Speed Data comes with one or two bytes, the wrong reply is still named.
   const replyOf = (cmd: string, reply: string) => {
     const bytes = [...devAt(cmd, 'TX', 0), ...devAt(reply, 'RX', 0.005)];

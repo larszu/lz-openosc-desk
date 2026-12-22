@@ -70,9 +70,11 @@ const NAMES = new Map<number, string>([
   [key(7, 0x15), 'Hold LTC User Bits'], [key(7, 0x16), 'Hold VITC Time Data'], [key(7, 0x17), 'Hold VITC User Bits'],
   [key(7, 0x21), 'Extended Status Data'], [key(7, 0x2B), 'Remaining Time Data'], [key(7, 0x2E), 'Speed Data'], [key(7, 0x3E), 'Record Inhibit Status'],
   // Disk recorders: Blackmagic "HyperDeck Disk Recorders" manual (March 2020), "Supported RS-422 Commands", pp. 31-34,
-  // with its groups "Advanced Media Protocol" and "Blackmagic Extensions"; 87 04 from the manual of February 2026.
+  // with its groups "Advanced Media Protocol" and "Blackmagic Extensions"; 87 04, 85 05 and 80 06 from the
+  // manual of February 2026, p. 63.
   [key(2, 0x5C), 'DMC Set Fwd'], [key(2, 0x5D), 'DMC Set Rev'], [key(2, 0x29), 'Clear Playlist'],
-  [key(8, 0x03), 'BMD Seek Relative Clip'], [key(8, 0x04), 'BMD Scrub Timeline Delta'], [key(10, 0x01), 'Auto Skip'], [key(10, 0x15), 'List Next ID'],
+  [key(8, 0x03), 'BMD Seek Relative Clip'], [key(8, 0x04), 'BMD Scrub Timeline Delta'], [key(8, 0x05), 'BMD Play'], [key(8, 0x06), 'BMD Clip'],
+  [key(10, 0x01), 'Auto Skip'], [key(10, 0x15), 'List Next ID'],
 ]);
 
 // The commands whose data count does tell them apart, by whole CMD1: the 1996 summary and the HyperDeck manual give
