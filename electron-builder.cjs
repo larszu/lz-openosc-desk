@@ -1,8 +1,12 @@
-// Desktop packages for macOS, Windows and Linux. Unsigned unless CSC_LINK/CSC_KEY_PASSWORD are set.
+// Desktop packages for macOS, Windows and Linux. Signiert wird ueber scripts/signierung.cjs
+// (lz-lizenz/docs/signierung.md): ohne Secrets ad hoc, mit Developer-ID-Secrets richtig
+// samt Hardened Runtime, Entitlements und Notarisierung.
 // extraMetadata: the packed package.json must not carry "type": "module" (Electron shim trap).
 // serialport is for the standalone MCP server (dist-mcp/stdio.mjs) only: the app talks Web Serial, so the
 // native module stays out of the package and is never rebuilt for Electron (npmRebuild: false).
-module.exports = {
+const { anwenden } = require('./scripts/signierung.cjs');
+
+const basis = {
   appId: 'de.zumpelars.openosc-desk',
   productName: 'LZ OpenOSC Desk',
   copyright: `© ${new Date().getFullYear()} Lars Zumpe · based on OpenOSC Panel by Fyfar (MIT)`,
@@ -16,3 +20,5 @@ module.exports = {
   nsis: { oneClick: false, allowToChangeInstallationDirectory: true },
   publish: [{ provider: 'github', owner: 'larszu', repo: 'lz-openosc-desk', releaseType: 'release' }],
 };
+
+module.exports = anwenden(basis, { entitlements: 'build/entitlements.mac.plist' });
