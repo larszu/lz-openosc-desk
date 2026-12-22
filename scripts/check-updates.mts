@@ -10,7 +10,7 @@ import { assert, passed } from './assert.mts';
 import { installBlocker } from '../src/io/appUpdate.ts';
 import { useDev } from '../src/store.ts';
 
-const { createUpdater, packageKind, pickUpdate } = createRequire(import.meta.url)('../electron/updates.cjs');
+const { createUpdater, packageArch, packageKind, pickUpdate } = createRequire(import.meta.url)('../electron/updates.cjs');
 const sha = (b: Uint8Array) => createHash('sha256').update(b).digest('hex');
 const BYTES = Buffer.alloc(300_000, 7), DL = 'https://github.com/larszu/lz-openosc-desk/releases/download/';
 const asset = (version: string, name: string, bytes: Buffer = BYTES) => ({ name, size: bytes.length, digest: `sha256:${sha(bytes)}`, browser_download_url: `${DL}v${version}/${name}` });
@@ -51,6 +51,9 @@ const release = (version: string, assets: object[], more = {}) =>
   assert.deepEqual(pickUpdate(real, { current: '2.0.0', kind: 'setup', arch: 'x64' }), { newest: null, offer: null }, 'never an older version');
   assert.equal(pickUpdate(real, { current: '1.12.0', kind: 'deb', arch: 'arm64' }).offer, null, 'no package for another CPU');
   assert.equal(pickUpdate(real, { current: '1.12.0', kind: null, arch: 'x64' }).offer, null, 'no package for an unknown system');
+  assert.equal(packageArch('darwin', 'x64', true), 'arm64', 'Intel copy on an Apple Silicon Mac: the native package');
+  for (const kind of ['setup', 'portable'] as const) assert.equal(pickUpdate(real, { current: '1.12.0', kind, arch: packageArch('win32', 'x64', true) }).offer?.name, names[kind], `${kind}: x64 copy on Windows ARM`);
+  assert.match(readFileSync(new URL('../electron/main.cjs', import.meta.url), 'utf8'), /arch: packageArch\(process\.platform, process\.arch, app\.runningUnderARM64Translation\)/, 'the app asks with that CPU');
   const deb = (v: string, more = {}) => release(v, [asset(v, `lz-openosc-desk_${v}_amd64.deb`)], more);
   const linux = { current: '1.9.0', kind: 'deb', arch: 'x64' };
   assert.equal(pickUpdate([deb('1.9.1'), deb('1.10.0')], linux).offer?.version, '1.10.0', '1.10 is newer than 1.9.1');
