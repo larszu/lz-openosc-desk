@@ -40,7 +40,7 @@ import { addSessionRecord, emptySession, patternBytes, totalsText } from '../src
 import { detectEdges, edgeLatency, latencyCsv, latencyHistogram } from '../src/analysis/edgelatency.ts';
 import { mathTrace, traceStats } from '../src/analysis/mathtrace.ts';
 import { alignRef, checkLimits, diffTrace, maskCheck, runAdd, runEmpty, runSigma, tallyAdd } from '../src/analysis/reference.ts';
-import { parseB4Lens, percent16 } from '../src/protocol/b4lens.ts';
+import { B4LENS_LIMITS, parseB4Lens, percent16 } from '../src/protocol/b4lens.ts';
 import { CUSTOM_FORMAT, draftFromCluster, parseCustom, validateDef, type CustomDef } from '../src/protocol/custom.ts';
 import { pollerTable, uartBits } from '../src/protocol/poller.ts';
 import { packetsCsv } from '../src/protocol/packetsCsv.ts';
@@ -75,7 +75,7 @@ import { ASCII_REPLY_S, asciiCommandTable, asciiPairing, asciiPlausible, collaps
 import { LANC_REPEAT, LANC_SHORT_NOTE, lancCommand, lancData, lancRows, lancState, parseLanc } from '../src/protocol/lanc.ts';
 import { MIDI_LINE, mscOf, parseMidi, pitchBend } from '../src/protocol/midi.ts';
 import { midiRows, midiState } from '../src/protocol/midistate.ts';
-import { parseSony9, sonyTimeOf } from '../src/protocol/sony9.ts';
+import { parseSony9, sonySpeed, sonyTimeOf } from '../src/protocol/sony9.ts';
 import { SONY9_DEVICES, sonyDeckOf, sonyDeviceName, unsupportedNotes } from '../src/protocol/sony9devices.ts';
 import { sonyTiming, timingLine } from '../src/protocol/sony9timing.ts';
 import { replyCheckLine, sonyReplyCheck } from '../src/protocol/sony9reply.ts';
@@ -1819,8 +1819,8 @@ for (const [s, want, what] of [
   {
     const bt = (vals: number[], t0 = 0): SerialByte[] => vals.map((value, i) => ({ t: t0 + i * 10 / 38400, value, line: 'CH1' }));
     const fr = (code: number, data: number[]) => { const v = [data.length, code, ...data]; return [...v, (256 - (v.reduce((x, y) => x + y, 0) & 0xFF)) & 0xFF]; };
-    const good = parseB4Lens(bt(fr(0x30, [0x80, 0x00])));
-    assert.deepEqual([good.length, good[0].check, good[0].name, good[0].detail], [1, 'ok', 'Function 0x30 (unknown)', 'data 80 00'], 'b4lens: good frame, unknown code stays raw');
+    const good = parseB4Lens(bt(fr(0x3F, [0x80, 0x00])));
+    assert.deepEqual([good.length, good[0].check, good[0].name, good[0].detail], [1, 'ok', 'Function 0x3F (unknown)', 'data 80 00'], 'b4lens: good frame, a code not in the table stays raw');
     const bad = fr(0x30, [0x80, 0x00]);
     bad[4] ^= 0x01;
     assert.deepEqual([parseB4Lens(bt(bad))[0].check, parseB4Lens(bt(bad))[0].err], ['bad', 'checksum error'], 'b4lens: bad checksum');
@@ -1829,6 +1829,38 @@ for (const [s, want, what] of [
     const re = parseB4Lens(bt([0xEE, ...fr(0x01, [])]));
     assert.deepEqual(re.map((p) => p.check), ['bad', 'ok'], 'b4lens: resync after a corrupt byte');
     assert.deepEqual([percent16(0, 0), +percent16(0x7F, 0xFF).toFixed(2), percent16(0xFF, 0xFF)], [0, 50, 100], 'b4lens: 16-bit position as percent');
+    // The function code table and data formats of the L10 specification 1.40 (416B10443504).
+    const d1 = (code: number, ...data: number[]) => { const p = parseB4Lens(bt(fr(code, data)))[0]; return `${p.kind} | ${p.name} | ${p.detail}`; };
+    assert.deepEqual(fr(0x20, [0x80, 0x80]), [0x02, 0x20, 0x80, 0x80, 0xDE], 'b4lens fixture: the example frame of p. 5');
+    assert.deepEqual([d1(0x31), d1(0x31, 0, 0), d1(0x31, 0x7F, 0xFF), d1(0x31, 0xFF, 0xFF)],
+      ['command | Zoom position | request', ...['0.0', '50.0', '100.0'].map((x) => `reply | Zoom position | ${x} % (0 wide, 100 tele)`)], 'b4lens: zoom position at 0, 50 and 100 %');
+    assert.deepEqual([d1(0x20, 0x80, 0x80), d1(0x20)], ['command | Iris control | 50.2 % (0 closed, 100 open)', 'ack | Iris control | acknowledged'], 'b4lens: control and its ACK');
+    assert.deepEqual([d1(0x11, ...[...'XA20x'].map((c) => c.charCodeAt(0))), d1(0x13, 0xE0, 0x00), d1(0x14, 0xB2, 0x08), d1(0x16, 0xF0, 0x09)],
+      ['reply | Lens name 1 | "XA20x"', 'reply | Open F number | F2.0', 'reply | Tele-end focal length | 5.2 mm', 'reply | MOD | 0.9 m'], 'b4lens: name, F number (p. 11), B208H = 5.2 mm (p. 11), MOD');
+    assert.deepEqual([d1(0x52, 0xFF), d1(0x42, 0xCF), d1(0x54, 0xF9), d1(0x56, 0xFE)],
+      ['reply | Switch 2 position | forced iris servo on · iris remote', 'command | Switch 2 control | forced iris servo off · iris auto',
+        'reply | Switch 4 position | iris host · zoom host · focus local', 'reply | Switch 6 position | stabilizer on'], 'b4lens: switch bits');
+    assert.deepEqual([0xFF, 0xFE, 0xEE, 0xF1, 0xE0, 0x7F, 0xFD].map((v) => d1(0x53, v).split(' | ')[2]),
+      ['extender x1.0', 'extender x2.0', 'extender x2.4 · 4:3 mode', 'extender x0.8', 'extender x1.2 · 4:3 mode', 'projector on', 'extender code D'], 'b4lens: extender table (p. 15)');
+    assert.deepEqual([d1(0x43, 0xFE), d1(0x43, 0xF1)], ['command | Switch 3 control | extender x2.0 (4:3 mode: x2.4)', 'command | Switch 3 control | extender code 1'], 'b4lens: extender control');
+    assert.deepEqual([d1(0xB6, 0xFC), d1(0xA5, 0xFE), d1(0xAF, 0x10), d1(0x30, 0x10)],
+      ['reply | PF switch 1 position | best focus', 'command | PF switch 0 control | PF on', 'command | PF speed control | data 10', 'reply | Iris position | data 10'], 'b4lens: PF; a wrong data length stays raw');
+    // The specification's exchange on two lines (examples/fujinon-l10.json): sides, multiple data, timing.
+    const cap = fromCapture(readFileSync(new URL('../examples/fujinon-l10.json', import.meta.url), 'utf8'));
+    assert.ok('bytes' in cap);
+    const l10 = parseB4Lens(cap.bytes);
+    assert.deepEqual(l10.slice(0, 2).concat(l10.slice(6, 10)).map((p) => [p.line, p.kind, p.detail]), [
+      ['CH1', 'command', 'request'], ['CH2', 'ack', 'connected'],
+      ['CH1', 'command', 'Iris position, Zoom position, Focus position, Switch 3 position'], ['CH2', 'reply', 'Iris position, Zoom position, Focus position'],
+      ['CH1', 'command', 'request'], ['CH2', 'reply', 'Iris position 7.1 % (0 closed, 100 open) · Zoom position 33.8 % (0 wide, 100 tele) · Focus position 60.4 % (0 near, 100 infinity)'],
+    ], 'b4lens: both directions, the order the lens confirmed');
+    const lt = sonyTiming(l10, cap.bytes, 38400, B4LENS_LIMITS);
+    assert.equal(timingLine(lt, B4LENS_LIMITS), 'Reply time min 3.0 / median 3.0 / max 3.0 ms · 0 over 10 ms · 0 missing · 0 byte gaps over 1 ms', 'b4lens: reply times');
+    assert.equal(identifyProtocol(cap.bytes, 38400).candidates[0].id, 'b4lens', 'b4lens example: identified');
+    // A request the lens does not know comes back empty: an ACK on the lens line, not a second request.
+    const duplex = (lens: number[]) => parseB4Lens([...bt([...fr(0x01, []), ...fr(0x30, []), ...fr(0x56, [])]), ...bt(lens, 0.01).map((b) => ({ ...b, line: 'CH2' }))]).map((p) => p.kind);
+    assert.deepEqual(duplex([...fr(0x01, []), ...fr(0x20, []), ...fr(0x30, [1, 2]), ...fr(0x56, [])]), ['command', 'command', 'command', 'ack', 'ack', 'reply', 'ack'], 'b4lens: the line tells the sender');
+    assert.deepEqual(duplex([...fr(0x30, [1, 2]), ...fr(0x56, [])]), ['data', 'command', 'command', 'reply', 'command'], 'b4lens: no majority on a line, the frames speak for themselves');
   }
 
   // Agent access offline (#126): the tools that work without a device are exactly the ones the catalog says so for.
@@ -2264,6 +2296,20 @@ for (const [args, want] of [
   assert.deepEqual([p.check, p.err], ['bad', 'checksum error'], 'sony 20 01 22: checksum bad');
   p = one(parseSony9(sb('10 01 11')), 'sony ack');
   assert.deepEqual([p.name, p.kind, p.check], ['ACK', 'ack', 'ok'], 'sony 10 01 11 = ACK');
+  // Edit controller commands (#98), Sony 9-967-242-01 (1989). Speed p. 9: 0 still, 32 = 0.1x, 64 = 1x.
+  const sony = (hex: string) => { const v = hex.split(' ').map((h) => parseInt(h, 16)), q = one(parseSony9(sb(hexOf([...v, v.reduce((x, y) => x + y, 0) & 0xFF]))), hex); return `${q.kind} | ${q.name} | ${q.detail}`; };
+  assert.deepEqual([sonySpeed(0), +sonySpeed(32).toFixed(6), sonySpeed(64), +sonySpeed(96).toFixed(6)], [0, 0.1, 1, 10], 'sony speed: the anchor points of p. 9');
+  near(sonySpeed(64, 128), (sonySpeed(64) + sonySpeed(65)) / 2, 1e-12, 'sony speed: DATA-2 is a straight line to the next step');
+  assert.deepEqual(['21 13 40', '21 23 20', '21 11 00', '22 12 40 80'].map(sony), [
+    'command | Shuttle Fwd | forward 1.00x play speed (speed 64)', 'command | Shuttle Rev | reverse 0.100x play speed (speed 32)',
+    'command | Jog Fwd | still (speed 0)', 'command | Var Fwd | forward 1.04x play speed (speed 64 + 128/256)'], 'sony: jog, var and shuttle speed');
+  assert.deepEqual(['20 40', '20 41', '20 42', '20 64', '20 65', '40 10', '40 11', '40 18', '40 1B', '40 20', '40 25'].map((h) => sony(h).split(' | ')[1]),
+    ['Preview', 'Review', 'Auto Edit', 'Edit Off', 'Edit On', 'In Entry', 'Out Entry', 'In Shift +', 'Out Shift -', 'In Reset', 'Out Recall'], 'sony: edit command names');
+  assert.deepEqual(['44 14 07 56 34 12', '74 11 07 56 34 12', '41 30 53', '71 30 24', '41 36 02', '71 36 01', '74 05 12 34 56 78', '78 04 07 56 34 12 01 02 03 04', '70 0D'].map(sony), [
+    'command | In Preset | 12:34:56:07', 'reply | Out Data | 12:34:56:07', 'command | Edit Preset | INSERT · VIDEO · AUDIO CH-2 · AUDIO CH-1', 'reply | Edit Preset Data | ASSEMBLE · bit 2',
+    'command | Timer Mode Select | Timer-1', 'reply | Timer Mode Status | Timer-1', 'reply | LTC User Bits | user bits 12 34 56 78', 'reply | LTC Time Data | 12:34:56:07 · user bits 01 02 03 04',
+    'reply | Request Time Data Missing | '], 'sony: edit data');
+  assert.deepEqual(['60 2E', '20 43', '41 36 07'].map(sony), ['command | Group 6 cmd 0x2E | ', 'command | Group 2 cmd 0x43 | ', 'command | Timer Mode Select | data 07'], 'sony: what the table does not list stays raw');
   p = one(parseSony9(sb('11 12 04 27')), 'sony nak');
   assert.deepEqual([p.name, p.kind, p.detail], ['NAK', 'nak', 'checksum error'], 'sony NAK bits');
   // LTC 12:34:56:07, frames first: 07 56 34 12; sum 74+04+07+56+34+12 = 0x11B → 0x1B.
@@ -4033,6 +4079,11 @@ for (const [args, want] of [
   const nak = check([['20 01', '11 12 81']]);
   assert.deepEqual(nak.summary, { checked: 1, wrongType: 0, wrongLength: 0, naks: 1, nak: { 'unknown command': 1, 'time-out': 1 } }, 'reply check: NAK reasons');
   assert.equal(deck(nak)[0].check, 'ok', 'reply check: a NAK is no wrong reply');
+  // Edit controller commands (#98): Sony 9-967-242-01 pp. 5-7 list each one's return.
+  const edit = check([['40 10', '10 01'], ['44 14 00 00 00 10', '10 01'], ['20 42', '10 01'], ['60 10', '74 10 07 56 34 12'], ['60 30', '71 30 53'], ['61 0A 11', '78 08 00 00 00 10 01 02 03 04'], ['61 0C 01', '70 0D']]);
+  assert.deepEqual(edit.summary, { checked: 7, wrongType: 0, wrongLength: 0, naks: 0, nak: {} }, 'reply check: edit commands, 70 0D is a valid answer to a time sense');
+  const editBad = check([['60 10', '10 01'], ['60 11', '74 10 00 00 00 00'], ['61 0A 01', '78 08 00 00 00 10 01 02 03 04'], ['20 41', '74 10 00 00 00 00']]).summary;
+  assert.deepEqual([editBad?.wrongType, editBad?.wrongLength], [3, 1], 'reply check: wrong answers to edit commands');
   // Group 5 is not in the table: not judged, not counted.
   const unknown = check([['50 01', '10 01']]);
   assert.deepEqual([unknown.summary?.checked, deck(unknown)[0].check], [0, 'ok'], 'reply check: an unknown command is not judged');

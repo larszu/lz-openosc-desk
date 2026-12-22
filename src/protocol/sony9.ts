@@ -36,11 +36,57 @@ const NAMES = new Map<number, string>([
   // Timer-1; the protocol document lists it as VITC Time Data.
   [key(7, 0x00), 'Timer-1 Data'], [key(7, 0x04), 'LTC Time Data'], [key(7, 0x06), 'VITC Time Data'],
   [key(7, 0x20), 'Status Data'],
+  // What an edit controller or automation sends and polls (#98): Sony 9-967-242-01, command table
+  // pp. 5-7, each described on pp. 10-17. Speed Sense (60 2E) is not in that edition, so it stays unnamed.
+  [key(2, 0x40), 'Preview'], [key(2, 0x41), 'Review'], [key(2, 0x42), 'Auto Edit'], // p. 10
+  [key(2, 0x54), 'Anti-Clog Timer Disable'], [key(2, 0x55), 'Anti-Clog Timer Enable'], // p. 10
+  [key(2, 0x60), 'Full EE Off'], [key(2, 0x61), 'Full EE On'], [key(2, 0x63), 'Select EE On'], // p. 10
+  [key(2, 0x64), 'Edit Off'], [key(2, 0x65), 'Edit On'], // pp. 10-11
+  [key(4, 0x00), 'Timer-1 Preset'], [key(4, 0x05), 'User Bits Preset'], [key(4, 0x08), 'Timer-1 Reset'], // pp. 11-12
+  [key(4, 0x10), 'In Entry'], [key(4, 0x11), 'Out Entry'], [key(4, 0x14), 'In Preset'], [key(4, 0x15), 'Out Preset'], // p. 12
+  [key(4, 0x18), 'In Shift +'], [key(4, 0x19), 'In Shift -'], [key(4, 0x1A), 'Out Shift +'], [key(4, 0x1B), 'Out Shift -'], // p. 12
+  [key(4, 0x20), 'In Reset'], [key(4, 0x21), 'Out Reset'], [key(4, 0x24), 'In Recall'], [key(4, 0x25), 'Out Recall'], // p. 13
+  [key(4, 0x30), 'Edit Preset'], [key(4, 0x31), 'Preroll Time Preset'], [key(4, 0x36), 'Timer Mode Select'], // p. 13
+  [key(4, 0x37), 'Input Check'], [key(4, 0x40), 'Auto Mode Off'], [key(4, 0x41), 'Auto Mode On'], // p. 14
+  [key(4, 0x48), 'Video Reference Disable Off'], [key(4, 0x49), 'Video Reference Disable On'], // p. 14
+  [key(6, 0x10), 'In Data Sense'], [key(6, 0x11), 'Out Data Sense'], [key(6, 0x30), 'Edit Preset Sense'], // p. 17
+  [key(6, 0x31), 'Preroll Time Sense'], [key(6, 0x36), 'Timer Mode Sense'], // p. 17
+  [key(7, 0x08), 'TC Gen Data'], [key(7, 0x09), 'TC Gen User Bits'], // pp. 14-15
+  [key(7, 0x05), 'LTC User Bits'], [key(7, 0x0D), 'Request Time Data Missing'], [key(7, 0x14), 'LTC Interpolated Time Data'], // p. 16
+  [key(7, 0x10), 'In Data'], [key(7, 0x11), 'Out Data'], [key(7, 0x30), 'Edit Preset Data'], // p. 17
+  [key(7, 0x31), 'Preroll Time Data'], [key(7, 0x36), 'Timer Mode Status'], // pp. 17-18
 ]);
 
-// Commands whose 4 data bytes are a time: BCD frames, seconds, minutes, hours. The top bits of the
-// frames (drop-frame, colour-frame), seconds (field) and hours bytes are flags, not digits.
-const TIME = new Set([key(2, 0x31), key(4, 0x04), key(7, 0x00), key(7, 0x04), key(7, 0x06)]);
+// Commands whose first 4 data bytes are a time: BCD frames, seconds, minutes, hours. The top bits of the
+// frames (drop-frame, colour-frame), seconds (field) and hours bytes are flags, not digits. The 78 xx
+// forms carry the user bits in DATA-5..8 (pp. 15-16).
+const TIME = new Set([
+  key(2, 0x31), key(4, 0x00), key(4, 0x04), key(4, 0x14), key(4, 0x15), key(4, 0x31),
+  ...[0x00, 0x04, 0x06, 0x08, 0x10, 0x11, 0x14, 0x31].map((c) => key(7, c)),
+]);
+const USER_BITS = new Set([key(4, 0x05), key(7, 0x05), key(7, 0x09)]);
+
+// 2X.11/12/13 forward, 2X.21/22/23 reverse: DATA-1 is the speed N, DATA-2 an optional fine part N'.
+// Sony 9-967-242-01, p. 9: speed = 10^(N/32 - 2), and with N' a straight line to the next step,
+// + N'/256 (10^((N+1)/32 - 2) - 10^(N/32 - 2)). N = 0 is still, 32 is 0.1x, 64 is play speed.
+const SPEED = new Set([0x11, 0x12, 0x13, 0x21, 0x22, 0x23].map((c) => key(2, c)));
+export function sonySpeed(n: number, fine = 0): number {
+  if (!n && !fine) return 0;
+  const step = (x: number) => 10 ** (x / 32 - 2);
+  return step(n) + (fine / 256) * (step(n + 1) - step(n));
+}
+function speedOf(cmd2: number, [n, fine]: number[]): string {
+  const x = sonySpeed(n, fine), raw = `speed ${n}${fine === undefined ? '' : ` + ${fine}/256`}`;
+  return x ? `${cmd2 < 0x20 ? 'forward' : 'reverse'} ${x.toPrecision(3)}x play speed (${raw})` : `still (${raw})`;
+}
+
+// One-byte settings with named values: 41.35 and 41.36 p. 13, 41.37 p. 14, 71.36 p. 17.
+const VALUES = new Map<number, Record<number, string>>([
+  [key(4, 0x35), { 0x00: '2 field', 0x01: '4 field', 0xFF: 'device setting' }],
+  [key(4, 0x36), { 0x01: 'time code', 0x02: 'Timer-1', 0xFF: 'device setting' }],
+  [key(4, 0x37), { 0x01: 'video and audio in EE' }],
+  [key(7, 0x36), { 0x00: 'time code', 0x01: 'Timer-1' }],
+]);
 
 export const NAK_BITS: [number, string][] = [
   [0x01, 'unknown command'], [0x04, 'checksum error'], [0x10, 'parity error'],
@@ -67,6 +113,11 @@ const STATUS_BITS: [number, number, string][] = [
 ];
 const STATUS_NAME = new Map(STATUS_BITS.map(([n, b, name]) => [n * 8 + b, name]));
 const BITS = [7, 6, 5, 4, 3, 2, 1, 0];
+
+// 41.30 EDIT PRESET (p. 13) and 71.30 EDIT PRESET DATA (p. 17): DATA-1 has the bits of status byte 5.
+const EDIT_PRESET = new Set([key(4, 0x30), key(7, 0x30)]);
+const editPreset = (v: number) =>
+  BITS.filter((b) => v >> b & 1).map((b) => STATUS_NAME.get(5 * 8 + b) ?? `bit ${b}`).join(' · ') || 'nothing selected';
 
 // Status bytes 0..3 carry the transport state, so their unnamed set bits are worth a glance in the
 // short line; later bytes only add their named flags there. Every bit is in info.
@@ -135,7 +186,12 @@ function kindOf(group: number, cmd2: number): PacketKind {
 
 function detailOf(group: number, cmd2: number, data: number[]): string {
   const k = key(group, cmd2);
-  if (TIME.has(k) && data.length >= 4) return sonyTime(data);
+  if (TIME.has(k) && data.length >= 4) return sonyTime(data) + (data.length === 8 ? ` · user bits ${hexOf(data.slice(4))}` : '');
+  if (USER_BITS.has(k) && data.length) return `user bits ${hexOf(data)}`;
+  if (SPEED.has(k) && data.length) return speedOf(cmd2, data);
+  if (EDIT_PRESET.has(k) && data.length) return editPreset(data[0]);
+  const value = data.length === 1 ? VALUES.get(k)?.[data[0]] : undefined;
+  if (value) return value;
   if (k === key(1, 0x12) && data.length) {
     const bits = NAK_BITS.filter(([b]) => data[0] & b).map(([, s]) => s);
     const rest = data[0] & ~NAK_BITS.reduce((a, [b]) => a | b, 0);

@@ -34,6 +34,7 @@ const DRASTIC = 'Drastic VVCR 9-pin protocol (1994), 12.11 DEVICE TYPE table, dr
 // pp. 30-33: 00 11 DeviceTypeRequest returns NTSC 0xF0E0, PAL 0xF1E0, 24P 0xF2E0. The manual calls
 // that section "the full list of supported RS-422 commands", so a command sony9.ts names that the
 // list leaves out is one the HyperDeck does not take: 00 0C, 00 1D, 44 04, 20 6A, 20 6B, 41 35.
+// The edit commands sony9.ts names since #98 were not compared with that list.
 const BMD = 'Blackmagic HyperDeck manual (March 2020), Supported RS-422 Commands, pp. 30-33';
 const BMD_SHORT = 'Blackmagic HyperDeck manual, Supported RS-422 Commands';
 const HYPERDECK_UNSUPPORTED = ['Local Disable', 'Local Enable', 'Preset Timecode', 'Freeze Off', 'Freeze On', 'Color Frame Select'];

@@ -59,7 +59,7 @@ open the [live app](https://fyfar.github.io/openosc-panel/) in the free **Bluefy
 - **Status poller** (Generator, Arbitrary workspace): a hex telegram becomes a repeating UART table at the chosen baud and frame; for status inquiries only.
 - **Custom protocols** (Unknown protocol workbench): "Save as protocol" turns the largest telegram group into a versioned JSON definition (sync, fixed length, fields with value names, checksum), kept in localStorage, importable and exportable, and decodes with it.
 - **Agent access (MCP)** is also in the offline view, which marks the tools that need a device.
-- **B4 lens link** is a Protocol panel decoder (length, function, data, checksum frames at 38400); function names stay "unknown" until the Fujinon L10 table is added to `src/protocol/b4lens.ts`.
+- **B4 lens link (Fujinon L10)** is a Protocol panel decoder: iris, zoom and focus control and positions in %, lens name, F number, focal lengths, extender, switches and Precision Focus, by the function codes of Fujinon's L10 specification 1.40. With both directions captured, each command is paired with the lens's answer and timed against the 10 ms limit. Codes that specification does not list show as unknown with their raw data; it describes the lens's RS-232 port, so on the 12-pin connector take the names as likely, not certain. Not tried on a lens yet.
 - **Line check** (Analyses) also grades composite video sync: sync width, line period against 625/50 and 525/60, and sync amplitude, with the bandwidth limits stated.
 - **Record tools** (Scope, Analyses): Math traces (sum, difference, product with factor, ratio, invert, integrate, differentiate), up to 4 reference waveforms with RMS deviation and a mask, pass/fail limits on measurements with counters and running statistics.
 - **Edge latency** (Serial decode): time from a contact edge on CH1/CH2 (threshold, debounce) to the first matching message (name or hex prefix), with min/median/p95/max, histogram, edges without a message, messages without an edge, and CSV.
@@ -185,7 +185,8 @@ open the [live app](https://fyfar.github.io/openosc-panel/) in the free **Bluefy
 - **Read the bytes as studio protocols**: Sony 9-pin, VISCA, Pelco-D, Pelco-P, TSL UMD 3.1/4.0/5.0,
   Probel SW-P-08, Panasonic PTZ (AW-HE/AW-UE, RS-422), Sony LANC (Control-L), ASCII lines (RS-232), MIDI and DMX512/RDM, with named commands, checksum OK/bad and a 512-slot DMX grid that marks changed
   slots; click up to 8 slots (or 16-bit coarse/fine pairs) to plot them over time with spikes, ±1
-  jitter and split 16-bit values flagged. Sony 9-pin Status Data replies read as deck state (play, record, servo lock, ...), and
+  jitter and split 16-bit values flagged. Sony 9-pin names the edit controller commands too (in/out points, preview, auto edit, edit preset
+  channels), gives jog, var and shuttle as a multiple of play speed, and reads Status Data replies as deck state (play, record, servo lock, ...);
   reply times and byte gaps are checked against the 9 ms / 10 ms protocol limits. Each reply is
   checked against its command (expected reply type and length, NAK reasons). The timecode the
   deck reports (LTC, VITC, Timer-1) is checked against its transport state at 24, 25, 29.97 DF or
@@ -224,7 +225,7 @@ open the [live app](https://fyfar.github.io/openosc-panel/) in the free **Bluefy
   on the captured bytes and ranks the likely protocols, with a note when the line rate looks wrong.
   Paste hex to try it without a device, or **save a capture** with its byte times and open it
   again later: every timing check runs offline. **Work offline** on the connect screen opens the
-  Protocol panel, saved captures and the [`examples/`](examples/) without a device (Sony 9-pin, VISCA, Pelco-D/P, TSL UMD 3.1 and 5.0, DMX512, RDM, Probel, Panasonic PTZ, LANC, MIDI, ASCII; `npm run examples` rewrites them)
+  Protocol panel, saved captures and the [`examples/`](examples/) without a device (Sony 9-pin, VISCA, Pelco-D/P, TSL UMD 3.1 and 5.0, DMX512, RDM, Probel, Panasonic PTZ, LANC, MIDI, ASCII, Fujinon L10; `npm run examples` rewrites them)
   (`ascii-switcher.json`: Extron-style ties, a version query and one unanswered command).
 - **A workbench for undocumented links:** telegram lengths, a field map per shape, a checksum
   hunter (sums, XOR, CRCs) and request/reply latency, exported as JSON or CSV. An A/B diff of two
