@@ -48,13 +48,13 @@ function newer(a, b) {
 }
 const sha256Of = (asset) => /^sha256:([0-9a-f]{64})$/i.exec(asset.digest ?? '')?.[1].toLowerCase() ?? null;
 
-// The newest stable version above `current` with a package for this system. A tag can have more than one release
-// (each platform's build made its own), so the assets are looked up over all of them. `newest`: the newest version
-// there is, even when it has no package for this system.
 // CPU of the package this computer needs. Only on a Mac does a translated copy have a native package to move to;
 // for Windows there is x64 alone, which also runs on ARM.
 const packageArch = (platform, arch, translated) => (platform === 'darwin' && translated ? 'arm64' : arch);
 
+// The newest stable version above `current` with a package for this system. A tag can have more than one release
+// (each platform's build made its own), so the assets are looked up over all of them. `newest`: the newest version
+// there is, even when it has no package for this system.
 function pickUpdate(releases, { current, kind, arch }) {
   const namesOf = KINDS[kind]?.names[arch];
   const list = releases.filter((r) => !r.draft && !r.prerelease && parse(r.tag_name) && newer(r.tag_name, current))
