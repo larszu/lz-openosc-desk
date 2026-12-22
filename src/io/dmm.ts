@@ -165,6 +165,8 @@ export async function dmmLoop(id: number) {
 // edit would wait behind it, up to 2 s on a slow function. Under HOLD it answers NAN/-221 at once.
 const waitsForReading = () => typeof document !== 'undefined' && document.hidden && !get().dmm.hold;
 
+const isNew = (f: string[]) => f.length >= 10 && +f[9] !== lastSeq;
+
 // True when the meter itself paced this pass (READ? answered a reading).
 async function poll(p: Poll): Promise<boolean> {
   if (!p.cfgDue) { await readDmmCfg(); p.cfgDue = now() + 1500; }
@@ -172,7 +174,7 @@ async function poll(p: Poll): Promise<boolean> {
   const replies = await link.texts(toMeter([...(wait ? ['READ?', 'SYST:DMM:RES?', '*CLS'] : ['SYST:DMM:RES?']), ...(type ? [TYPE_Q] : [])]));
   // SYST:DMM:RES?: func id, value, status, sec value, sec qty, range idx, range mode, HOLD, REL, seq, ts
   const f = replies[wait ? 1 : 0].split(',');
-  dataPolled(f.length >= 10 && +f[9] !== lastSeq);
+  dataPolled(isNew(f));
   if (f.length >= 10) {
     // A type changed on the meter's keys: this reading may be of either type, so it is not used.
     if (type && typeMoved(replies.at(-1))) { lastSeq = +f[9]; await readDmmCfg(); }
