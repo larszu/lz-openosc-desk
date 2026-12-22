@@ -1,7 +1,8 @@
 import { clsx } from 'clsx';
 import { Info, Power } from 'lucide-react';
 import { useEffect, useRef, useState, type RefObject } from 'react';
-import { ampLimit, angleWidth, genHalvesScope, genLabel, genMaxHz, HALVED_NOTE, MODELS, SERVO, SERVO_SPANS, servoDuty, servoWidth, SHAPES, SQUARE_ONLY, widthAngle, type Model, type ServoSpan, type Shape } from '../device';
+import { ampDp, ampLimit, stepDp, angleWidth, genLabel, HALVED_NOTE, SERVO, SERVO_SPANS, servoDuty, servoWidth, SHAPES, widthAngle, type ServoSpan, type Shape } from '../device';
+import { cmdOff, fixedLevelLabel, fixedLevelNote, genHalved, genSpec, levelPanel, shapeOff, useDevice, type Device } from './screens';
 import { clamp, fmtHz, fmtStable, parseHz, startsFreqEntry } from '../format';
 import { t } from '../i18n';
 import { useDev, type State } from '../store';
@@ -56,11 +57,10 @@ type SetGen = (p: Partial<Gen>) => void;
 
 export function Generator() {
   const g = useDev((s) => s.gen);
-  const model = useDev((s) => s.model);
+  const dev = useDevice();
   const patch = useDev((s) => s.patch);
   const set: SetGen = (p) => patch('gen', p);
-  const fw = useDev((s) => s.idn?.fw);
-  const spec = { ...MODELS[model], maxHz: genMaxHz(model, fw) };
+  const spec = genSpec(dev), level = levelPanel(dev);
   const arb = g.shape === 'ARB';
   const [note, setNote] = useState<string | null>(null);
 
@@ -80,8 +80,8 @@ export function Generator() {
               <button
                 key={s.id}
                 onClick={() => pickShape(s.id)}
-                disabled={!spec.maxHz[s.id]}
-                title={spec.maxHz[s.id] ? undefined : SQUARE_ONLY}
+                disabled={!!shapeOff(dev, s.id)}
+                title={shapeOff(dev, s.id)}
                 className={clsx(
                   'flex flex-col items-center gap-1.5 rounded-md border px-2 py-3 transition-colors disabled:cursor-not-allowed disabled:opacity-40',
                   s.id === g.shape ? 'border-accent bg-accent/15 text-fg' : 'border-border bg-canvas text-muted hover:text-fg',
@@ -110,19 +110,22 @@ export function Generator() {
           )}
         </Panel>
 
-        {!arb && <Preview g={g as Gen & { shape: Shape }} model={model} />}
+        {!arb && <Preview g={g as Gen & { shape: Shape }} dev={dev} />}
       </div>
 
       <aside className={`space-y-4 ${SIDE}`}>
-        <OutputPanel g={g} model={model} over={g.shape !== 'ARB' && g.freq > spec.maxHz[g.shape]} set={set} />
+        <OutputPanel g={g} dev={dev} over={g.shape !== 'ARB' && g.freq > spec.maxHz[g.shape]} set={set} />
 
-        {g.shape === 'SQU' && <SquarePanel g={g} model={model} set={set} />}
-        {spec.levels ? <LevelPanel g={g} set={set} /> : spec.amplitude ? <AmplitudePanel g={g} set={set} /> : <LogicLevelPanel />}
+        {g.shape === 'SQU' && <SquarePanel g={g} dev={dev} set={set} />}
+        {level === 'dac' ? <LevelPanel g={g} set={set} /> : level === 'amp' ? <AmplitudePanel g={g} set={set} /> : <LogicLevelPanel dev={dev} />}
+        {spec.offset && <OffsetPanel g={g} o={spec.offset} set={set} />}
         <ServoPanel g={g} set={set} />
 
-        <Panel title={t('Power-on')}>
-          <Toggle label={t('Restore output at power-on')} on={g.startup} onChange={(startup) => set({ startup })} />
-        </Panel>
+        {!cmdOff(dev, 'OUTP:STAR') && (
+          <Panel title={t('Power-on')}>
+            <Toggle label={t('Restore output at power-on')} on={g.startup} onChange={(startup) => set({ startup })} />
+          </Panel>
+        )}
       </aside>
     </div>
   );
@@ -186,12 +189,12 @@ function FrequencyControls({ g, label, max, minHz, note, setNote, set }: {
   );
 }
 
-function Preview({ g, model }: { g: Gen & { shape: Shape }; model: Model }) {
-  // ZT703S: the DAC codes as set. ZT706S: the nominal amplitude on a 0–5 V scale. ZT702S: its fixed logic level.
-  const { levels, amplitude } = MODELS[model];
-  const [lo, hi, label] = levels
+function Preview({ g, dev }: { g: Gen & { shape: Shape }; dev: Device }) {
+  // DAC levels: the codes as set. Amplitude: the nominal amplitude on a 0–5 V scale. Fixed: its fixed logic level.
+  const level = levelPanel(dev);
+  const [lo, hi, label] = level === 'dac'
     ? [g.low / 4095, g.high / 4095, t('DAC code {low} → {high}', { low: g.low, high: g.high })]
-    : amplitude ? [0, g.amp / 5, t('Amplitude {amp} V (nominal)', { amp: g.amp.toFixed(1) })] : [0, 0.6, t('Logic level, about 3 V')];
+    : level === 'amp' ? [0, g.amp / 5, t('Amplitude {amp} V (nominal)', { amp: g.amp.toFixed(1) })] : [0, 0.6, fixedLevelLabel(dev)!];
   const y = (v: number) => 170 - v * 160;
   return (
     <Panel title={t('Preview')} right={<span className="font-mono text-[11px] text-muted">{label}</span>}>
@@ -207,8 +210,8 @@ function Preview({ g, model }: { g: Gen & { shape: Shape }; model: Model }) {
   );
 }
 
-function SquarePanel({ g, model, set }: { g: Gen; model: Model; set: SetGen }) {
-  const { duty, levels } = MODELS[model];
+function SquarePanel({ g, dev, set }: { g: Gen; dev: Device; set: SetGen }) {
+  const { duty } = genSpec(dev), levels = levelPanel(dev) === 'dac';
   return (
     <Panel title={t('Square')}>
       <div className="space-y-3">
@@ -271,14 +274,14 @@ function LevelPanel({ g, set }: { g: Gen; set: SetGen }) {
         ))}
         <p className="flex gap-1.5 text-[11px] text-muted">
           <Info size={13} className="shrink-0" />
-          {t('Raw DAC codes 0–4095. The ZT703S generator has no voltage calibration; measure the output with the scope.')}
+          {t('Raw DAC codes 0–4095. This generator has no voltage calibration; measure the output with the scope.')}
         </p>
       </div>
     </Panel>
   );
 }
 
-function OutputPanel({ g, model, over, set }: { g: Gen; model: Model; over: boolean; set: SetGen }) {
+function OutputPanel({ g, dev, over, set }: { g: Gen; dev: Device; over: boolean; set: SetGen }) {
   return (
     <Panel title={t('Output')}>
       <button
@@ -292,37 +295,47 @@ function OutputPanel({ g, model, over, set }: { g: Gen; model: Model; over: bool
         <Power size={18} /> {g.out ? t('ON') : t('OFF')}
       </button>
       <p className="mt-2 text-[11px] text-muted">{t('Output keeps running when you switch to another view.')}</p>
-      {genHalvesScope(model, g) && <p className="mt-2 flex gap-1.5 text-[11px] text-amber"><Info size={13} className="shrink-0" /> {t(HALVED_NOTE)}</p>}
+      {genHalved(dev, g) && <p className="mt-2 flex gap-1.5 text-[11px] text-amber"><Info size={13} className="shrink-0" /> {t(HALVED_NOTE)}</p>}
     </Panel>
   );
 }
 
-// ZT706S: module amplitude, 0.1 V steps, capped by shape and frequency (ampLimit).
+// The 'amp' level (ZT706S module): 0.1 V steps, capped by shape and frequency (ampLimit).
 function AmplitudePanel({ g, set }: { g: Gen; set: SetGen }) {
-  const cap = ampLimit(g.shape, g.freq);
+  const gen = genSpec(useDevice()), cap = ampLimit(gen, g.shape, g.freq), dp = ampDp(gen), a = gen.amp;
   return (
     <Panel title={t('Amplitude')}>
       <div className="space-y-3">
         <Slider
-          label={t('Amplitude')} value={Math.min(g.amp, cap)} min={0} max={cap} step={0.1} reset={null}
-          show={<span className={clsx(g.amp > cap && 'text-danger')}>{g.amp.toFixed(1)} V</span>} onChange={(a) => set({ amp: +a.toFixed(1) })}
+          label={t('Amplitude')} value={Math.min(g.amp, cap)} min={a?.min ?? 0} max={cap} step={a?.step ?? 0.1} reset={null}
+          show={<span className={clsx(g.amp > cap && 'text-danger')}>{g.amp.toFixed(dp)} V</span>} onChange={(v) => set({ amp: +v.toFixed(dp) })}
         />
         <p className="flex gap-1.5 text-[11px] text-muted">
           <Info size={13} className="shrink-0" />
-          {t('Nominal module amplitude, not measured. Up to {cap} V for this shape and frequency.', { cap: cap.toFixed(1) })}
+          {a && t(a.note.text, { cap: cap.toFixed(dp) })}
         </p>
       </div>
     </Panel>
   );
 }
 
+// SOUR:VOLT:OFFS (contract GENOFF).
+function OffsetPanel({ g, o, set }: { g: Gen; o: { min: number; max: number; step: number }; set: SetGen }) {
+  const dp = stepDp(o.step);
+  return (
+    <Panel title={t('DC offset')}>
+      <Slider label={t('DC offset')} value={g.offset} min={o.min} max={o.max} step={o.step} show={`${g.offset.toFixed(dp)} V`} onChange={(v) => set({ offset: +v.toFixed(dp) })} />
+    </Panel>
+  );
+}
+
 // ZT702S: a square wave at a fixed logic level, nothing to set (SOUR:VOLT is refused with -241).
-function LogicLevelPanel() {
+function LogicLevelPanel({ dev }: { dev: Device }) {
   return (
     <Panel title={t('Level')}>
       <p className="flex gap-1.5 text-[11px] text-muted">
         <Info size={13} className="shrink-0" />
-        {t("The ZT702S generator puts out a square wave at a fixed logic level of about 3 V. Its level can't be set.")}
+        {fixedLevelNote(dev)}
       </p>
     </Panel>
   );

@@ -1,13 +1,13 @@
 import { clsx } from 'clsx';
-import { X } from 'lucide-react';
+import { Crosshair, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { ONE_INPUT, oneInput } from '../device';
-import { approxFreq, type MeasKey, type MeasStat } from '../meas';
+import { measKindOff, measSources, shownMeasPicks, toggleMeasPick, useDevice } from './screens';
+import { approxFreq, hasMarks, type MeasKey, type MeasStat } from '../meas';
 import { mathUnit } from '../frame';
 import { stdDev } from '../stats';
 import { fmtStable } from '../format';
 import * as io from '../io';
-import { MEAS_MAX, MEAS_PICKS, mathShown, useDev, type MeasPick, type State } from '../store';
+import { MEAS_MAX, MEAS_PICKS, mathShown, set, useDev, type MeasPick, type State } from '../store';
 import { MATH_COLOR } from './ScopeMath';
 import { CH_COLOR } from '../ui';
 import { N_, t } from '../i18n';
@@ -47,6 +47,20 @@ const SRC_HINT: Record<string, string> = {
 };
 
 const hintText = (hint?: string) => (hint ? t(hint) : undefined);
+const markHint = (k: Kind) => t(k === 'pwid' || k === 'nwid' ? N_('Tap: show the first complete pulse on the trace') : N_('Tap: show where it was measured on the trace'));
+const rowTitle = (k: Kind, hint?: string) => (hasMarks(k) ? [hint, markHint(k)].filter(Boolean).join(' · ') : hint);
+
+// A row with markers (meas.ts hasMarks) toggles the trace's focus (store scopeMark): its <tr>'s props.
+function markRow(id: MeasPick, focused: boolean) {
+  const toggle = () => set({ scopeMark: focused ? null : id });
+  const onKeyDown = (e: React.KeyboardEvent) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } };
+  return { role: 'button', tabIndex: 0, 'aria-pressed': focused, onClick: toggle, onKeyDown, className: clsx('cursor-pointer', focused && 'bg-accent/10') };
+}
+
+// A slot on every row, empty without markers: the columns stay aligned.
+function MarkSlot({ marked, focused, color }: { marked: boolean; focused: boolean; color: string }) {
+  return <span className="mr-1 inline-block w-3 align-[-1px]">{marked && <Crosshair size={12} className={focused ? undefined : 'text-muted'} style={focused ? { color } : undefined} />}</span>;
+}
 const srcHintText = (src: string) => t(SRC_HINT[src] ?? src);
 
 // A readout's source: CH1, CH2 or MATH (2).
@@ -97,6 +111,7 @@ export function MeasTable() {
   useFrameTick();
   const picks = useDev((st) => st.scopeMeas);
   const chans = useDev((st) => st.scope.ch);
+  const mark = useDev((st) => st.scopeMark);
   const { on, m } = useSources();
   const { fcnt, qual } = useDev((st) => st.scopeStatus);
   const trigSrc = useDev((st) => st.scope.trig.src);
@@ -128,9 +143,11 @@ export function MeasTable() {
             const approx = ((k === 'freq' || k === 'period') && approxFreq(src) && now.text !== '—') || coarse !== null;
             const specHint = hintText(spec.hint);
             const hint = k === 'freq' ? srcHintText(src) : k === 'fc' && trigSrc === ch + 1 && qual ? `${specHint} · ${qual}` : coarse ? `${specHint} · ${coarse}` : specHint;
+            const marked = hasMarks(k), focused = mark === id;
             return (
-              <tr key={id}>
-                <td className="py-0.5 pr-2 whitespace-nowrap" title={hint}>
+              <tr key={id} {...(marked && markRow(id as MeasPick, focused))}>
+                <td className="py-0.5 pr-2 whitespace-nowrap" title={rowTitle(k, hint)}>
+                  <MarkSlot marked={marked} focused={focused} color={srcColor(ch)} />
                   <span className="font-bold" style={{ color: srcColor(ch) }}>{srcName(ch)}</span> <span className="text-muted">{t(spec.l)}</span>
                 </td>
                 <td className={clsx(TD, 'text-fg')}>{approx ? `≈ ${now.text}` : now.text}</td>
@@ -165,10 +182,9 @@ export function MeasPicker({ onClose }: { onClose: () => void }) {
   useFrameTick();
   const picks = useDev((st) => st.scopeMeas);
   const { on, m } = useSources();
-  const one = oneInput(useDev((st) => st.model)); // ZT702S: no CH2 and MATH columns
-  const srcs: Src[] = one ? [0] : [0, 1, 2];
-  // ZT702S: CH2/MATH picks saved with a two-channel meter can't be unticked here: they don't count, and the next tick drops them.
-  const shown = one ? picks.filter((p) => p.startsWith('0:')) : picks;
+  const dev = useDevice();
+  const srcs: Src[] = measSources(dev); // one input: no CH2 and MATH columns
+  const shown = shownMeasPicks(dev, picks); // CH2/MATH picks of a two-input meter stay saved, unseen and uncounted
   const fcnt = useDev((st) => st.scopeStatus.fcnt);
   const full = shown.length >= MEAS_MAX;
   useEffect(() => {
@@ -177,8 +193,7 @@ export function MeasPicker({ onClose }: { onClose: () => void }) {
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
   const toggle = (p: MeasPick) => {
-    const next = shown.includes(p) ? shown.filter((x) => x !== p) : [...shown, p];
-    useDev.getState().set({ scopeMeas: MEAS_PICKS.filter((x) => next.includes(x)) });
+    useDev.getState().set({ scopeMeas: toggleMeasPick(dev, picks, p) });
   };
   return (
     <div className="absolute inset-0 z-20 flex items-start justify-center overflow-auto bg-black/60 p-3" onClick={onClose}>
@@ -198,8 +213,8 @@ export function MeasPicker({ onClose }: { onClose: () => void }) {
           <tbody>
             {KINDS.map((k) => (
               <tr key={k}>
-                {one && !MEAS_PICKS.includes(`0:${k}` as MeasPick) // phase/delay: CH2 against CH1
-                  ? <td className="pr-2 text-muted opacity-40" title={t(ONE_INPUT)}>{t(SPECS[k].l)}</td>
+                {measKindOff(dev, MEAS_PICKS.includes(`0:${k}` as MeasPick)) // phase/delay: CH2 against CH1
+                  ? <td className="pr-2 text-muted opacity-40" title={measKindOff(dev, false)}>{t(SPECS[k].l)}</td>
                   : <td className="pr-2 text-muted" title={hintText(SPECS[k].hint)}>{t(SPECS[k].l)}</td>}
                 {srcs.map((i) => {
                   const p = `${i}:${k}` as MeasPick, picked = picks.includes(p);

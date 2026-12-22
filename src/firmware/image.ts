@@ -2,7 +2,7 @@
 // and the MMEM:UPL block protocol (bve/OpenOSC PR #148, docs/SCPI_DESKTOP.md). No I/O here: the device
 // flows live in src/io/firmware.ts, the drive and network steps in electron/firmware.cjs.
 
-import type { Model } from '../device';
+import type { Model } from '../caps';
 
 // image_board_id in the firmware's config/boards/*.json: "70" "3S" / "6S" as little-endian ASCII.
 // The ZT702S has no entry: its board id is not known here, so no image is taken for it (nothing guessed).
@@ -201,19 +201,19 @@ export const updatePath = (probeErr: string): 'A' | 'B' => (errCode(probeErr) ==
 // ---------------------------------------------------------------- safety
 type Assess = {
   image: Image;
-  model: Model;
-  // fwAtLeast(image.version, current fw), passed in: device.ts is the one place that compares versions
+  device: Model;
+  // versionAtLeast(image.version, current fw), passed in: src/caps is the one place that compares versions
   newerOrSame: boolean;
   sha: { want: string | null; got: string } | null; // null: a local file (no release checksum)
   trusted: boolean; // a local file: the user ticked 'I trust this file'
-  // fwAtLeast(current fw, PACKAGE_RECOVERY), passed in; false: a format 2 package needs Recovery updated first
+  // versionAtLeast(current fw, PACKAGE_RECOVERY), passed in; false: a format 2 package needs Recovery updated first
   recoveryReadsPackage?: boolean;
 };
 
 // Blockers stop the update; warnings are shown and the update may go on.
 export function assess(a: Assess): { blockers: string[]; warnings: string[] } {
   const blockers = [...a.image.problems], warnings: string[] = [];
-  if (a.image.board && a.image.board !== a.model) blockers.push(`This image is for the ${a.image.board}, the connected device is a ${a.model}`);
+  if (a.image.board && a.image.board !== a.device) blockers.push(`This image is for the ${a.image.board}, the connected device is a ${a.device}`);
   if (a.sha) {
     if (!a.sha.want) blockers.push('No published SHA-256 for this file');
     else if (a.sha.want !== a.sha.got) blockers.push('SHA-256 of the download does not match the release');

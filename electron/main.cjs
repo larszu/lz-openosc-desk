@@ -1,16 +1,15 @@
 // Desktop shell for the panel. The renderer is the same Vite build as the web app; Web Serial
 // runs in Chromium, so the shell only has to grant the serial permission and pick the port.
 // CommonJS on purpose: the packed package.json must not make Node parse this as ESM.
-const { app, BrowserWindow, ipcMain, protocol, net, session, shell, Menu } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, protocol, net, session, shell, Menu } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const mcp = require('./mcp-server.cjs');
 const firmware = require('./firmware.cjs');
 const games = require('./games.cjs');
+const { autoPort, chooser } = require('./serial.cjs');
 
-const VID = 0x0483; // OpenOSC CDC/USBTMC (STM32 VID)
-const PID = 0x572a;
 const DIST = path.join(__dirname, '..', 'dist');
 const DEV_URL = process.env.OPENOSC_DEV_URL; // e.g. http://localhost:4199 while developing
 
@@ -19,24 +18,16 @@ protocol.registerSchemesAsPrivileged([
   { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
 ]);
 
-// Electron reports vendorId/productId as strings; accept decimal and hex spellings.
-const id = (v) => {
-  if (v == null) return NaN;
-  const s = String(v);
-  return /^0x/i.test(s) || /[a-f]/i.test(s) ? parseInt(s, 16) : parseInt(s, 10);
-};
-const isOpenOsc = (p) => {
-  const v = id(p.vendorId), d = id(p.productId);
-  return (v === VID || parseInt(String(p.vendorId), 16) === VID) && (d === PID || parseInt(String(p.productId), 16) === PID);
-};
-
 function wireSerial(ses) {
   ses.setPermissionCheckHandler((_wc, permission) => permission === 'serial' || permission === 'clipboard-sanitized-write');
   ses.setDevicePermissionHandler((d) => d.deviceType === 'serial');
+  let all = false; // "Show all serial ports" is on for the next request (src/io/index.ts pickPort)
+  ipcMain.handle('serial:all', () => { all = true; });
   ses.on('select-serial-port', (event, portList, _wc, callback) => {
     event.preventDefault();
-    const hit = portList.find(isOpenOsc) ?? portList.find((p) => id(p.vendorId) === VID);
-    callback(hit ? hit.portId : ''); // '' = "No port selected", which the panel reports quietly
+    if (!all) return callback(autoPort(portList));
+    all = false;
+    dialog.showMessageBox(win0(), chooser(portList)).then(({ response }) => callback(portList[response]?.portId ?? ''), () => callback(''));
   });
 }
 

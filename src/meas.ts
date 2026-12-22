@@ -14,6 +14,18 @@ export type Meas = {
   pt: number; clipped: boolean; src: string; phase: number; delay: number;
 };
 
+// Where a readout was measured, on its frame's time axis (s, as xorig) and in its volts: rise from its 10 % to its
+// 90 % crossing (v0/v1 those levels), a width over the first complete pulse of its level (v0 = v1 = 50 %). null:
+// not measured. Level readouts need none: their value is their place (LEVEL_LINES).
+type MarkSpan = { t0: number; t1: number; v0: number; v1: number };
+export type Marks = Record<'rise' | 'pwid' | 'nwid', MarkSpan | null>;
+// The readouts with markers on the trace: these at the lines of their values, rise and widths at their Marks.
+// Frequency, period and duty have none: the meter doesn't say which edges it used.
+export const LEVEL_LINES: Partial<Record<MeasKey, ('max' | 'min' | 'top' | 'base' | 'mean' | 'rms')[]>> = {
+  vpp: ['max', 'min'], amp: ['top', 'base'], top: ['top'], base: ['base'], mean: ['mean'], rms: ['rms'], max: ['max'], min: ['min'],
+};
+export const hasMarks = (k: string): k is MeasKey => k in LEVEL_LINES || k === 'rise' || k === 'pwid' || k === 'nwid';
+
 // SPEC: estimated from the spectrum; CNT?: an approximate hardware count (0.22.0, upstream #171). CNT is exact.
 export const approxFreq = (src: string) => src === 'SPEC' || src === 'CNT?';
 
@@ -44,15 +56,15 @@ function risingEdges(v: Float32Array, mid: number, hyst: number): number[] {
   return rises;
 }
 
-// Samples from `lo` to `hi` around the edge at index a (10–90 % rise), both crossings interpolated
-// (whole samples read about one sample long). NaN when the window cuts the edge.
-function riseSamples(v: Float32Array, a: number, lo: number, hi: number): number {
+// Where the edge at index a crosses `lo` and `hi` (10–90 % rise), in samples, both interpolated (whole samples
+// read about one sample long). null when the window cuts the edge.
+function riseSpan(v: Float32Array, a: number, lo: number, hi: number): [number, number] | null {
   let i0 = a, i1 = a;
   while (i0 > 0 && v[i0] > lo) i0--;
   while (i1 < v.length - 1 && v[i1] < hi) i1++;
-  if (v[i0] > lo || v[i1] < hi) return NaN;
+  if (v[i0] > lo || v[i1] < hi) return null;
   const at = (i: number, level: number) => i + (level - v[i]) / (v[i + 1] - v[i]);
-  return at(i1 - 1, hi) - at(i0, lo);
+  return [at(i0, lo), at(i1 - 1, hi)];
 }
 
 // Where the trace crossed `mid` before sample i, interpolated: back to the last sample on the other side
@@ -65,21 +77,21 @@ function crossing(v: Float32Array, i: number, mid: number, up: boolean): number 
 
 // Mean +Width and −Width in samples between `mid` crossings, complete pulses only: a level counts once the
 // trace leaves the hysteresis band, so a pulse cut by the frame edge has no opening crossing. Index 1 = high
-// (last rise, +Width), 0 = low (last fall, −Width).
+// (last rise, +Width), 0 = low (last fall, −Width). first: each level's first complete pulse, its two crossings.
 function pulseWidths(v: Float32Array, mid: number, hyst: number) {
-  const since = [NaN, NaN], sum = [0, 0], count = [0, 0];
+  const since = [NaN, NaN], sum = [0, 0], count = [0, 0], first: ([number, number] | null)[] = [null, null];
   let level = -1; // not yet out of the band
   for (let i = 0; i < v.length; i++) {
     const now = v[i] > mid + hyst ? 1 : v[i] < mid - hyst ? 0 : level;
     if (now === level) continue;
     if (level >= 0) {
       const x = crossing(v, i, mid, now === 1);
-      if (!Number.isNaN(since[level])) { sum[level] += x - since[level]; count[level]++; }
+      if (!Number.isNaN(since[level])) { sum[level] += x - since[level]; count[level]++; first[level] ??= [since[level], x]; }
       since[now] = x;
     }
     level = now;
   }
-  return { pos: sum[1] / count[1], neg: sum[0] / count[0] }; // 0/0 = NaN: none complete
+  return { pos: sum[1] / count[1], neg: sum[0] / count[0], first }; // 0/0 = NaN: none complete
 }
 
 // The 50 % level and 10 % hysteresis of the real envelope: a PEAK column holding a pulse narrower than itself
@@ -92,7 +104,7 @@ function edgeLevel(f: Frame, mn: number, mx: number) {
 
 function frameWidths(f: Frame, mn: number, mx: number) {
   const l = edgeLevel(f, mn, mx);
-  return l ? pulseWidths(f.volts, l.mid, l.hyst) : { pos: NaN, neg: NaN };
+  return l ? { ...pulseWidths(f.volts, l.mid, l.hyst), mid: l.mid } : { pos: NaN, neg: NaN, first: [null, null], mid: NaN };
 }
 
 // Rising 50 % crossings in seconds, interpolated; null for a flat trace.
@@ -124,13 +136,18 @@ export function phaseDelay(a: Frame, b: Frame) {
   return { delay, phase: wrap180((-delay / T) * 360) };
 }
 
-export function measure(f: Frame): Meas {
+export const measure = (f: Frame): Meas => measureWithMarks(f).meas;
+
+// The readouts and where the browser measured them (Marks), from one pass over the frame.
+export function measureWithMarks(f: Frame): { meas: Meas; marks: Marks } {
   const v = f.volts, n = v.length, { mn, mx } = extent(v), span = mx - mn, mid = (mn + mx) / 2;
   let s = 0, s2 = 0;
   for (let i = 0; i < n; i++) { const x = v[i]; s += x; s2 += x * x; }
   const rises = risingEdges(v, mid, span * 0.1);
   // One edge is enough for rise time (fast timebases show a single edge); period/duty need two.
-  const rise = rises.length && span > 1e-6 ? riseSamples(v, rises[0], mn + 0.1 * span, mn + 0.9 * span) * f.xinc : NaN;
+  const v10 = mn + 0.1 * span, v90 = mn + 0.9 * span;
+  const r = rises.length && span > 1e-6 ? riseSpan(v, rises[0], v10, v90) : null;
+  const rise = r ? (r[1] - r[0]) * f.xinc : NaN;
   let freq = NaN, duty = NaN;
   if (rises.length >= 2) {
     const a = rises[0], b = rises.at(-1)!;
@@ -141,10 +158,15 @@ export function measure(f: Frame): Meas {
   }
   const widths = frameWidths(f, mn, mx);
   const mean = s / n, rms = Math.sqrt(s2 / n);
+  const time = (x: number) => f.xorig + x * f.xinc;
+  const spanOf = (x: [number, number] | null, v0: number, v1: number): MarkSpan | null => x && { t0: time(x[0]), t1: time(x[1]), v0, v1 };
   return {
-    freq, period: 1 / freq, vpp: span, amp: NaN, top: NaN, base: NaN, max: mx, min: mn, mean, rms,
-    acRms: Math.sqrt(Math.max(0, rms * rms - mean * mean)), duty, edges: rises.length, rise,
-    pwid: widths.pos * f.xinc, nwid: widths.neg * f.xinc, pt: f.xinc, clipped: false, src: 'HOST', phase: NaN, delay: NaN,
+    meas: {
+      freq, period: 1 / freq, vpp: span, amp: NaN, top: NaN, base: NaN, max: mx, min: mn, mean, rms,
+      acRms: Math.sqrt(Math.max(0, rms * rms - mean * mean)), duty, edges: rises.length, rise,
+      pwid: widths.pos * f.xinc, nwid: widths.neg * f.xinc, pt: f.xinc, clipped: false, src: 'HOST', phase: NaN, delay: NaN,
+    },
+    marks: { rise: spanOf(r, v10, v90), pwid: spanOf(widths.first[1], widths.mid, widths.mid), nwid: spanOf(widths.first[0], widths.mid, widths.mid) },
   };
 }
 

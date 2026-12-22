@@ -75,6 +75,7 @@ function lineBytes(l: Line): Uint8Array {
 // A byte pipe to the instrument. The one Link reads and writes it; nothing else may.
 export type Transport = {
   kind: LinkKind;
+  local?: boolean; // a typed WebSocket address on this computer (COMMANDS.md: not Wi-Fi's speed)
   readable: ReadableStream<Uint8Array>;
   writable: WritableStream<Uint8Array>;
   close: () => Promise<void> | void;
@@ -91,9 +92,17 @@ const bareChan = (text: string) => /^CHAN[12]$/.test(text.trim());
 export class Link {
   port: SerialPort | null = null; // USB only: the reconnect looks for this port's successor
   kind: LinkKind = 'usb';
+  local = false;
   closed = true;
   opens = 0; // one per open: a long operation tells its own connection from a later one
   swapped = false; // the meter shows its input 2 as CH1 (swapChan): set per link, by the handshake
+  // A device described by its SYST:CAP? alone hears only what COMMANDS.md lists for the fields it reported: any
+  // other line is dropped here and its query answered NAN, so no loop needs a gate of its own. Set per link, once
+  // the capabilities are known; null: everything goes out (OpenOSC). The console's own lines pass (tx `raw`).
+  allow: ((line: string) => boolean) | null = null;
+  private raw = false;
+  others = false; // other firmware asked for on this connect (io: all serial ports, a typed address)
+  private maker: string | null = null; // *IDN?'s maker at this link's first answer: a resync takes only that device's
   private buf = new Uint8Array(BUF_BYTES);
   private received = 0; // bytes ever pushed: a reply still arriving restarts its timeout
   private head = 0;
@@ -123,9 +132,12 @@ export class Link {
   private attach(transport: Transport) {
     this.transport = transport;
     this.kind = transport.kind;
+    this.local = !!transport.local;
     this.writer = transport.writable.getWriter();
     this.head = this.tail = 0;
     this.failedSyncs = 0;
+    this.allow = null;
+    this.maker = null;
     this.closed = false;
     this.opens++;
     this.pumpDone = this.pump(transport.readable);
@@ -233,11 +245,13 @@ export class Link {
   // can't be interleaved by another caller. Inside `fn` use the `run` it is given: calling
   // link.run/q/texts there would wait for `fn` itself and deadlock.
   // A job runs only on the connection it was queued for: a reconnect meanwhile refuses it.
-  tx<T>(fn: (run: Run) => Promise<T>, firmware = false): Promise<T> {
+  // raw: the console's own lines, past the device's command list (`allow`). firmware: past the firmware guard.
+  tx<T>(fn: (run: Run) => Promise<T>, raw = false, firmware = false): Promise<T> {
     const opens = this.opens;
-    const job = this.chain.then(() => {
+    const job = this.chain.then(async () => {
       if (this.closed || this.opens !== opens) throw new Error(t('not connected'));
-      return fn((lines, timeout, each) => this.batch(lines, timeout, each, firmware));
+      this.raw = raw;
+      try { return await fn((lines, timeout, each) => this.batch(lines, timeout, each, firmware)); } finally { this.raw = false; }
     });
     this.chain = job.catch(() => {});
     return job;
@@ -245,7 +259,7 @@ export class Link {
 
   // The firmware update's own exchange (src/io/firmware.ts): the only path past the firmware guard.
   firmwareTx<T>(fn: (run: Run) => Promise<T>): Promise<T> {
-    return this.tx(fn, true);
+    return this.tx(fn, false, true);
   }
 
   // Every line containing '?' gets one reply, in order.
@@ -259,6 +273,8 @@ export class Link {
   // line is ever left half-received behind a blocking command (3 s of that resets the parser: -102).
   private async batch(lines: Line[], timeout = 3000, each?: (r: Reply) => void, firmware = false): Promise<Reply[]> {
     if (!firmware && lines.some((l) => l instanceof Uint8Array || blockedHeader(headOf(l)))) throw new Error(t('blocked: firmware commands are disabled here; use Firmware update'));
+    const allow = this.raw ? null : this.allow, keep = lines.map((l) => !allow || allow(headOf(l)));
+    if (keep.includes(false)) return this.unlisted(lines, keep, timeout, each);
     if (this.swapped) lines = lines.map((l) => (typeof l === 'string' ? swapChan(l) : l instanceof Uint8Array ? l : { ...l, head: swapChan(l.head) }));
     if (this.failedSyncs) await this.resync();
     try {
@@ -267,6 +283,13 @@ export class Link {
       if (!this.closed) { console.warn('[openosc] no reply in time, resync:', lines.map(headOf).join('; ')); await this.resync().catch(() => {}); }
       throw e;
     }
+  }
+
+  // The kept lines go out; each dropped query is answered NAN in its place.
+  private async unlisted(lines: Line[], keep: boolean[], timeout: number, each?: (r: Reply) => void): Promise<Reply[]> {
+    const got = await this.batch(lines.filter((_, i) => keep[i]), timeout, each);
+    let k = 0;
+    return lines.flatMap((l, i) => (!headOf(l).includes('?') ? [] : keep[i] ? [got[k++]] : [{ text: 'NAN' }]));
   }
 
   private async exchange(lines: Line[], timeout: number, each?: (r: Reply) => void): Promise<Reply[]> {
@@ -331,7 +354,7 @@ export class Link {
     for (let marked = false; ;) {
       const r = await this.next(Math.max(1, end - performance.now()));
       if (idn && r.text === mark) return idn;
-      idn = r.text?.startsWith('OpenOSC') ? r.text : null;
+      idn = r.text?.startsWith('OpenOSC') || (this.others && r.text && isIdn(r.text) && (!this.maker || r.text.startsWith(this.maker + ','))) ? r.text : null;
       if (!idn || marked) continue;
       marked = true;
       end = performance.now() + 1000;
@@ -342,7 +365,11 @@ export class Link {
   // Handshake after open: the first query after enumeration may be lost, and after a page reload
   // the device can still be answering the previous session.
   identify(tries = 10) {
-    return this.tx(() => this.sync(tries));
+    return this.tx(async () => {
+      const idn = await this.sync(tries);
+      this.maker ??= idn?.split(',')[0] ?? null;
+      return idn;
+    });
   }
 
   async q(cmd: string, timeout?: number) {
@@ -366,9 +393,12 @@ export class Link {
 // The desktop shell picks the port itself (electron/main.cjs) and answers '' when no ZT703S/ZT706S
 // is plugged in, which Chromium reports as "No port selected". In a browser that is the user
 // cancelling the picker, so it stays quiet; on the desktop no picker was shown and silence reads
-// as a dead Connect button.
-export const noPortText = (userAgent: string) =>
-  /\bElectron\//.test(userAgent) ? 'No ZT703S/ZT706S found on USB. Check the cable and Settings → Files & USB on the device.' : null;
+// as a dead Connect button. With "Show all serial ports" the shell did show its list: quiet again.
+export const noPortText = (userAgent: string, all: boolean) =>
+  /\bElectron\//.test(userAgent) && !all ? 'No ZT703S/ZT706S found on USB. Check the cable and Settings → Files & USB on the device.' : null;
+// `<maker>,<model>,<serial>,<version>`: four fields, the maker a word. A leftover reply of another query (numbers,
+// `KEY=value` fields, an error) is none.
+const isIdn = (r: string) => /^[A-Za-z][^,=]*,[^,=]*,[^,=]*,[^,=]*$/.test(r.trim());
 
 export const matches = (p: SerialPort) => {
   const i = p.getInfo();

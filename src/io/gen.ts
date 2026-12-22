@@ -1,5 +1,6 @@
 // Signal generator: settings diff (order matters, see genDiff) and readback.
-import { arbBlocker, bodeTimebase, MODELS, SHAPES, TIMEBASES, VDIV_MV, vdiv, widestShape, type GenFunc, type Model, type Shape } from '../device';
+import { ampDp, stepDp, bodeTimebase, SHAPES, vdiv, widestShape, type GenFunc, type Shape } from '../device';
+import { need, type GenCaps } from '../caps';
 import { mathScaleNear } from '../frame';
 import type { State } from '../store';
 import { arbBlock, codesOf } from '../arb';
@@ -14,13 +15,13 @@ const funcCmd = (f: GenFunc) => `SOUR:FUNC ${f === 'ARB' ? 'ARBitrary' : SHAPE_C
 // Leaving AWG for a shape at `freq`. Under AWG, SOUR:FREQ sets AWG's rate, and the built-in frequency the meter
 // kept is unknown (SOUR:FREQ? answers AWG's repetition), so SOUR:FUNC to the shape could be refused (-221)
 // over its limit: go through the widest shape, which takes any frequency another shape did, then set both.
-function leaveArb(model: Model, shape: Shape, freq: number): string[] {
-  const wide = widestShape(model);
+function leaveArb(gen: GenCaps, shape: Shape, freq: number): string[] {
+  const wide = widestShape(gen.maxHz);
   return [funcCmd(wide), `SOUR:FREQ ${freq}`, ...(shape === wide ? [] : [funcCmd(shape)])];
 }
 // A sine at `freq` from whatever plays now (a Bode sweep's start).
-export const toSine = (from: GenFunc, model: Model, freq: number) =>
-  from === 'ARB' ? leaveArb(model, 'SIN', freq) : [`SOUR:FREQ ${freq}`, 'SOUR:FUNC SINusoid'];
+export const toSine = (from: GenFunc, gen: GenCaps, freq: number) =>
+  from === 'ARB' ? leaveArb(gen, 'SIN', freq) : [`SOUR:FREQ ${freq}`, 'SOUR:FUNC SINusoid'];
 
 // Sent in this order when the field changed. `levels`: ZT703S DAC level commands (-241 on ZT706S).
 const GEN_SETTERS: [keyof Gen, (g: Gen) => string, 'levels'?][] = [
@@ -35,9 +36,9 @@ const GEN_SETTERS: [keyof Gen, (g: Gen) => string, 'levels'?][] = [
 ];
 
 // Under AWG `freq` is the built-in shapes' frequency, kept for leaving it: never sent while AWG plays.
-function shapeAndFreq(a: Gen, b: Gen, model: Model): string[] {
+function shapeAndFreq(a: Gen, b: Gen, gen: GenCaps): string[] {
   if (b.shape === 'ARB') return a.shape === 'ARB' ? [] : [funcCmd('ARB')];
-  if (a.shape === 'ARB') return leaveArb(model, b.shape, b.freq);
+  if (a.shape === 'ARB') return leaveArb(gen, b.shape, b.freq);
   const freq = a.freq !== b.freq ? [`SOUR:FREQ ${b.freq}`] : [];
   if (a.shape === b.shape) return freq;
   const func = funcCmd(b.shape);
@@ -45,17 +46,20 @@ function shapeAndFreq(a: Gen, b: Gen, model: Model): string[] {
   return b.freq < a.freq ? [...freq, func] : [func, ...freq];
 }
 
-export function genDiff(a: Gen, b: Gen, model: Model): string[] {
-  const { levels, amplitude } = MODELS[model];
+export function genDiff(a: Gen, b: Gen, gen: GenCaps): string[] {
+  const levels = gen.level === 'dac', amplitude = gen.level === 'amp';
   // ZT706S: the amplitude cap depends on shape and frequency, so a lower amplitude goes first
   // and a higher one last (the firmware refuses a combination over the cap with -221/-222).
-  const amp = amplitude && a.amp !== b.amp ? [`SOUR:VOLT ${b.amp.toFixed(1)}`] : [];
+  const amp = amplitude && a.amp !== b.amp ? [`SOUR:VOLT ${b.amp.toFixed(ampDp(gen))}`] : [];
   const rest = GEN_SETTERS.filter(([k, , only]) => a[k] !== b[k] && (!only || levels)).map(([, cmd]) => cmd(b));
-  return [...(b.amp < a.amp ? amp : []), ...shapeAndFreq(a, b, model), ...(b.amp > a.amp ? amp : []), ...rest];
+  const offs = gen.offset && a.offset !== b.offset ? [`SOUR:VOLT:OFFS ${b.offset.toFixed(stepDp(gen.offset.step))}`] : [];
+  return [...(b.amp < a.amp ? amp : []), ...shapeAndFreq(a, b, gen), ...(b.amp > a.amp ? amp : []), ...offs, ...rest];
 }
 
 export async function flushGen(a: Gen, b: Gen) {
-  const c = genDiff(a, b, get().model);
+  const gen = get().caps.gen;
+  if (!gen) return;
+  const c = genDiff(a, b, gen);
   if (c.length) { await ctl(c); await readGen(); }
 }
 
@@ -69,17 +73,19 @@ function parseLevels([prof, low, high, drive]: string[], g: Gen): Partial<Gen> {
 // Never throws: a failed read leaves the store as it is. AWG queries only where the meter has AWG: an unknown
 // query gets no reply at all (a timeout and a resync).
 export async function readGen() {
-  const { model, idn } = get(), { levels, amplitude } = MODELS[model];
+  const { gen } = get().caps;
+  if (!gen) return;
+  const levels = gen.level === 'dac', amplitude = gen.level === 'amp';
   const extra = levels ? ['SOUR:LEV:PROF?', 'SOUR:LEV:LOW?', 'SOUR:LEV:HIGH?', 'SOUR:SQU:DRIV?'] : amplitude ? ['SOUR:VOLT?'] : [];
-  const arb = arbBlocker(model, idn?.fw) ? [] : ['SOUR:ARB:SRAT?'];
-  const r = await link.texts(['SOUR:FUNC?', 'SOUR:FREQ?', 'SOUR:PULS:DCYC?', 'OUTP?', 'OUTP:STAR?', ...extra, ...arb]).catch(() => null);
+  const arb = gen.arb ? ['SOUR:ARB:SRAT?'] : [], offs = gen.offset ? ['SOUR:VOLT:OFFS?'] : [];
+  const r = await link.texts(['SOUR:FUNC?', 'SOUR:FREQ?', 'SOUR:PULS:DCYC?', 'OUTP?', 'OUTP:STAR?', ...extra, ...offs, ...arb]).catch(() => null);
   if (!r) return;
-  remote('gen', parseGen(r, get().gen, model, arb.length > 0), true);
+  remote('gen', parseGen(r, get().gen, gen, arb.length > 0), true);
 }
 
 // Under AWG, SOUR:FREQ? is AWG's repetition (NAN with no table): `freq` keeps the built-in frequency.
-export function parseGen(r: string[], g: Gen, model: Model, arb: boolean): Gen {
-  const { levels, amplitude } = MODELS[model];
+export function parseGen(r: string[], g: Gen, gen: GenCaps, arb: boolean): Gen {
+  const levels = gen.level === 'dac', amplitude = gen.level === 'amp';
   const [func, freq, duty, out, star] = r;
   const isArb = func.toUpperCase().startsWith('ARB');
   const shape = isArb ? 'ARB' : (SHAPES.find((s) => func.toUpperCase().startsWith(s.id))?.id ?? g.shape);
@@ -87,12 +93,13 @@ export function parseGen(r: string[], g: Gen, model: Model, arb: boolean): Gen {
   return {
     ...g, ...extra, shape, freq: isArb ? g.freq : finite(freq, g.freq), duty: finite(duty, g.duty), out: on(out),
     startup: star.toUpperCase().startsWith('REST'), arbRate: arb ? finite(r.at(-1)!, g.arbRate) : g.arbRate,
+    offset: gen.offset ? finite(r[5 + (levels ? 4 : amplitude ? 1 : 0)], g.offset) : g.offset,
   };
 }
 
 // The meter's AWG table (Arbitrary workspace): on entering it and after an upload. Never throws.
 export async function readArb() {
-  if (arbBlocker(get().model, get().idn?.fw)) return;
+  if (!get().caps.gen?.arb) return;
   const r = await link.run(['SOUR:ARB:SOUR?', 'SOUR:ARB:POIN?', 'SOUR:ARB:DATA?']).catch(() => null);
   if (!r) return;
   const [src, pts, data] = r, source = src.text?.toUpperCase();
@@ -117,21 +124,22 @@ export async function uploadArb(codes: Uint16Array): Promise<string | null> {
 // one V/div, probe and offset, so their offset and gain errors cancel in CH1 − CH2 (AC would drop the sweep's DC).
 // A 20 Hz triangle over the generator's full range: slow enough that a part's capacitance doesn't open the curve
 // into a loop; 0 V three divisions below the centre, since the bare generator sweeps one direction only.
-const TRACE = { hz: 20, zeroDiv: -3, divs: 7, dacTopV: 2.6 }; // dacTopV: ZT703S codes 0–4095 unloaded, owner bench 2026-12-13
-export function curveTracePlan(st: Pick<State, 'model' | 'scope' | 'gen' | 'mathR'>) {
-  const levels = MODELS[st.model].levels, peak = levels ? TRACE.dacTopV : st.gen.amp;
-  const probe = st.scope.ch[0].probe, vdivMv = VDIV_MV.find((mv) => (mv * probe / 1000) * TRACE.divs >= peak) ?? VDIV_MV.at(-1)!;
+const TRACE = { hz: 20, zeroDiv: -3, divs: 7 };
+export function curveTracePlan(st: Pick<State, 'caps' | 'scope' | 'gen' | 'mathR'>) {
+  const { vdivMv: steps, timebases } = st.caps.scope, gen = need(st.caps, 'gen'), levels = gen.level === 'dac', peak = gen.dacTopV ?? st.gen.amp;
+  const probe = st.scope.ch[0].probe, vdivMv = steps.find((mv) => (mv * probe / 1000) * TRACE.divs >= peak) ?? steps.at(-1)!;
   const ch = st.scope.ch.map((c) => ({ ...c, coup: 'DC' as const, probe, vdivMv, offsetDiv: TRACE.zeroDiv })) as State['scope']['ch'];
   return {
     xyAxes: { x: 'CH2', y: 'MATH' } as const,
     math: { op: 'SUB' as const, perR: true, scale: mathScaleNear(vdiv(ch[0]) / st.mathR), offsetDiv: TRACE.zeroDiv },
     gen: { shape: 'TRI' as const, freq: TRACE.hz, ...(levels && { prof: 'CUST' as const, low: 0, high: 4095 }) },
-    scope: { ch, tb: TIMEBASES.indexOf(bodeTimebase(TRACE.hz)) },
+    scope: { ch, tb: bodeTimebase(TRACE.hz, timebases) },
   };
 }
 // The generator isn't polled in Scope and genDiff sends only a change: read it first, so a shape changed on the
 // meter's keys still ends on the triangle. Output on/off is left as it is.
 export async function curveTrace() {
+  if (!get().caps.gen) return;
   await readGen();
   const p = curveTracePlan(get());
   set({ xyAxes: p.xyAxes, math: p.math });

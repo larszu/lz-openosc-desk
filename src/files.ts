@@ -158,7 +158,7 @@ type SessionRow = {
   index: number; startS: number; endS: number; status: string; trigger: string; readings: number;
   first: number | null; last: number | null; min: number | null; max: number | null; avg: number | null; overloads: number;
 };
-export type Session = { meta: Record<string, string>; rows: SessionRow[]; summary: Record<string, string> | null; finished: boolean; skipped: number };
+export type DmmSession = { meta: Record<string, string>; rows: SessionRow[]; summary: Record<string, string> | null; finished: boolean; skipped: number };
 
 const SESSION_MAGIC = '# OpenOSC DMM session';
 const SESSION_COLUMNS = 'index,start_s,end_s,status,trigger,readings,first,last,min,max,avg,overloads';
@@ -166,7 +166,7 @@ const value = (s: string | undefined) => (s === undefined || s.trim() === '' ? n
 
 // A DMM session log. Without the closing "# end=…" line the session is unfinished (still running, or
 // cut short); a row that does not parse is skipped and counted, as the instrument's own viewer does.
-export function parseSessionCsv(text: string): Session {
+export function parseSessionCsv(text: string): DmmSession {
   const lines = text.split(/\r?\n/);
   if (!lines[0]?.startsWith(SESSION_MAGIC)) throw new Error(`Not an OpenOSC DMM session: expected "${SESSION_MAGIC} 1" on the first line`);
   const { meta, at } = header(lines);

@@ -1,6 +1,6 @@
 // Remote front panel (#7): panel keys over SYSTem:KEY and the device screen (DISP:DATA?) for the mirror.
-import { TIMEBASES } from '../device';
 import { holdMs, keyCommand, keyTimeout, type PanelKeyId } from '../panel';
+import { adapter } from './adapter';
 import { ctl, errText, fail, get, link } from './core';
 import { readGen } from './gen';
 import { rereadScope, withReadsPaused } from './scope';
@@ -15,7 +15,7 @@ export async function pressKey(key: PanelKeyId, long: boolean): Promise<boolean>
   const scope = get().profile === 'DS1052';
   const send = async () => {
     if (key === 'MODE') return pressMode(scope ? ['WAV:SNAP', cmd] : [cmd]);
-    const ok = (await ctl([...(scope ? ['WAV:SNAP'] : []), cmd, '*OPC?'], keyTimeout(ms, TIMEBASES[get().scope.tb] * 10 * 1000))) === null;
+    const ok = (await ctl([...(scope ? ['WAV:SNAP'] : []), cmd, '*OPC?'], keyTimeout(ms, get().caps.scope.timebases[get().scope.tb] * 10 * 1000))) === null;
     // The key acted behind the app: read the device's settings back instead of trusting the store.
     rereadScope();
     if (get().mode === 'gen') await readGen();
@@ -37,7 +37,8 @@ async function pressMode(cmds: string[]): Promise<boolean> {
 
 // The screen as a 320×240 BMP (an IEEE block). Throws with the device's reply when it sends no block.
 export async function readScreen(): Promise<Blob> {
-  const [r] = await link.run(['DISP:DATA?'], 10000);
+  // Another firmware may stop drawing under Remote: off for the picture, then back on (COMMANDS.md, Remote mode).
+  const [r] = await link.run(adapter?.shotLines(get().remote) ?? ['DISP:DATA?'], 10000);
   if (!r.bin) throw new Error(r.text ?? 'no image block');
   return new Blob([r.bin as BlobPart], { type: 'image/bmp' });
 }

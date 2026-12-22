@@ -37,3 +37,6 @@ contextBridge.exposeInMainWorld('openoscGames', {
   backup: () => ipcRenderer.invoke('games:backup'),
   restore: () => ipcRenderer.invoke('games:restore'),
 });
+
+// "Show all serial ports": the shell asks which port instead of taking the OpenOSC one (electron/serial.cjs).
+contextBridge.exposeInMainWorld('openoscSerial', { all: () => ipcRenderer.invoke('serial:all') });

@@ -1,9 +1,16 @@
-// The Test workspace's verdict tones: PASS one short high beep, FAIL two low ones. A missing or blocked
-// AudioContext stays silent: the verdict is on screen.
+// Alert tones: High one short high beep, Low two low ones. One table for the browser and the meter's buzzer
+// (`SYST:WIRE:BUZZ` takes Hz,ms pairs, 0 Hz = rest), so the two can't drift. A missing or blocked AudioContext
+// stays silent: what the alert is about is on screen.
+export type Alert = 'high' | 'low';
+export const NOTES: Record<Alert, [hz: number, ms: number][]> = {
+  high: [[1760, 120]],
+  low: [[330, 120], [0, 80], [330, 120]],
+};
+
 let ctx: AudioContext | null = null;
 
 // Safari starts a context only inside a click (Chrome: after any click on the page), and iOS only once a sound
-// played in it: the Sound checkbox calls this, a reading never could.
+// played in it: the Sound checkboxes call this, a reading never could.
 export function unlockTone() {
   try {
     ctx ??= new AudioContext();
@@ -15,12 +22,15 @@ export function unlockTone() {
   } catch { /* no audio */ }
 }
 
-export function tone(kind: 'PASS' | 'FAIL') {
+export function tone(kind: Alert) {
   try {
     const c = (ctx ??= new AudioContext());
     const play = () => {
-      const beeps = kind === 'PASS' ? [[1760, 0]] : [[330, 0], [330, 0.2]];
-      for (const [hz, at] of beeps) beep(c, hz, at, 0.12);
+      let at = 0;
+      for (const [hz, ms] of NOTES[kind]) {
+        if (hz) beep(c, hz, at, ms / 1000);
+        at += ms / 1000;
+      }
     };
     // Safari pauses a running context ('interrupted') while the tab is hidden: beep once it runs again.
     if (c.state === 'running') play();

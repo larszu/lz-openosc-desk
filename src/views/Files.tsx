@@ -4,13 +4,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type uPlot from 'uplot';
 import { csvBaud, decodeStreams, lineRoles, parseDecodeCsv, type DecodeCsv } from '../decode/devcsv';
 import type { Frame } from '../dsp';
-import { FW, fwHas } from '../device';
 import { fmtTime, fmtVolt } from '../format';
-import { fileKind, fmtBytes, FOLDERS, parseDeviceScopeCsv, parseSessionCsv, type FileEntry, type FileKind, type Folder, type Session } from '../files';
+import { fileKind, fmtBytes, FOLDERS, parseDeviceScopeCsv, parseSessionCsv, type FileEntry, type FileKind, type Folder, type DmmSession } from '../files';
 import * as io from '../io';
 import { axis, legendIn, legendValue, Plot } from '../Plot';
 import { useDev } from '../store';
 import { Btn, CH_COLOR, Empty, Panel, Seg } from '../ui';
+import { filesOff, firmwareLabel, useDevice } from './screens';
 import { ProtocolPanel } from './ProtocolPanel';
 
 const KIND_LABEL: Record<FileKind, string> = {
@@ -26,10 +26,8 @@ type Held = { folder: Folder; name: string; bytes: Uint8Array };
 // Browses /openosc on the instrument (MMEM, both profiles). Nothing is changed on the device except
 // by Delete, which asks first.
 export function Files() {
-  const fw = useDev((s) => s.idn?.fw);
-  if (!fwHas(fw, 'desktop')) {
-    return <Empty icon={<Info size={18} />} text={`Needs OpenOSC ${FW.desktop} or newer`} sub={`This instrument runs ${fw ?? 'an unknown firmware'}; file access over USB (MMEM) came with ${FW.desktop}.`} />;
-  }
+  const dev = useDevice(), off = filesOff(dev);
+  if (off) return <Empty icon={<Info size={18} />} text={off} sub={firmwareLabel(dev)} />;
   return <Browser />;
 }
 
@@ -216,7 +214,7 @@ function CapturePlot({ frames }: { frames: Frame[] }) {
 const kv = (m: Record<string, string>) => Object.entries(m).map(([k, v]) => `${k}=${v}`).join(' · ');
 
 // The session's trend: each row's average, with its minimum and maximum as dashed lines.
-function SessionPreview({ session }: { session: Session }) {
+function SessionPreview({ session }: { session: DmmSession }) {
   const theme = useDev((s) => s.theme);
   const unit = session.meta.unit ?? '';
   const opts = useMemo<Omit<uPlot.Options, 'width' | 'height'>>(() => ({

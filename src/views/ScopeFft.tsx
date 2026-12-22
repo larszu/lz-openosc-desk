@@ -2,7 +2,8 @@
 // measurements panel and its part of the PNG export. All of them show the same `model()`.
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import uPlot from 'uplot';
-import { LINK_LABEL, ONE_INPUT, oneInput, vdiv } from '../device';
+import { LINK_LABEL, vdiv } from '../device';
+import { ch2Off, useDevice } from './screens';
 import { clamp, fmtHz, fmtStable, fmtTime, fmtVolt } from '../format';
 import { extent, type Frame } from '../frame';
 import { FFT_WINDOWS, fftNotes, fftSpanHz, findPeak, harmonics, MIN_FFT_SAMPLES, peakNear, spectrumOf, THD_FLOOR_PCT, THD_MAX_H, THD_MIN_PP_CODES, type FftNote, type FftWindow, type Spectrum, type Thd } from '../fft';
@@ -54,7 +55,7 @@ const HELP: [head: string, text: string][] = [
   [N_('Levels'), N_('can differ a few percent between channels; ≈ marks a rough value.')],
   [N_('Weak peaks'), N_('far below the strongest may be the scope\'s own (8-bit ADC).')],
   [N_('Window:'), N_('Hann suits most signals; DC is removed.')],
-  ['THD', `is the RMS of harmonics 2–${THD_MAX_H} over the fundamental, fitted to the samples (2 periods are enough). Under ${THD_FLOOR_PCT} % it is the scope's own (8-bit ADC, measured on a ZT703S), and so may be a single harmonic under ~0.3 %.`],
+  ['THD', `is the RMS of harmonics 2–${THD_MAX_H} over the fundamental, fitted to the samples (2 periods are enough). Under ${THD_FLOOR_PCT} % it is the scope's own (8-bit ADC), and so may be a single harmonic under ~0.3 %.`],
 ];
 
 // Marker frequencies in Hz, NaN until first shown. Replaced, never mutated: a new object = a move.
@@ -249,12 +250,12 @@ function Controls({ shown }: { shown: 0 | 1 }) {
   const markers = useDev((st) => st.fftMarkers);
   const harm = useDev((st) => st.fftHarm);
   const ch = useDev((st) => st.scope.ch);
-  const one = oneInput(useDev((st) => st.model));
+  const ch2 = ch2Off(useDevice());
   const setView = useDev((st) => st.set);
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border bg-panel px-2 py-1">
       <span className="font-mono text-[11px] font-semibold text-fft">FFT</span>
-      <Seg size="xs" value={shown} options={([0, 1] as const).map((i) => ({ id: i, label: `CH${i + 1}`, disabled: !ch[i].on, title: i && one ? t(ONE_INPUT) : undefined }))} onChange={(fftSrc) => setView({ fftSrc })} />
+      <Seg size="xs" value={shown} options={([0, 1] as const).map((i) => ({ id: i, label: `CH${i + 1}`, disabled: !ch[i].on, title: i ? ch2 : undefined }))} onChange={(fftSrc) => setView({ fftSrc })} />
       <Seg size="xs" value={win} options={FFT_WINDOWS.map((id) => ({ id, label: WINDOW_LABEL[id] }))} onChange={(fftWin) => setView({ fftWin })} />
       <Seg size="xs" value={scale} options={SCALES.map((o) => ({ ...o, label: t(o.label) }))} onChange={(fftScale) => setView({ fftScale })} />
       <Seg size="xs" value={span} options={[{ id: 'AUTO', label: t('Auto span') }, { id: 'FULL', label: t('Full') }]} onChange={(fftSpan) => setView({ fftSpan })} />

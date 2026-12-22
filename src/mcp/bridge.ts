@@ -6,7 +6,9 @@
 import { harmonicTable, minPeriods } from '../analysis/harmonics';
 import { decodeLtc } from '../analysis/ltc';
 import { ripple } from '../analysis/ripple';
-import { ampLimit, dmmBase, DMM_FUNCS, FW, fwHas, genMaxHz, MODELS, PROFILE_OF, TIMEBASES, vdiv, type FwFeature, type Profile } from '../device';
+import { msgText, type Caps } from '../caps';
+import { modeOff } from '../caps/derive';
+import { ampLimit, dmmBase, DMM_FUNCS, PROFILE_OF, vdiv, type Mode, type Profile } from '../device';
 import { parseDecodeCsv, parseDecodeResult } from '../decode/devcsv';
 import { setupFromArgs } from '../decode/setup';
 import { decodeLine, lineChoice, lineMode, lineSources, type LineSource } from '../decode/uart';
@@ -66,9 +68,10 @@ function needProfile(p: Profile) {
   if (get().profile !== p) throw new ToolError(`The device is in its ${get().profile === 'DS1052' ? 'oscilloscope' : 'multimeter'} profile: call set_mode ${p === 'DS1052' ? 'scope' : 'dmm'} first.`);
 }
 
-function needFw(f: FwFeature, what: string) {
-  const fw = get().idn?.fw;
-  if (!fwHas(fw, f)) throw new ToolError(`${what} needs OpenOSC ${FW[f]} or newer (this device runs ${fw ?? 'an unknown firmware'}).`);
+// WAV:FRAM?, WAV:MEAS? and MMEM came with one firmware level: the device's reason for files is the one for all.
+function needCap(has: boolean, what: string) {
+  const { why, firmware } = get().caps;
+  if (!has) throw new ToolError(`${what} is not available on this device (${firmware}): ${msgText(why.files) ?? 'its firmware has no such command'}.`);
 }
 
 // The multimeter is read by the app's DMM loop, which runs while its view is open.
@@ -114,7 +117,8 @@ async function identify(): Promise<Out> {
 async function setModeTool(a: Args, sent: string[]): Promise<Out> {
   needLink();
   if (get().bode.running) throw new ToolError('A Bode sweep is running in the app: stop it first.');
-  const mode = a.mode as 'dmm' | 'scope', want = PROFILE_OF[mode]!, before = get().profile;
+  const mode = a.mode as Mode, off = modeOff(get().caps, mode), want = PROFILE_OF[mode]!, before = get().profile;
+  if (off) throw new ToolError(msgText(off)!);
   if (before !== want) sent.push(`SYST:MODE ${want === 'DS1052' ? 'SCOPe' : 'DMM'}`);
   await setMode(mode);
   if (!(await waitFor(() => get().link === 'connected' && get().profile === want, 15000))) throw new ToolError(`The device did not come back in the ${want} profile: ${get().error ?? 'check the app'}`);
@@ -143,7 +147,7 @@ async function dmmConfigure(a: Args, sent: string[]): Promise<Out> {
   let cur = get().dmm, ranges = get().ranges;
   if (a.function !== undefined && a.function !== cur.func) {
     const next = { ...cur, func: a.function as State['dmm']['func'] };
-    sent.push(...ctlText(dmmDiff(cur, next), false));
+    sent.push(...ctlText(dmmDiff(cur, next)));
     await applyPatch('dmm', next);
     // The new function's ranges, read here: the flush reads them only after its CONF has settled.
     const [list] = await link.texts(['SYST:DMM:RANG:LIST?'], 12000);
@@ -154,7 +158,7 @@ async function dmmConfigure(a: Args, sent: string[]): Promise<Out> {
     const idx = a.range_max !== undefined ? rangeIndex(ranges, a.range_max as number) : cur.range;
     if (idx === null) throw new ToolError(`No ranges listed for ${cur.func}: it has one fixed range.`);
     const next = { ...cur, auto: a.range_max !== undefined ? false : (a.auto as boolean), range: idx };
-    sent.push(...ctlText(dmmDiff(cur, next), false));
+    sent.push(...ctlText(dmmDiff(cur, next)));
     await applyPatch('dmm', next);
   }
   const rb = await readback(['FUNC?', 'AUTO?', 'SYST:DMM:RES?']);
@@ -189,15 +193,15 @@ function dmmLog(a: Args): Promise<Out> {
 
 async function scopeSettings(a: Args, sent: string[]): Promise<Out> {
   needProfile('DS1052');
-  if (a.action === 'get') return { data: scopeView(get().scope, get().scopeStatus) };
+  if (a.action === 'get') return { data: scopeView(get().scope, get().scopeStatus, get().caps) };
   const before = get().scope, errors = get().errors;
-  const edit = scopeEdit(before, a, get().idn?.fw);
+  const edit = scopeEdit(before, a, get().caps);
   if ('error' in edit) throw new ToolError(edit.error);
   const cmds = scopeDiff(before, edit.scope);
-  if (cmds.length) sent.push(...ctlText(cmds, false));
+  if (cmds.length) sent.push(...ctlText(cmds));
   await applyPatch('scope', edit.scope);
   const rb = await readback(SCOPE_READBACK);
-  return { data: { applied: scopeView(get().scope, get().scopeStatus), notes: edit.notes, device_error: deviceError(errors), readback: rb } };
+  return { data: { applied: scopeView(get().scope, get().scopeStatus, get().caps), notes: edit.notes, device_error: deviceError(errors), readback: rb } };
 }
 
 async function scopeCapture(a: Args): Promise<Out> {
@@ -270,11 +274,11 @@ async function openCaptureTool(a: Args): Promise<Out> {
 
 async function scopeMeasure(a: Args, sent: string[]): Promise<Out> {
   needProfile('DS1052');
-  needFw('desktop', 'WAV:MEAS?');
+  needCap(get().caps.scope.frames, 'WAV:MEAS?');
   // WAV:SNAP asks for a fresh acquisition (SCPI_DESKTOP.md); MEAS? waits for it, up to a record's length.
   const lines = [`WAV:SOUR CHAN${a.channel}`, 'WAV:SNAP', 'WAV:MEAS? REC'];
   sent.push(...lines);
-  const timeout = Math.min(25000, 4000 + 20 * 1000 * TIMEBASES[get().scope.tb]);
+  const timeout = Math.min(25000, 4000 + 20 * 1000 * get().caps.scope.timebases[get().scope.tb]);
   const [r] = await withReadsPaused(() => wavRun(lines, timeout));
   const m = parseMeas(r?.text ?? '');
   if (!m) throw new ToolError(`WAV:MEAS? answered ${JSON.stringify(r?.text ?? '')}`);
@@ -304,7 +308,7 @@ const ioError = (what: string) => new ToolError(`${what}: ${get().error ?? 'fail
 
 async function filesList(a: Args): Promise<Out> {
   needLink();
-  needFw('desktop', 'File access (MMEM)');
+  needCap(get().caps.files, 'File access (MMEM)');
   const entries = await listFolder(a.folder as Folder);
   if (!entries) throw ioError(`Listing ${a.folder}`);
   return { data: { folder: a.folder, files: entries } };
@@ -312,7 +316,7 @@ async function filesList(a: Args): Promise<Out> {
 
 async function filesGet(a: Args): Promise<Out> {
   needLink();
-  needFw('desktop', 'File access (MMEM)');
+  needCap(get().caps.files, 'File access (MMEM)');
   const folder = a.folder as Folder, name = a.name as string;
   const entries = await listFolder(folder);
   if (!entries) throw ioError(`Listing ${folder}`);
@@ -332,10 +336,10 @@ async function filesGet(a: Args): Promise<Out> {
 
 async function pressKeyTool(a: Args, sent: string[]): Promise<Out> {
   needLink();
-  const gate = pressKeyGate(a, get().idn?.fw, useAgent.getState().locked);
+  const gate = pressKeyGate(a, get().caps, useAgent.getState().locked);
   if ('error' in gate) throw new ToolError(gate.error);
   const scope = get().profile === 'DS1052', errors = get().errors;
-  sent.push(...(gate.key === 'MODE' ? [...(scope ? ['WAV:SNAP'] : []), gate.cmd] : ctlText([...(scope ? ['WAV:SNAP'] : []), gate.cmd, '*OPC?'], false)));
+  sent.push(...(gate.key === 'MODE' ? [...(scope ? ['WAV:SNAP'] : []), gate.cmd] : ctlText([...(scope ? ['WAV:SNAP'] : []), gate.cmd, '*OPC?'])));
   const ok = await pressKey(gate.key, gate.long);
   if (!ok) throw new ToolError(`${gate.cmd} failed: ${deviceError(errors) ?? 'no reply'}`);
   return { data: { pressed: gate.key, long: gate.long, note: gate.key === 'MODE' ? 'MODE may re-enumerate USB: call identify before the next tool' : undefined } };
@@ -367,7 +371,7 @@ async function decoderSetup(a: Args, sent: string[]): Promise<Out> {
   if ('error' in r) throw new ToolError(r.error);
   await ensureSetupProbe();
   if (decodeData.setup === null) throw new ToolError('Could not tell whether this firmware takes decoder settings (no reply to DEC:UART:BAUD?): retry.');
-  if (!decodeData.setup) throw new ToolError(`This firmware (OpenOSC ${get().idn?.fw ?? 'unknown'}) cannot set up the decoder over SCPI: every DEC: setting is refused (-113). Set it up on the instrument (Analyze → Decoder), or update to a firmware with decoder setup (bve/OpenOSC a9afd46).`);
+  if (!decodeData.setup) throw new ToolError(`This firmware (${get().caps.firmware}) cannot set up the decoder over SCPI: every DEC: setting is refused (-113). Set it up on the instrument (Analyze → Decoder), or update to a firmware with decoder setup (bve/OpenOSC a9afd46).`);
   const report = await applySetup(r.edits);
   sent.push(...report.sent);
   if (report.invalid.length) throw new ToolError(`Not sent: ${report.invalid.join('; ')}`);
@@ -388,23 +392,30 @@ async function interpretTool(a: Args): Promise<Out> {
   };
 }
 
+function needGen(): NonNullable<Caps['gen']> {
+  const { caps } = get();
+  if (!caps.gen) throw new ToolError(`The ${caps.board} has no signal generator.`);
+  return caps.gen;
+}
+
 function genNext(a: Args): State['gen'] {
-  const { gen, model, idn } = get(), m = MODELS[model];
+  const { gen, caps } = get(), m = needGen(), device = caps.board, amplitude = m.level === 'amp';
   const next = { ...gen };
   if (a.shape !== undefined) next.shape = a.shape as State['gen']['shape'];
   if (a.freq_hz !== undefined) next.freq = a.freq_hz as number;
   if (a.output !== undefined) next.out = a.output as boolean;
   if (a.amp_v !== undefined) {
-    if (!m.amplitude) throw new ToolError(`The ${model} has no amplitude setting (its levels are DAC profiles, set in the app).`);
+    if (!amplitude) throw new ToolError(`The ${device} has no amplitude setting${m.level === 'dac' ? ' (its levels are DAC profiles, set in the app)' : ''}.`);
     next.amp = +(a.amp_v as number).toFixed(1);
   }
   if (next.shape === 'ARB') { // the arbitrary waveform plays: its table and rate are set in the app, the output switch is the agent's
     if (a.freq_hz !== undefined || a.amp_v !== undefined) throw new ToolError('The arbitrary waveform is playing: its table and rate are set in the app (Generator, Arbitrary); choose a shape first.');
     return next;
   }
-  const max = genMaxHz(model, idn?.fw)[next.shape];
-  if (next.freq < m.minHz || next.freq > max) throw new ToolError(`${next.shape} on the ${model} plays ${m.minHz} Hz to ${max} Hz, not ${next.freq} Hz`);
-  if (m.amplitude && next.amp > ampLimit(next.shape, next.freq)) throw new ToolError(`At most ${ampLimit(next.shape, next.freq)} V for ${next.shape} at ${next.freq} Hz`);
+  const max = m.maxHz[next.shape];
+  if (!max) throw new ToolError(`The ${device} plays no ${next.shape}.`);
+  if (next.freq < m.minHz || next.freq > max) throw new ToolError(`${next.shape} on the ${device} plays ${m.minHz} Hz to ${max} Hz, not ${next.freq} Hz`);
+  if (amplitude && next.amp > ampLimit(m, next.shape, next.freq)) throw new ToolError(`At most ${ampLimit(m, next.shape, next.freq)} V for ${next.shape} at ${next.freq} Hz`);
   return next;
 }
 
@@ -412,12 +423,12 @@ async function generatorSet(a: Args, sent: string[]): Promise<Out> {
   needLink();
   const gate = generatorGate(a, useAgent.getState().locked);
   if (gate) throw new ToolError(gate);
-  const before = get().gen, model = get().model, errors = get().errors;
-  const next = genNext(a), cmds = genDiff(before, next, model);
-  if (cmds.length) sent.push(...ctlText(cmds, model === 'ZT706S'));
+  const before = get().gen, errors = get().errors, spec = needGen(), amplitude = spec.level === 'amp';
+  const next = genNext(a), cmds = genDiff(before, next, spec);
+  if (cmds.length) sent.push(...ctlText(cmds));
   await applyPatch('gen', next);
-  const rb = await readback(['SOUR:FUNC?', 'SOUR:FREQ?', 'OUTP?', ...(MODELS[model].amplitude ? ['SOUR:VOLT?'] : [])]);
-  return { data: { applied: { shape: next.shape, freq_hz: next.freq, output: next.out, ...(MODELS[model].amplitude ? { amp_v: next.amp } : {}) }, device_error: deviceError(errors), readback: rb } };
+  const rb = await readback(['SOUR:FUNC?', 'SOUR:FREQ?', 'OUTP?', ...(amplitude ? ['SOUR:VOLT?'] : [])]);
+  return { data: { applied: { shape: next.shape, freq_hz: next.freq, output: next.out, ...(amplitude ? { amp_v: next.amp } : {}) }, device_error: deviceError(errors), readback: rb } };
 }
 
 async function scpi(a: Args, sent: string[]): Promise<Out> {

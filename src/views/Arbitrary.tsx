@@ -2,7 +2,8 @@ import { clsx } from 'clsx';
 import { FileUp, Info, Power, Upload } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { CODE_MAX, fromTrace, parseArbCsv, pointsError, PRESETS, presetTable, rateError, type ArbLimits } from '../arb';
-import { genHalvesScope, genLabel, HALVED_NOTE, MODELS } from '../device';
+import { genLabel, HALVED_NOTE } from '../device';
+import { arbLimits, arbNote, genHalved, useDevice } from './screens';
 import { clamp, fmtHz, parseHz } from '../format';
 import * as io from '../io';
 import { useDev, type State } from '../store';
@@ -27,7 +28,7 @@ const Note = ({ text }: { text: string | null }) => text && <p className="flex i
 
 export function Arbitrary() {
   const arb = useDev((s) => s.arb);
-  const lim = MODELS[useDev((s) => s.model)].arb!; // the workspace opens only where AWG exists (workspaceBlocker)
+  const lim = arbLimits(useDevice())!; // the workspace opens only where AWG exists (workspaceOff)
   useEffect(() => { void io.readArb(); }, []);
   return (
     <div className={`${SPLIT} @[77rem]/main:grid-cols-[1fr_320px]`}>
@@ -170,7 +171,7 @@ function RatePanel({ lim, points }: { lim: ArbLimits; points: number }) {
 
 // Switching on here selects AWG first (genDiff sends SOUR:FUNC before OUTP).
 function OutputPanel({ loaded }: { loaded: boolean }) {
-  const g = useDev((s) => s.gen), model = useDev((s) => s.model);
+  const g = useDev((s) => s.gen), dev = useDevice(), note = arbNote(dev);
   const playing = g.shape === 'ARB' && g.out;
   const label = playing ? t('ON') : g.out ? t('ON ({shape})', { shape: genLabel(g.shape) }) : t('OFF');
   return (
@@ -186,8 +187,8 @@ function OutputPanel({ loaded }: { loaded: boolean }) {
       >
         <Power size={18} /> {label}
       </button>
-      {playing && genHalvesScope(model, g) && <p className="mt-2 flex gap-1.5 text-[11px] text-amber"><Info size={13} className="shrink-0" /> {t(HALVED_NOTE)}</p>}
-      {model === 'ZT706S' && <p className="mt-2 text-[11px] text-muted">{t('ZT706S: AWG has not run on hardware upstream yet; levels are nominal.')}</p>}
+      {playing && genHalved(dev, g) && <p className="mt-2 flex gap-1.5 text-[11px] text-amber"><Info size={13} className="shrink-0" /> {t(HALVED_NOTE)}</p>}
+      {note && <p className="mt-2 text-[11px] text-muted">{note}</p>}
     </Panel>
   );
 }

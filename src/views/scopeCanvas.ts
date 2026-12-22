@@ -8,7 +8,8 @@ import { colors } from '../theme';
 import { fitCanvas, strokeGrid } from '../ui';
 import { drawXy, type XyView } from './ScopeXy';
 import { clamp } from '../format';
-import { t } from '../i18n';
+import { N_, t } from '../i18n';
+import { LEVEL_LINES, type Marks, type Meas, type MeasKey } from '../meas';
 
 
 // Cursor lines: time a/b and level ya/yb, normalized to the plot (0 = left / top).
@@ -21,10 +22,13 @@ export const hasV = (m: CursorMode) => m === 'V' || m === 'TV';
 type MathTrace = { frame: Frame | null } & State['math'];
 type Zoom = State['zoom']; // a stopped record's (io heldZoom), else null
 
+// The focused readout (store scopeMark) with its readouts and where the browser measured them.
+type MarkView = { ch: 0 | 1 | 2; key: MeasKey; meas: Meas; marks: Marks | null };
+
 // xy: null draws Y-T, else X-Y (no markers, no cursors, no references, MATH only as an axis).
 // persist: the persistence image to draw under the references, null when off. hist: a history frame drawn in place
 // of the live one, trigger-relative like a reference (math then is its MATH); the live frame still sets the axis.
-export function draw(c: HTMLCanvasElement, s: State['scope'], frames: Frame[], refs: Refs, math: MathTrace | null, cur: Cur, cursors: CursorMode, xy: XyView | null, zoom: Zoom, interp: Interp, samples: number, persist: Persistence | null, hist: Frame[] | null) {
+export function draw(c: HTMLCanvasElement, s: State['scope'], frames: Frame[], refs: Refs, math: MathTrace | null, cur: Cur, cursors: CursorMode, xy: XyView | null, zoom: Zoom, interp: Interp, samples: number, persist: Persistence | null, hist: Frame[] | null, rollTb: number, mark: MarkView | null, hoffMoves = false) {
   const { g, W, H, dpr } = fitCanvas(c);
   drawGrid(g, W, H, dpr);
   if (xy) {
@@ -33,8 +37,9 @@ export function draw(c: HTMLCanvasElement, s: State['scope'], frames: Frame[], r
   }
 
   if (persist) drawPersistence(g, W, H, s, persist);
-  drawTraces(g, W, H, s, frames, refs, math, zoom, interp, samples, dpr, hist);
-  drawMarkers(g, W, H, s, trigX(s, frames[0], zoom), dpr);
+  const time = drawTraces(g, W, H, s, frames, refs, math, zoom, interp, samples, dpr, hist, rollTb);
+  drawMarkers(g, W, H, s, trigX(s, frames[0], zoom, hoffMoves), dpr);
+  if (mark && frames.length) drawMeasMarks(g, W, H, s, math, mark, time, dpr);
   if (math) marker(g, 0, clampY(yAt(H, math.scale, math.offsetDiv)(0), H), colors().math, 'M', 'right', dpr);
   if (!frames.length) waiting(g, W, H, dpr);
   if (cursors !== 'OFF') drawCursors(g, W, H, cur, cursors, dpr);
@@ -75,14 +80,15 @@ function drawPersistence(g: CanvasRenderingContext2D, W: number, H: number, s: S
 // References keep trigger-relative time: on an untriggered trace they are placed by its pretrigger point (`samples`:
 // the record's length, 0 unknown: unshifted).
 // io.fetchChannel returns the 10-div screen window (or the whole record when it's shorter), or the zoom's.
-function drawTraces(g: CanvasRenderingContext2D, W: number, H: number, s: State['scope'], frames: Frame[], refs: Refs, math: MathTrace | null, zoom: Zoom, interp: Interp, samples: number, dpr: number, hist: Frame[] | null) {
-  const f0 = frames[0], { t0, span } = timeWindow(s, f0, zoom);
-  const refT0 = t0 - (f0 && samples && !rolls(s, f0) ? trigShift(f0, samples, s.trig.pos) : 0);
-  if (f0 && !rolls(s, f0)) heldGaps(g, W, H, f0, zoom, dpr);
+function drawTraces(g: CanvasRenderingContext2D, W: number, H: number, s: State['scope'], frames: Frame[], refs: Refs, math: MathTrace | null, zoom: Zoom, interp: Interp, samples: number, dpr: number, hist: Frame[] | null, rollTb: number) {
+  const f0 = frames[0], { t0, span } = timeWindow(s, f0, zoom, rollTb);
+  const refT0 = t0 - (f0 && samples && !rolls(s, f0, rollTb) ? trigShift(f0, samples, s.trig.pos) : 0);
+  if (f0 && !rolls(s, f0, rollTb)) heldGaps(g, W, H, f0, zoom, dpr);
   for (const r of refs) if (r) drawTrace(g, W, H, shownAs(r, s.reduction), yOf(H, s.ch[r.ch]), colors().ch[r.ch], 'ref', refT0, span, interp, dpr);
   const [shown, style, at] = hist ? [hist, 'old' as const, refT0] : [frames, 'live' as const, t0];
   for (const f of shown) drawTrace(g, W, H, shownAs(f, s.reduction), yOf(H, s.ch[f.ch]), colors().ch[f.ch], style, at, span, interp, dpr);
   if (math?.frame) drawTrace(g, W, H, math.frame, yAt(H, math.scale, math.offsetDiv), colors().math, 'live', at, span, interp, dpr);
+  return { at, span }; // the time axis the shown traces were drawn on
 }
 
 function heldGaps(g: CanvasRenderingContext2D, W: number, H: number, f0: Frame, zoom: Zoom, dpr: number) {
@@ -100,8 +106,9 @@ function waiting(g: CanvasRenderingContext2D, W: number, H: number, dpr: number)
 
 // The trigger marker's x as a fraction of the plot: TRIG:POS, or zoomed the trigger sample in the window (untriggered:
 // at TRIG:POS of the record, as screenWindow places it); null outside the window.
-function trigX(s: State['scope'], f0: Frame | undefined, zoom: Zoom) {
-  if (!zoom || !f0?.win) return s.trig.pos / 100;
+// hoffMoves (a COMMANDS.md device): TIM:OFFS moves the trigger on the screen, not the screen in the record.
+function trigX(s: State['scope'], f0: Frame | undefined, zoom: Zoom, hoffMoves: boolean) {
+  if (!zoom || !f0?.win) return s.trig.pos / 100 - (hoffMoves ? s.hoff / (10 * s.tb) : 0);
   const w = f0.win, idx = Math.round((w.first * w.interval - f0.xorig) / w.interval);
   const x = ((idx > 0 ? idx : (s.trig.pos / 100) * zoom.samples) - zoom.start) / zoom.len;
   return x >= 0 && x <= 1 ? x : null;
@@ -206,6 +213,38 @@ function drawMarkers(g: CanvasRenderingContext2D, W: number, H: number, s: State
   g.beginPath();
   g.moveTo(xTrig - 6 * dpr, 0); g.lineTo(xTrig + 6 * dpr, 0); g.lineTo(xTrig, 8 * dpr);
   g.fill();
+}
+
+const LEVEL_NAMES = { max: 'Max', min: 'Min', top: N_('Top'), base: N_('Base'), mean: N_('Mean'), rms: 'RMS' } as const;
+
+// The focused readout's markers: a level readout at its own value (the meter's when it measured it), rise and
+// widths at the crossings the browser found, dashed verticals with their levels. Nothing for a readout not measured.
+function drawMeasMarks(g: CanvasRenderingContext2D, W: number, H: number, s: State['scope'], math: MathTrace | null, m: MarkView, time: { at: number; span: number }, dpr: number) {
+  const Y = m.ch === 2 ? math && yAt(H, math.scale, math.offsetDiv) : yOf(H, s.ch[m.ch]);
+  if (!Y) return;
+  const at = crossings(m);
+  g.strokeStyle = g.fillStyle = (m.ch === 2 ? colors().math : colors().ch[m.ch]) + 'cc';
+  g.lineWidth = dpr;
+  g.font = `${11 * dpr}px "Geist Mono Variable", monospace`;
+  g.setLineDash([3 * dpr, 3 * dpr]);
+  for (const tt of at ? [at.t0, at.t1] : []) { const x = ((tt - time.at) / time.span) * W; line(g, x, 0, x, H); }
+  for (const [v, name] of markLevels(m, at)) if (Number.isFinite(v)) markLevel(g, W, H, Y(v), name, dpr);
+  g.setLineDash([]);
+}
+
+const crossings = (m: MarkView) => (m.key === 'rise' || m.key === 'pwid' || m.key === 'nwid' ? m.marks?.[m.key] ?? null : null);
+
+// A level readout's own values, or the levels its crossings are at.
+function markLevels(m: MarkView, at: Marks['rise']): [number, string][] {
+  if (at) return m.key === 'rise' ? [[at.v0, '10 %'], [at.v1, '90 %']] : [[at.v0, '50 %']];
+  return (LEVEL_LINES[m.key] ?? []).map((k) => [m.meas[k], t(LEVEL_NAMES[k])]);
+}
+
+// Off the plot: on its edge, the label pointing where it is.
+function markLevel(g: CanvasRenderingContext2D, W: number, H: number, y: number, name: string, dpr: number) {
+  const yc = clamp(y, dpr, H - dpr), text = y < 0 ? `↑ ${name}` : y > H ? `↓ ${name}` : name;
+  line(g, 0, yc, W, yc);
+  g.fillText(text, W - 22 * dpr - g.measureText(text).width, yc < 14 * dpr ? yc + 12 * dpr : yc - 3 * dpr);
 }
 
 function drawCursors(g: CanvasRenderingContext2D, W: number, H: number, cur: Cur, mode: CursorMode, dpr: number) {

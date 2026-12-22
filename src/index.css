@@ -172,6 +172,8 @@ body {
 .head-legend .u-series { white-space: nowrap; }
 /* DMM: room for the longest value, so hovering never rewraps the header and moves the chart. */
 .dmm-legend .u-value { display: inline-block; min-width: 11ch; text-align: left; }
+/* The armed preview's series: its value under the cursor isn't a reading, so the legend leaves it out. */
+.dmm-legend[data-kind='line'] .u-series:nth-child(3) { display: none; }
 
 /* Menus sit under their button by CSS anchor positioning. Browsers without it (Safari < 26, older Firefox)
    would leave an open menu off screen: centre it instead. */

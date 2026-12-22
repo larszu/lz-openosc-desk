@@ -202,7 +202,7 @@ function CaptureBar({ bytes, pasted, streams, baud, pickBaud, proto, offline, on
   bytes: SerialByte[]; pasted: boolean; streams: Stream[]; baud?: number; pickBaud: number; proto: ProtoChoice; offline: Offline | null;
   onOpen: (c: Offline) => void; onClose: () => void;
 }) {
-  const firmware = useDev((s) => captureFirmware(s.link, s.idn?.fw));
+  const firmware = useDev((s) => captureFirmware(s.link, s.caps.install?.version));
   const pick = useRef<HTMLInputElement>(null);
   const [error, setError] = useState('');
   const save = () => {

@@ -3,7 +3,7 @@
 import { Download } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { MATH_OPS, mathTrace, traceStats, type MathTraceOp } from '../analysis/mathtrace';
-import { alignRef, checkLimits, diffTrace, maskCheck, runAdd, runEmpty, runSigma, tallyAdd, type Limit, type Ref, type Tally } from '../analysis/reference';
+import { alignRef, checkLimits, diffTrace, maskCheck, runAdd, runEmpty, runSigma, tallyAdd, type Limit, type RecordRef, type Tally } from '../analysis/reference';
 import type { Frame } from '../dsp';
 import { MEAS_KEYS, measure } from '../dsp';
 import { colors } from '../theme';
@@ -79,7 +79,7 @@ export function MathTab({ rec }: { rec: Frame[] }) {
 
 const MAX_REFS = 4;
 export function ReferenceTab({ f }: { f: Frame }) {
-  const [refs, setRefs] = useState<Ref[]>([]);
+  const [refs, setRefs] = useState<RecordRef[]>([]);
   const [sel, setSel] = useState(0);
   const [tolMv, setTolMv] = useState(100);
   const [tally, setTally] = useState<Tally>({ tested: 0, passed: 0, failed: 0 });

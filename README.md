@@ -80,6 +80,10 @@ open the [live app](https://fyfar.github.io/openosc-panel/) in the free **Bluefy
 - **Pass/Fail testing of parts**: check resistors, diodes and capacitors against a reference and a
   tolerance, with an optional beep. Each part becomes a row, the batch gets its yield and
   statistics, and the list exports as CSV.
+- **Logging sessions and laps:** stop and go on in the same recording, mark laps, and hear a trigger start or stop
+  (browser, and the Wireless Module's buzzer from OpenOSC 0.23.19).
+- **dB readout** in AC V and mV (dBm at 50 or 600 Ω, dBu, dBV or relative to a reading), and a **4-20 mA current
+  loop** function with percent and your own scale (OpenOSC 0.23.30 or newer).
 - **Thermocouple types B, E, J, N, R, S and T**, besides type K. On OpenOSC 0.22.12 or newer the
   meter converts them itself; on older firmware the panel converts the meter's millivolts
   (NIST ITS-90) with a cold-junction temperature you enter.
@@ -137,6 +141,7 @@ open the [live app](https://fyfar.github.io/openosc-panel/) in the free **Bluefy
   Bluetooth as over USB.
 - **The same results as the device's own Bode:** peak or notch, both −3 dB corners and the
   bandwidth, gain and phase margin, and the roll-off in dB per decade.
+- **Save, load and compare sweeps**, and export the plot as PNG.
 - **A and B cursors** that snap to measured points and read frequency, gain and phase at each, plus
   the difference between them. Hover for any point, drag to zoom, export every point as CSV.
 - **Impedance analyzer:** with a known resistor in series, the same sweep measures a capacitor, inductor or
@@ -384,8 +389,12 @@ Dies ist ein Fork von OpenOSC Panel (Fyfar) fuer die OpenOSC-Firmware von bve; D
 
 - A **ZOYI ZT703S** with **OpenOSC 0.21.4 or newer** (tested on 0.21.4 to 0.21.19, 0.22 and
   0.23). Older or unrecognised firmware gets a warning before connecting, and features it lacks
-  stay off. The **ZT706S** works too: a ZT706S owner reported it working with the panel. Reports
+  stay off. The **ZT706S** works too (reported by an owner). Reports
   welcome.
+- **Other firmware** that describes itself as [COMMANDS.md](./COMMANDS.md) asks works too, with the instruments it
+  reports: switch on *Show all serial ports* on the connect screen (the desktop app then lists every port to pick from),
+  or type a WebSocket address on this computer. The desk's OpenOSC-only parts (panel keys, firmware update, Retro-Go,
+  files, meter decoder) stay off there, with the reason.
 - The one-channel **ZT702S / XE-702S** works with the
   [ZT702S port of OpenOSC](https://github.com/bve/OpenOSC-ZT702S) (0.23.19-702s or newer): one input, a
   square-only generator (0.1 Hz to 5 MHz) at a fixed logic level of about 3 V, no Bode. What it lacks stays
