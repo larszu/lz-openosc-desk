@@ -41,6 +41,7 @@
     "examples": "node --import ./scripts/ts-resolve.mjs scripts/examples/make-captures.mts",
     "check": "node scripts/check-asserts.mjs && node scripts/run-checks.mjs",
     "build:single": "vite build --mode single",
+    "check:live": "node --import ./scripts/ts-resolve.mjs scripts/check-live.mts",
     "check:logic": "node --import ./scripts/ts-resolve.mjs scripts/check-logic.mts",
     "check:link": "node --import ./scripts/ts-resolve.mjs scripts/check-link.mts",
     "check:dmm": "node --import ./scripts/ts-resolve.mjs scripts/check-dmm.mts",
