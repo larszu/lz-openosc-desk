@@ -48,6 +48,7 @@
     "check:dmm-log": "node --import ./scripts/ts-resolve.mjs scripts/check-dmm-log.mts",
     "check:scope": "node --import ./scripts/ts-resolve.mjs scripts/check-scope.mts",
     "check:mcp": "node scripts/check-mcp.mjs",
+    "check:updates": "node --import ./scripts/ts-resolve.mjs scripts/check-updates.mts",
     "check:mcp-stdio": "node --import ./scripts/ts-resolve.mjs scripts/check-mcp-stdio.mjs",
     "desktop": "npm run build && electron .",
     "desktop:dev": "OPENOSC_DEV_URL=http://localhost:4199 electron .",

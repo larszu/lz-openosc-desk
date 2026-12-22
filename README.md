@@ -387,6 +387,14 @@ Dies ist ein Fork von OpenOSC Panel (Fyfar) fuer die OpenOSC-Firmware von bve; D
 - Windows: SmartScreen, More info, Run anyway (Weitere Informationen, Trotzdem ausfuehren).
 - Linux: add your user to the `dialout` group for the serial port (`sudo usermod -aG dialout $USER`, then log in again).
 
+**App updates (desktop app only)**
+- At start the app checks this repository's releases and tells you when a newer version has a package for your system. Switch it off under *Check at start*; **⋮ → Check for app updates…** (also on the connect screen) always works.
+- Checking, downloading and installing are three separate steps, each your own click. The download goes to your Downloads folder and is compared with the SHA-256 GitHub lists for the release; a wrong, incomplete or cancelled download is deleted.
+- *Install* opens the disk image (macOS), the installer (Windows) or your package manager (`.deb`). For the portable `.exe` and the AppImage it shows the new file, and you replace the old one. Settings stay.
+- No install while a Bode sweep, a DMM log, a file transfer, a calibration, an export or the firmware dialog is open.
+- The packages are not signed: the SHA-256 shows that the file is the released one, not who built it.
+- This is separate from **Update firmware…**, which updates the instrument.
+
 **Desktop only:** serial access over USB works in the desktop app and in Chromium browsers with Web Serial; the MCP stdio server and file access to the instrument need the desktop build.
 
 **Safety:** the USB port and both inputs are not isolated (probe ground = computer ground). Run the laptop on battery or via an isolated USB hub. The Protocol panel shows a hookup guide with pinouts per protocol.
