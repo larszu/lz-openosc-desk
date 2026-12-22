@@ -3,7 +3,7 @@
 // The renderer never names a URL or a file: it asks for the next step of the offer held here.
 // A package is checked against the SHA-256 GitHub publishes for the release asset, after the download and again
 // before it is opened. That proves it is the released file, not who built it: signed manifests are still open.
-// No Electron import: main.cjs hands in what it needs, scripts/check-updates.mjs hands in fakes.
+// No Electron import: main.cjs hands in what it needs, scripts/check-updates.mts hands in fakes.
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
@@ -18,12 +18,17 @@ const MAX_PACKAGE = 400 << 20; // the packages are 105 to 135 MB
 
 // The packages electron-builder.cjs makes, by name, and what to do with one:
 // 'open' hands it to the system (installer, disk image, package manager), 'show' only shows the file.
+// Two names each: the ones of the releases up to 1.13.0, and the ones PR #177 gives the packages. An installed copy
+// can't learn new names later, so it has to know both.
 const KINDS = {
-  dmg: { name: { arm64: (v) => `LZ-OpenOSC-Desk-${v}-arm64.dmg`, x64: (v) => `LZ-OpenOSC-Desk-${v}.dmg` }, install: 'open', quits: true },
-  setup: { name: { x64: (v) => `LZ-OpenOSC-Desk-Setup-${v}.exe` }, install: 'open', quits: true },
-  portable: { name: { x64: (v) => `LZ-OpenOSC-Desk-${v}.exe` }, install: 'show', quits: false },
-  appimage: { name: { x64: (v) => `LZ-OpenOSC-Desk-${v}.AppImage` }, install: 'show', quits: false },
-  deb: { name: { x64: (v) => `lz-openosc-desk_${v}_amd64.deb` }, install: 'open', quits: false },
+  dmg: {
+    names: { arm64: (v) => [`LZ-OpenOSC-Desk-${v}-arm64.dmg`, `lz-openosc-desk-${v}-mac-arm64.dmg`], x64: (v) => [`LZ-OpenOSC-Desk-${v}.dmg`, `lz-openosc-desk-${v}-mac-x64.dmg`] },
+    install: 'open', quits: true,
+  },
+  setup: { names: { x64: (v) => [`LZ-OpenOSC-Desk-Setup-${v}.exe`, `lz-openosc-desk-${v}-win-x64-setup.exe`] }, install: 'open', quits: true },
+  portable: { names: { x64: (v) => [`LZ-OpenOSC-Desk-${v}.exe`, `lz-openosc-desk-${v}-win-x64-portable.exe`] }, install: 'show', quits: false },
+  appimage: { names: { x64: (v) => [`LZ-OpenOSC-Desk-${v}.AppImage`, `lz-openosc-desk-${v}-linux-x86_64.AppImage`] }, install: 'show', quits: false },
+  deb: { names: { x64: (v) => [`lz-openosc-desk_${v}_amd64.deb`, `lz-openosc-desk-${v}-linux-amd64.deb`] }, install: 'open', quits: false },
 };
 
 // How this copy was installed: the portable .exe and the AppImage say so in the environment.
@@ -47,12 +52,12 @@ const sha256Of = (asset) => /^sha256:([0-9a-f]{64})$/i.exec(asset.digest ?? '')?
 // (each platform's build made its own), so the assets are looked up over all of them. `newest`: the newest version
 // there is, even when it has no package for this system.
 function pickUpdate(releases, { current, kind, arch }) {
-  const nameOf = KINDS[kind]?.name[arch];
+  const namesOf = KINDS[kind]?.names[arch];
   const list = releases.filter((r) => !r.draft && !r.prerelease && parse(r.tag_name) && newer(r.tag_name, current))
     .sort((a, b) => (newer(a.tag_name, b.tag_name) ? -1 : newer(b.tag_name, a.tag_name) ? 1 : 0));
   const newest = list[0]?.tag_name.replace(/^v/, '') ?? null;
-  for (const r of nameOf ? list : []) {
-    const version = r.tag_name.replace(/^v/, ''), asset = (r.assets ?? []).find((a) => a.name === nameOf(version));
+  for (const r of namesOf ? list : []) {
+    const version = r.tag_name.replace(/^v/, ''), names = namesOf(version), asset = (r.assets ?? []).find((a) => names.includes(a.name));
     if (!asset || !allowedUrl(asset.browser_download_url)) continue;
     const sha = sha256Of(asset);
     return {

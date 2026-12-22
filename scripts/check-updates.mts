@@ -36,6 +36,13 @@ const release = (version: string, assets: object[], more = {}) =>
   ];
   const names = { setup: 'LZ-OpenOSC-Desk-Setup-1.13.0.exe', portable: 'LZ-OpenOSC-Desk-1.13.0.exe', appimage: 'LZ-OpenOSC-Desk-1.13.0.AppImage', deb: 'lz-openosc-desk_1.13.0_amd64.deb' };
   for (const [kind, name] of Object.entries(names)) assert.equal(pickUpdate(real, { current: '1.12.0', kind, arch: 'x64' }).offer?.name, name, `${kind}: found in the second release of the tag`);
+  // The names electron-builder.cjs gives the packages with PR #177 (one release a tag, scripts/check-desktop-release.cjs).
+  const v177 = { arm64: 'mac-arm64.dmg', dmg: 'mac-x64.dmg', setup: 'win-x64-setup.exe', portable: 'win-x64-portable.exe', appimage: 'linux-x86_64.AppImage', deb: 'linux-amd64.deb' };
+  const next = [release('1.14.0', Object.values(v177).map((n) => asset('1.14.0', `lz-openosc-desk-1.14.0-${n}`))), ...real];
+  for (const [k, n] of Object.entries(v177)) {
+    const got = pickUpdate(next, { current: '1.13.0', kind: k === 'arm64' ? 'dmg' : k, arch: k === 'arm64' ? 'arm64' : 'x64' }).offer;
+    assert.equal(got?.name, `lz-openosc-desk-1.14.0-${n}`, `${k}: found by its new name`);
+  }
   const m = pickUpdate(real, mac);
   assert.deepEqual([m.newest, m.offer?.version, m.offer?.name], ['1.13.0', '1.10.0', 'LZ-OpenOSC-Desk-1.10.0-arm64.dmg'], 'macOS: the newest version that has a disk image, for this CPU');
   assert.equal(pickUpdate(real, { ...mac, arch: 'x64' }).offer?.name, 'LZ-OpenOSC-Desk-1.10.0.dmg', 'Intel Mac');

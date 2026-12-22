@@ -49,7 +49,7 @@ function wireDownloads(ses) {
   });
 }
 
-// Updates of this app (issue #179); what the renderer is busy with, it checks itself (src/appUpdate.ts).
+// Updates of this app (issue #179); what the renderer is busy with, it checks itself (src/io/appUpdate.ts).
 const updater = createUpdater({
   version: app.getVersion(), packaged: app.isPackaged, platform: process.platform, env: process.env,
   arch: app.runningUnderARM64Translation ? 'arm64' : process.arch,
