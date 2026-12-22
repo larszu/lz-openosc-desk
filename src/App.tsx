@@ -10,7 +10,7 @@ import { connectTexts, msgText } from './caps';
 import * as io from './io';
 import { choicesAt, here, linksAt, onModule, wsAddress } from './transports';
 import { language, LANGUAGES, N_, setLanguage, t } from './i18n';
-import { startDmmLog } from './dmmlog';
+import { logMatches, shownFunc, startDmmLog } from './dmmlog';
 import { set, setWorkspace, THEMES, unsavedData, useDev, type State } from './store';
 import { boardLabel, cmdOff, modeTabOff, calOff, deviceOf, installOff, firmwareLabel, useDevice, workspaceOff } from './views/screens';
 import { setTheme } from './theme';
@@ -427,10 +427,14 @@ function StatusBar() {
 }
 
 // A recording that gets no more readings, in every view: silent (until the next reading) or ended by a lost link (until
-// closed or logging starts again). Going on is offered where its reading shows.
+// closed or logging starts again). Going on is offered where its reading shows
+// and fits the recorded data.
 function DataLost() {
   const lost = useDev((s) => s.dataLost);
-  const canStart = useDev((s) => s.link === 'connected' && s.mode === 'dmm' && !s.logging && !s.armed);
+  const canStart = useDev((s) => {
+    const { func, tc } = shownFunc(s);
+    return s.link === 'connected' && s.mode === 'dmm' && !s.logging && !s.armed && logMatches(s.recorded, func, s.fahrenheit, tc);
+  });
   if (!lost) return null;
   const time = new Date(lost.at).toLocaleTimeString([], { hour12: false });
   return (

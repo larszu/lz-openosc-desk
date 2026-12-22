@@ -249,6 +249,12 @@ const nulls = () => recValues().filter(Number.isNaN).length;
   useDev.setState({ link: 'connected' });
   setLostSound(false);
   useDev.setState({ link: 'reconnecting' });
+  assert.deepEqual([lost(), dmmState().logging], [null, false], 'a profile switch on the meter\'s keys: the link is still open, nothing was interrupted');
+  useDev.setState({ link: 'connected' });
+  startDmmLog();
+  await stopLoop();
+  await link.close();
+  useDev.setState({ link: 'reconnecting' });
   assert.deepEqual([lost(), dmmState().logging], ['link', false], 'a lost link ends the log and says so');
   useDev.setState({ link: 'connected' });
   assert.equal(lost(), 'link', 'still said once the meter is back');
@@ -262,8 +268,6 @@ const nulls = () => recValues().filter(Number.isNaN).length;
   useDev.setState({ link: 'disconnected' });
 
   performance.now = realNow;
-  await stopLoop();
-  await link.close();
   await freshDmm();
 }
 

@@ -99,7 +99,8 @@ useDev.subscribe((s, prev) => {
 // next session's loop from starting (startLoop). A Bode sweep takes it again once the same meter is back.
 useDev.subscribe((s, prev) => {
   if (prev.link === 'connected' && s.link !== 'connected') {
-    if (s.link === 'reconnecting') linkLost(); // Disconnect and a switch in the panel are the user's own
+    // Disconnect and a profile switch, in the panel or on the meter's keys (followProfile: the link stays open), are the user's own.
+    if (s.link === 'reconnecting' && link.closed) linkLost();
     stopDmmLog();
     leaveOwed = false; // a meter met later never saw this Decoder
     if (s.lease) set({ lease: null });
