@@ -174,6 +174,10 @@ function StatCells({ spec, st, exp }: { spec: Spec; st?: MeasStat; exp: number }
   );
 }
 
+// Every readout of this device as a list to pick one from (views/ScopeLive.tsx). FC is not of a measured capture.
+export const measPickList = (dev: Parameters<typeof shownMeasPicks>[0]) => shownMeasPicks(dev, [...MEAS_PICKS]).filter((p) => !p.endsWith(':fc'))
+  .map((p) => { const [ch, k] = split(p); return { id: p as string, label: `${srcName(ch)} ${t(SPECS[k].l)}` }; });
+
 const KINDS = [...new Set(MEAS_PICKS.map((p) => split(p)[1]))];
 
 // Every readout of both channels with its current value; the ticked ones (at most MEAS_MAX) show

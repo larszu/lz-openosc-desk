@@ -6,6 +6,7 @@ import { ctl, link, remote, runLoop, stopLoop } from '../src/io/core.ts';
 import '../src/io/index.ts'; // the store → SCPI subscription, as in the app
 import { curveTrace } from '../src/io/gen.ts';
 import { clearHistory, clearRef, freezeRef, scopeData, showHistory, shownMarks, shownMeas, stepHistory } from '../src/io/scopeData.ts';
+import { keepRef, startTest, startTrend, useLive } from '../src/io/scopeLive.ts';
 import { exportScope, scopeLoop, scopeRun, scopeSingle } from '../src/io/scope.ts';
 import { heldZoom, nextZoom, screenWindow, zoomScope } from '../src/io/scopeZoom.ts';
 import { scopeDiff, swapGrouped } from '../src/io/scopeSettings.ts';
@@ -975,6 +976,28 @@ await withScope({ fft: false, cfg: { 'CHAN2:DISP?': '0' } }, async () => {
   assert.deepEqual([scopeData.frames.length, scopeData.refs[0]], [0, r1], 'refs: a loop restart clears the trace, keeps R1');
   clearRef(0);
   assert.deepEqual(scopeData.refs, [null, null], 'refs: R1 cleared');
+});
+
+// --- live tests (io/scopeLive.ts): every measured capture against a kept reference, a trend, limits with Stop on fail
+await withScope({ fft: false, cfg: { 'CHAN2:DISP?': '0' } }, async (s) => {
+  const live = useLive.getState, stops = () => s.dev.written.filter((c) => c === 'STOP').length;
+  await until(() => scopeData.stats.size > 0, 'live: measured');
+  assert.equal(keepRef(1), 'No CH2 trace yet', 'live: CH2 off, nothing to keep');
+  assert.equal(keepRef(0), null, 'live: CH1 kept');
+  const ref = live().refs[0], ch = useDev.getState().scope.ch[0];
+  assert.deepEqual([ref.vdiv, ref.offsetDiv, live().against], [(ch.vdivMv * ch.probe) / 1000, ch.offsetDiv, ref.id], 'live: with its scale, and compared at once');
+  await until(() => live().result !== null, 'live: the next capture is compared');
+  assert.deepEqual([live().result!.rms, live().result!.failed], [0, 0], 'live: the same signal, no deviation');
+  startTrend('0:vpp');
+  useLive.setState({ limits: [{ pick: '0:vpp', mode: 'range', a: '1', b: '3' }], mask: true, stop: true });
+  startTest();
+  await until(() => live().test.tally.passed >= 2 && live().trend.length >= 2, 'live: captures pass, the trend grows');
+  assert.deepEqual([live().trend[0].v, live().test.tally.failed, stops()], [2, 0, 0], 'live: the readout of the capture; nothing stopped');
+  useLive.setState({ limits: [{ pick: '0:vpp', mode: 'range', a: '', b: '1.5' }] });
+  await until(() => live().test.tally.failed === 1, 'live: over the limit');
+  assert.deepEqual([live().test.on, live().test.last?.why], [false, ['0:vpp']], 'live: Stop on fail ends the test, with the reason');
+  await until(() => stops() === 1, 'live: and stops the scope');
+  useLive.setState({ refs: [], against: null, result: null, limits: [], mask: false, stop: false, trendPick: null, trend: [] });
 });
 
 await withScope({ fft: true, cfg: { 'CHAN1:DISP?': '0' } }, async () => {

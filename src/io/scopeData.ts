@@ -30,7 +30,7 @@ export const scopeData = {
 const withRef = (ch: 0 | 1, f: Frame | null): Refs => (ch ? [scopeData.refs[0], f] : [f, scopeData.refs[1]]);
 
 // Trigger-relative time: an untriggered frame is shifted to its pretrigger point (Roll: one endless record, as is).
-function trigRelative(f: Frame): Frame {
+export function trigRelative(f: Frame): Frame {
   const r = scopeData.record, s = get().scope;
   return r && !isRolling(s, get().caps.scope.rollTb) ? { ...f, xorig: f.xorig - trigShift(f, r.samples, s.trig.pos) } : f;
 }
@@ -38,12 +38,15 @@ function trigRelative(f: Frame): Frame {
 // A copy of the channel's trace on screen (a history frame when one is shown); false when it has none yet.
 // ponytail: the live frame's columns (1024, 320 over a running Wi-Fi link); a full-rate read of the held record's
 // window would keep detail when zoomed in.
-export function freezeRef(ch: 0 | 1) {
+export function shownFrame(ch: 0 | 1): Frame | null {
   const old = scopeData.hist?.frames.find((x) => x.ch === ch), live = scopeData.frames.find((x) => x.ch === ch);
   const f = old ?? (live && trigRelative(live)); // a history frame is trigger-relative already
-  if (!f) return false;
-  scopeData.refs = withRef(ch, { ...f, volts: f.volts.slice(), lo: f.lo?.slice(), hi: f.hi?.slice() });
-  return true;
+  return f ? { ...f, volts: f.volts.slice(), lo: f.lo?.slice(), hi: f.hi?.slice() } : null;
+}
+export function freezeRef(ch: 0 | 1) {
+  const f = shownFrame(ch);
+  if (f) scopeData.refs = withRef(ch, f);
+  return !!f;
 }
 
 // ponytail: 100 is a starting value (owner, 2026-12-12), no picker; the bench decides (how far back it reaches).

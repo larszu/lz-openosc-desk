@@ -14,6 +14,7 @@ import { alive, ctl, download, downloadCsv, errText, fail, get, link, now, num, 
 import { clamp } from '../format';
 import { LIVE_PTS, heldZoom, nap, resetZoom, screenWindow } from './scopeZoom';
 import { captureOf, interleaveState, readScopeReplies, scopeDiff, settingsOf, sweepOf, type StatusReply } from './scopeSettings';
+import { onMeasured } from './scopeLive';
 import { clearHistory, keepRecord, mathOf, scopeData, traceKey } from './scopeData';
 import { adapter } from './adapter';
 
@@ -401,6 +402,7 @@ async function measureLive(got: Frame[], readUnder: string) {
   if (math.meas && !skip && stats === scopeData.stats) addMeas(stats, 2, math.meas);
   scopeData.meas = meas;
   scopeData.marks = marks;
+  if (!skip) onMeasured(got, meas, () => void scopeStop());
 }
 
 export type Live = {

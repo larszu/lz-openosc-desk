@@ -8,6 +8,7 @@ import { initLanguage, languageNote, t } from './i18n';
 import { useLanguage } from './i18n/use';
 import './pwa';
 import { loadBodeSaved } from './bodeSaved';
+import { loadLive } from './io/scopeLive';
 import { loadPrefs } from './prefs';
 import { loadTheme } from './theme';
 import { errText, fail } from './io/core';
@@ -45,6 +46,7 @@ addEventListener('unhandledrejection', (e) => { if (adapter) fail(errText(e.reas
 loadTheme();
 loadPrefs();
 loadBodeSaved();
+loadLive();
 // The first render waits for the saved language up to LANGUAGE_WAIT_MS: no English first, and no remount when the
 // file comes in time. A slower one (first visit on a slow link) still switches when it arrives.
 const LANGUAGE_WAIT_MS = 500;

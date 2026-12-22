@@ -110,6 +110,12 @@ open the [live app](https://fyfar.github.io/openosc-panel/) in the free **Bluefy
   traces fading on screen with persistence, as on the meter.
 - **Two reference traces:** freeze the trace on screen, or load a CSV you exported earlier, and
   compare it with the live signal.
+- **Live tests** (below the trace) on every capture the panel measures, a few a second:
+  - *References*: keep up to four traces, or load a scope CSV. Each has its own colour and name, keeps the volts/div it was
+    taken with and stays after a restart. The difference to one of them shows as a trace and as RMS deviation.
+  - *Trend*: one measurement over time with min, max, mean and σ, exported as CSV.
+  - *Limit test*: limits on measurements (min/max or nominal ± %) and a mask around a reference (± divisions), with
+    counters and the failing part marked. On a fail it can stop the scope, beep and save the capture as CSV.
 - **Export the full capture record**, not just what's on screen: as CSV, or as a PulseView (.sr)
   session that opens in PulseView and sigrok-cli as is. A PNG of the screen, with the readouts and
   cursor values, is one click too.
