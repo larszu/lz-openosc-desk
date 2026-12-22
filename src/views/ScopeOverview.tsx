@@ -1,7 +1,8 @@
 // The whole stopped record under the plot (io.scopeData.overview, WAV:ENV?): each channel's min/max envelope and a
 // box for the part on screen. Drag the box to pan, its edges to resize; a press outside it centres the view there.
 import { useRef } from 'react';
-import { fwHas, vdiv } from '../device';
+import { vdiv } from '../device';
+import { deviceOf, overviewShown } from './screens';
 import * as io from '../io';
 import type { Frame } from '../frame';
 import { useDev, type Channel } from '../store';
@@ -21,7 +22,7 @@ function shownBox(): Box | null {
 }
 
 export function ScopeOverview() {
-  const show = useDev((st) => st.scopeStatus.stat === 'STOP' && !st.xy && fwHas(st.idn?.fw, 'desktop'));
+  const show = useDev((st) => st.scopeStatus.stat === 'STOP' && !st.xy && overviewShown(deviceOf(st)));
   const ref = useRef<HTMLCanvasElement>(null), drag = useRef<Drag | null>(null);
   useOverviewDraw(ref, show);
   useFrameTick(); // the strip appears with the first overview

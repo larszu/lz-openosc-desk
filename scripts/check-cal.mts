@@ -6,7 +6,7 @@ import { cellKey, frameMean, gainBefore, parseCalGain, parseCalStat, refRange, s
 import { link } from '../src/io/core.ts';
 import { calCancel, calCheck, calProceed, calSave, closeCal, openCal, startGain, startZero } from '../src/io/index.ts';
 import { useDev } from '../src/store.ts';
-import { enc, fakeCal, fakePort, until } from './fake-device.mts';
+import { enc, fakeCal, fakePort, until, asMeter } from './fake-device.mts';
 
 // --- STAT? replies, as SCPI_DESKTOP.md gives them
 assert.deepEqual(parseCalStat('NONE,IDLE,NONE,0,0'), { kind: 'NONE', state: 'IDLE', result: 'NONE', percent: 0, run: 0, values: [] }, 'nothing since power-on');
@@ -77,7 +77,7 @@ const dev = fakePort((cmd) => {
   const a = cal.answer(cmd) ?? scopeAnswer(cmd);
   return stallMs && cmd === 'SYST:CAL:STAT?' && cal.c.state !== 'IDLE' && typeof a === 'string' ? { reply: a, after: stallMs } : a;
 });
-useDev.setState({ idn: { model: 'DS1052', serial: 'T', fw: '0.23.28' }, model: 'ZT703S', link: 'connected', mode: 'gen', lease: null });
+useDev.setState({ ...asMeter({ model: 'DS1052', serial: 'T', fw: '0.23.28' }, 'ZT703S'), link: 'connected', mode: 'gen', lease: null });
 await link.open(dev.port);
 const st = () => useDev.getState();
 const gain = (ch: 0 | 1, mv: number) => st().cal.gain[cellKey(ch, mv)] as (GainResult & { error?: string }) | undefined;

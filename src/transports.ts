@@ -40,6 +40,16 @@ export const choicesAt = (p: Place): LinkKind[] => {
   return links.includes('wifi') ? links : [...links, 'wifi'];
 };
 
+// A typed WebSocket address (`ws://host:port[/path]`), null when it isn't one. From an https page the browser
+// connects only to this computer (localhost, 127.0.0.1, [::1]); other hosts work from an http page.
+export function wsAddress(text: string, secure = false): string | null {
+  let u: URL;
+  try { u = new URL(text.trim()); } catch { return null; }
+  if (u.protocol !== 'ws:' || !u.port) return null;
+  return secure && !isLoopback(u.hostname) ? null : u.href;
+}
+const isLoopback = (host: string) => host === 'localhost' || host === '[::1]' || /^127\./.test(host);
+
 // The module serves the page and the socket on one host; `npm run dev` proxies /scpi to a module.
 export const wifiUrl = () => (DEV ? `ws://${location.host}/scpi` : `ws://${location.hostname}:5026/scpi`);
 
@@ -65,7 +75,7 @@ const WS_FRAME = 1024; // the module's input buffer: a larger frame closes the s
 const WS_OPEN_MS = 8000;
 
 // The page must be the module's own (or the dev proxy): any other Origin gets 403, a second client 409.
-export async function wsPipe(url: string): Promise<Transport> {
+export async function wsPipe(url: string, typed = false): Promise<Transport> {
   const ws = new WebSocket(url);
   ws.binaryType = 'arraybuffer';
   const box = inbox();
@@ -84,7 +94,7 @@ export async function wsPipe(url: string): Promise<Transport> {
       for (let i = 0; i < chunk.length; i += WS_FRAME) ws.send(chunk.slice(i, i + WS_FRAME));
     },
   });
-  return { kind: 'wifi', readable: box.readable, writable, close: () => { ws.close(); box.end(); } };
+  return { kind: 'wifi', local: typed && isLoopback(new URL(url).hostname), readable: box.readable, writable, close: () => { ws.close(); box.end(); } };
 }
 
 // A refused handshake (403, 409) only shows as a close: the browser hides the status. A sleeping or

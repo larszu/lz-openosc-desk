@@ -2,11 +2,11 @@
 // the difference and its RMS deviation, a mask built from the reference plus a tolerance, and limits
 // on measurements. Pure.
 
-export type Ref = { name: string; xinc: number; volts: Float32Array };
+export type RecordRef = { name: string; xinc: number; volts: Float32Array };
 
 // The reference at the live trace's sample times (nearest sample; outside the reference: NaN), so two
 // records of different length or rate still compare.
-export function alignRef(ref: Ref, n: number, xinc: number): Float32Array {
+export function alignRef(ref: RecordRef, n: number, xinc: number): Float32Array {
   const out = new Float32Array(n);
   for (let i = 0; i < n; i++) {
     const j = Math.round((i * xinc) / ref.xinc);
@@ -16,7 +16,7 @@ export function alignRef(ref: Ref, n: number, xinc: number): Float32Array {
 }
 
 // live − ref over the samples both have, and the RMS of that difference (null: no common samples).
-export function diffTrace(live: Float32Array, xinc: number, ref: Ref): { diff: Float32Array; rms: number | null } {
+export function diffTrace(live: Float32Array, xinc: number, ref: RecordRef): { diff: Float32Array; rms: number | null } {
   const r = alignRef(ref, live.length, xinc), diff = new Float32Array(live.length);
   let n = 0, sq = 0;
   for (let i = 0; i < live.length; i++) {
@@ -29,7 +29,7 @@ export function diffTrace(live: Float32Array, xinc: number, ref: Ref): { diff: F
 // A mask: the reference ± tol volts. fail: sample ranges outside it; stepping the live trace inside
 // the tolerance on both sides passes. Samples without a reference are skipped.
 type MaskResult = { pass: boolean; failed: number; compared: number; regions: [from: number, to: number][] };
-export function maskCheck(live: Float32Array, xinc: number, ref: Ref, tolV: number): MaskResult {
+export function maskCheck(live: Float32Array, xinc: number, ref: RecordRef, tolV: number): MaskResult {
   const r = alignRef(ref, live.length, xinc), regions: [number, number][] = [];
   let failed = 0, compared = 0, open = -1;
   for (let i = 0; i < live.length; i++) {

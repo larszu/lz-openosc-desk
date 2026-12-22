@@ -26,7 +26,7 @@ function RecordCount() {
 
 // Picking a value keeps the History menu open (a native popover closes only on Escape or a click outside).
 export function PersistSection() {
-  const v = useDev((st) => st.persist), roll = useDev((st) => isRolling(st.scope));
+  const v = useDev((st) => st.persist), roll = useDev((st) => isRolling(st.scope, st.caps.scope.rollTb));
   return (
     <div className="space-y-1.5 px-2 py-1.5">
       <div className="flex items-baseline justify-between">

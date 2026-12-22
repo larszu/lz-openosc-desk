@@ -3,7 +3,7 @@
 // The tables live in electron/games-library.json so that main (electron/games.cjs) checks every file it
 // copies against the same rules the view shows. Source: bve/OpenOSC-RetroGo README, retrogo-v0.3.0.
 import LIB from '../../electron/games-library.json' with { type: 'json' };
-import { fwAtLeast, type Model } from '../device';
+import { versionAtLeast, type Model } from '../caps';
 import type { Asset } from '../firmware/image';
 
 type Core = { id: string; systems: string; exts: string[] };
@@ -128,7 +128,7 @@ export function parseRetroGoTag(tag: string): { openosc: string; retrogo: string
 
 type Tagged = { source: RetroGoSource; tag: string };
 export type Build<R extends Tagged> = R & { openosc: string; retrogo: string };
-const newer = (a: string, b: string) => a !== b && fwAtLeast(a, b);
+const newer = (a: string, b: string) => a !== b && versionAtLeast(a, b);
 
 // Every build of both lists, newest OpenOSC first; on the same version bve's before the fork's.
 export function retroGoBuilds<R extends Tagged>(releases: R[]): Build<R>[] {

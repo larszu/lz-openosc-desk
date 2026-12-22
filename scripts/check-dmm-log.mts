@@ -4,27 +4,36 @@ import { assert, passed } from './assert.mts';
 import { sleep } from '../src/link.ts';
 import { link, runLoop, stopLoop } from '../src/io/core.ts';
 import { setMode } from '../src/io/index.ts'; // also: the store → SCPI subscription
-import { dmmRec, logMatches, setTrig, startDmmLog, stopDmmLog } from '../src/dmmlog.ts';
+import { dmmPreview, dmmRec, logMatches, setTrig, setTrigSound, startDmmLog, stopDmmLog } from '../src/dmmlog.ts';
 import { clearDmmData, dmmLoop } from '../src/io/dmm.ts';
-import { REC_MAX } from '../src/recording.ts';
+import { Recording, REC_MAX } from '../src/recording.ts';
 import { emptyStats } from '../src/stats.ts';
 import { NO_TRIG, useDev } from '../src/store.ts';
-import { dmmCsv, fakePort, freshDmm, IDN, lastValue, recValues, until } from './fake-device.mts';
+import { dmmCsv, fakePort, freshDmm, IDN, lastValue, recValues, until, asMeter } from './fake-device.mts';
 
-// A fake meter the test turns: function, ranges and reading. `seq` stands still while `held`.
+// A fake meter the test turns: function, ranges and reading. `seq` stands still while `held`. `buzzer`: the
+// Wireless Module's (scpi/common.cpp): played, refused -221 (no module, no buzzer, link off), or -113 before 0.23.19.
 function fakeMeter() {
-  const m = { id: 0, func: 'VOLT', ranges: '3,2.5,25,250', value: '1.5', status: 0, seq: 1000, held: false };
+  const m = { id: 0, func: 'VOLT', ranges: '3,2.5,25,250', value: '1.5', status: 0, seq: 1000, held: false, buzzer: 'plays' as 'plays' | 'none' | 'old', err: '' };
   const dev = fakePort((c) => {
     if (c === 'SYST:DMM:RES?') return `${m.id},${m.value},${m.status},NAN,0,1,1,0,0,${m.held ? m.seq : ++m.seq},0`;
+    if (c.startsWith('SYST:WIRE:BUZZ ')) { m.err = { plays: '', none: '-221,"Settings conflict"', old: '-113,"Undefined header"' }[m.buzzer]; return null; }
+    if (c === 'SYST:ERR?') { const e = m.err || '0,"No error"'; m.err = ''; return e; }
     const cfg: Record<string, string> = {
       'FUNC?': `"${m.func}"`, 'SYST:DMM:RANG:LIST?': m.ranges, 'AUTO?': '1', 'SYST:DMM:HOLD?': '0', 'SYST:DMM:REL?': '0',
-      'SYST:DMM:HOLD:MODE?': 'MAN', 'SYST:DMM:TEMP:CJUN?': 'NAN', 'SYST:DMM:TEMP:UNIT?': 'C', 'SYST:ERR?': '0,"No error"', '*IDN?': IDN, 'SYST:REM?': '0',
+      'SYST:DMM:HOLD:MODE?': 'MAN', 'SYST:DMM:TEMP:CJUN?': 'NAN', 'SYST:DMM:TEMP:UNIT?': 'C', '*IDN?': IDN, 'SYST:REM?': '0',
     };
     return cfg[c] ?? (c.includes('?') ? 'NAN' : null);
   });
   const VDC = { id: 0, func: 'VOLT', ranges: '3,2.5,25,250', value: '1.5', status: 0 };
   const RES = { id: 2, func: 'RES', ranges: '2,250,2500', value: '100', status: 0 };
-  return { m, dev, VDC, RES };
+  // At least one reading of this value has been through the loop.
+  const feed = async (value: string, status = 0) => {
+    Object.assign(m, { value, status });
+    const to = m.seq + 2;
+    await until(() => (useDev.getState().reading?.seq ?? 0) >= to, `reading ${value}`);
+  };
+  return { m, dev, VDC, RES, feed };
 }
 const dmmState = () => useDev.getState();
 const nulls = () => recValues().filter(Number.isNaN).length;
@@ -216,13 +225,7 @@ const nulls = () => recValues().filter(Number.isNaN).length;
 // --- the logging trigger: a start condition arms, a stop condition ends any run, Repeat re-arms only
 // after a reading outside the start condition, and everything that stops logging also disarms
 {
-  const { m, dev, VDC, RES } = fakeMeter();
-  // At least one reading of this value has been through the loop.
-  const feed = async (value: string, status = 0) => {
-    Object.assign(m, { value, status });
-    const to = m.seq + 2;
-    await until(() => (dmmState().reading?.seq ?? 0) >= to, `reading ${value}`);
-  };
+  const { m, dev, VDC, RES, feed } = fakeMeter();
   // The recording with repeated values folded: one entry per value per run, NaN between runs.
   const runs = () => recValues().filter((v, i, a) => i === 0 || !Object.is(v, a[i - 1]));
   const idle = async () => { stopDmmLog(); useDev.setState({ trig: NO_TRIG }); await clearDmmData(); };
@@ -249,8 +252,10 @@ const nulls = () => recValues().filter(Number.isNaN).length;
   await feed('0.2');
   await feed('NAN', 6);
   assert.deepEqual([...state(), dmmRec.length], [true, false, 0], 'a reading below the value and OL start nothing');
+  assert.ok(dmmPreview.valid >= 2 && dmmPreview.length > dmmPreview.valid, 'armed: the readings and the OL gap go to the preview');
   await feed('1.2');
   assert.deepEqual([...state(), dmmRec.v(0)], [false, true, 1.2], 'the crossing starts logging as its first reading');
+  assert.equal(dmmPreview.length, 0, 'the start ends the preview: its reading is recorded, not previewed');
   setTrig({ start: null });
   assert.ok(dmmState().trig.start, 'the start condition is locked while logging');
   stopDmmLog();
@@ -289,6 +294,7 @@ const nulls = () => recValues().filter(Number.isNaN).length;
   await feed('2.9');
   await feed('2.8');
   assert.deepEqual(state(), [true, false], 'Repeat re-arms but waits: still past the start value');
+  assert.deepEqual([dmmPreview.t(0) > dmmRec.t(dmmRec.length - 2), dmmPreview.v(dmmPreview.length - 1)], [true, 2.8], 'after a Repeat stop the preview follows the last lap');
   await feed('4.2');
   await feed('4.0');
   assert.deepEqual([dmmState().logging, runs()], [true, [3.5, 2.9, NaN, 4.0]], 'the next run starts after a reading outside');
@@ -307,6 +313,10 @@ const nulls = () => recValues().filter(Number.isNaN).length;
   startDmmLog();
   await clearDmmData();
   assert.deepEqual([...state(), dmmRec.length], [true, false, 0], 'Clear data keeps the trigger armed');
+  await feed('4.6');
+  assert.deepEqual([dmmPreview.valid > 0, dmmRec.length, dmmState().dstats.n], [true, 0, 0], 'a long wait is previewed, never recorded');
+  stopDmmLog();
+  assert.equal(dmmPreview.length, 0, 'Disarm ends the preview');
 
   useDev.setState({ savedOffer: { func: 'VDC', fahrenheit: false, valid: 10, last: 1, known: true } });
   stopDmmLog();
@@ -338,6 +348,130 @@ const nulls = () => recValues().filter(Number.isNaN).length;
   await stopLoop();
   await link.close();
   await idle();
+}
+
+// --- sessions and laps: Arm/Start to Stop/Disarm is one session, a Repeat stop ends only the lap, the CSV numbers
+// both; the trigger's Sound beeps on the meter only for trigger events, quietly when it has no buzzer
+{
+  const { m, dev, VDC, feed } = fakeMeter();
+  const buzzes = () => dev.written.filter((c) => c.startsWith('SYST:WIRE:BUZZ'));
+  const csvTail = () => [...new Set(dmmCsv().trim().split('\n').slice(1).map((r) => r.split(',').slice(-2).join(',')))];
+  useDev.setState({ reading: null, ...asMeter({ model: 'ZT703S', serial: 'T', fw: '0.23.31' }) });
+  await link.open(dev.port);
+  await freshDmm();
+  runLoop('dmm', dmmLoop);
+  Object.assign(m, VDC);
+  await feed('0.2');
+
+  setTrig({ start: { above: true, v: 1 }, stop: { above: false, v: 0.5 }, repeat: true });
+  setTrigSound(true);
+  const pressed = Date.now() / 1000;
+  startDmmLog();
+  assert.deepEqual([dmmRec.sessions.length, dmmRec.sessionLaps(), buzzes().length], [1, 0, 0], 'Arm opens a session with no lap and no beep');
+  for (const v of ['1.2', '0.4', '0.2', '1.5', '0.3']) await feed(v);
+  assert.deepEqual([dmmState().armed, dmmRec.sessions.length, dmmRec.sessionLaps()], [true, 1, 2], 'Repeat: two laps in one session, still armed');
+  assert.deepEqual(buzzes(), ['SYST:WIRE:BUZZ 1760,120', 'SYST:WIRE:BUZZ 330,120,0,80,330,120', 'SYST:WIRE:BUZZ 1760,120', 'SYST:WIRE:BUZZ 330,120,0,80,330,120'],
+    'High on each trigger start, Low on each trigger stop');
+  const t0 = dmmRec.sessions[0].t0;
+  assert.ok(t0 >= pressed - 0.05 && t0 <= pressed + 1, 'the session starts at the press, not at the first reading');
+  assert.equal(dmmRec.elapsed(t0 + 3600), 3600, 'armed between laps: Elapsed runs on');
+  const lap1 = dmmRec.t(1) - dmmRec.t(0); // 1.2 then 0.4 (repeated readings fold into the same lap)
+  assert.ok(dmmRec.longestLap(null) >= lap1 && dmmRec.longestLap(null) > 0, 'the longest lap is measured');
+  stopDmmLog();
+  const ended = dmmRec.elapsed(t0 + 10_000);
+  assert.ok(ended !== null && ended < 60 && dmmRec.elapsed(t0 + 20_000) === ended, 'Disarm ends the session: Elapsed stops');
+  assert.deepEqual(csvTail(), ['1,1', '1,2'], 'CSV: session 1, laps 1 and 2');
+
+  startDmmLog();
+  stopDmmLog();
+  assert.deepEqual([dmmRec.sessions.length, buzzes().length], [2, 4], 'an Arm and Disarm without a lap is a session of its own, silent');
+  setTrig({ start: null, stop: null });
+  await feed('0.7');
+  const manual = buzzes().length;
+  startDmmLog();
+  await feed('0.8');
+  stopDmmLog();
+  assert.deepEqual([dmmRec.sessions.length, buzzes().length], [2, manual], 'Continue drops the empty session; a manual start and stop never beep');
+  assert.deepEqual(csvTail(), ['1,1', '1,2', '2,1'], 'CSV: the continued session is session 2, no number skipped');
+
+  startDmmLog();
+  await feed('NAN', 6);
+  stopDmmLog();
+  assert.deepEqual([dmmRec.lapN, csvTail().length], [3, 3], 'a lap of only OL is not counted');
+
+  await feed('0.8');
+  startDmmLog();
+  await feed('0.9');
+  const t1 = dmmRec.sessions.at(-1)!.t0;
+  await clearDmmData();
+  await feed('0.9');
+  assert.deepEqual([dmmRec.sessions.length, dmmRec.sessionLaps(), dmmRec.sessions[0].t0 > t1], [1, 1, true], 'Clear while logging starts the session again');
+  stopDmmLog();
+
+  // No buzzer on the meter, then older firmware: the browser alone, no error, no toast.
+  await freshDmm();
+  setTrig({ start: { above: true, v: 1 } });
+  const errors = dmmState().errors;
+  m.buzzer = 'none';
+  startDmmLog();
+  await feed('1.2');
+  await until(() => buzzes().length > manual, 'the beep is sent');
+  await sleep(100);
+  assert.deepEqual([dmmState().errors, dmmState().error], [errors, null], '-221 is ignored: no error, no toast');
+  stopDmmLog();
+  useDev.setState({ ...asMeter({ model: 'ZT703S', serial: 'T', fw: '0.23.18' }) });
+  const sent = buzzes().length;
+  await feed('0.2');
+  startDmmLog();
+  await feed('1.3');
+  assert.deepEqual([dmmState().logging, buzzes().length], [true, sent], 'before 0.23.19 nothing is sent');
+
+  setTrigSound(false);
+  await stopLoop();
+  await link.close();
+  await freshDmm();
+  useDev.setState({ trig: NO_TRIG });
+}
+
+// --- a restore: saved laps and sessions come back with the last session closed; a copy saved without them is one
+// session of one lap. Many laps stay cheap: nothing a readout or a reading does scans them all.
+{
+  const copy = (r: Recording) => Array.from({ length: r.chunks.length }, (_, k) => r.chunk(k));
+  const r = new Recording();
+  r.beginSession(100);
+  r.startLap();
+  r.push(101, 1); r.push(105, 2); r.gap(106);
+  r.startLap();
+  r.push(110, 3); r.push(112, 4);
+  const back = new Recording();
+  back.load(copy(r));
+  back.restoreLaps(r.laps.slice(0, r.lapN), r.sessions);
+  assert.deepEqual([back.sessions.length, back.sessionLaps(), back.elapsed(1e9), back.longestLap(1e9)], [1, 2, 12, 4], 'restored: 2 laps, closed at the last reading, longest kept');
+  back.beginSession(200);
+  assert.equal(back.sessions.length, 2, 'and Continue adds session 2');
+
+  // Continue, then only OL until the crash: the saved copy ends with a session that has no lap yet.
+  const empty = new Recording();
+  empty.load(copy(r));
+  empty.restoreLaps(r.laps.slice(0, r.lapN), [...r.sessions, { t0: 300, lap: r.lapN, end: NaN }]);
+  assert.deepEqual([empty.sessions.length, empty.sessionLaps(), empty.elapsed(1e9)], [1, 2, 12], 'a trailing session without a lap is dropped on restore');
+
+  const old = new Recording();
+  old.load(copy(r));
+  old.restoreLaps(undefined, undefined);
+  assert.deepEqual([old.sessions.length, old.sessionLaps(), old.elapsed(1e9)], [1, 1, 11], 'a copy without laps: one session of one lap, first to last reading');
+  assert.ok(old.csvParts('DC Voltage', 'V').join('').trim().split('\n').slice(1).every((row) => row.endsWith(',1,1')), 'its CSV rows carry 1,1');
+
+  const many = new Recording(), laps = REC_MAX / 2;
+  let t = Date.now();
+  many.beginSession(0);
+  for (let i = 0; i < laps; i++) { many.startLap(); many.push(i, 1); many.push(i + 0.5, NaN); }
+  const fill = Date.now() - t;
+  t = Date.now();
+  for (let i = 0; i < 10_000; i++) many.longestLap(null) + many.sessionLaps() + (many.elapsed(0) ?? 0);
+  const reads = Date.now() - t;
+  assert.deepEqual([many.lapN, many.sessionLaps()], [laps, laps], `${laps} laps counted`);
+  assert.ok(fill < 5000 && reads < 200, `${laps} laps: filled in ${fill} ms, 10 000 readouts in ${reads} ms`);
 }
 
 passed('check-dmm-log');

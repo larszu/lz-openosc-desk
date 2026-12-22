@@ -61,7 +61,11 @@
     "check:i18n": "node --import ./scripts/ts-resolve.mjs scripts/check-i18n.mts",
     "check:transports": "node --import ./scripts/ts-resolve.mjs scripts/check-transports.mts",
     "build:bundle": "vite build --mode bundle && node scripts/bundle.mjs",
-    "prepare": "npm run mcp:build"
+    "prepare": "npm run mcp:build",
+    "check:screens": "node --import ./scripts/ts-resolve.mjs scripts/check-screens.mts",
+    "check:trace": "node --import ./scripts/ts-resolve.mjs scripts/check-trace.mts",
+    "check:caps": "node --import ./scripts/ts-resolve.mjs scripts/check-caps.mts",
+    "check:contract": "node --import ./scripts/ts-resolve.mjs scripts/check-contract.mts"
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.3.0",

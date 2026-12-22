@@ -3,16 +3,15 @@
 // nothing else talks to the meter meanwhile: a waveform read pending while a run holds the scope stalls the
 // meter's one-command queue.
 import { CAL_NONE, CAL_RESULTS, cellKey, frameMean, gainBefore, parseCalGain, parseCalStat, type CalRun, type CalStat, type CalView, type GainResult, type ZeroResult } from '../cal';
-import { fwHas, MODELS, oneInput, VDIV_MV } from '../device';
+import { qualTrig } from '../caps';
 import type { Frame } from '../frame';
 import { fmtVolt } from '../format';
 import { t } from '../i18n';
 import { sleep } from '../link';
-import { putScopeBack, readSaved, scopeRestore, seqAtLeast, untilRecord, type Saved } from './bode';
+import { putScopeBack, readSaved, scopeRestore, seqAtLeast, untilRecord, wait, type Saved } from './bode';
 import { ctl, errText, fail, get, link, num, on, set } from './core';
 import { fetchChannel, forgetWav } from './scope';
 
-const wait = () => (link.kind === 'usb' ? 3000 : 8000);
 const POLL_MS = 250;
 const READ_PTS = 4096; // samples a channel for a mean: a quick read over Bluetooth, noise still < 0.1 % of a span
 let remoteWas = false;
@@ -20,7 +19,7 @@ let saveRefused = false;
 let active: Promise<void> = Promise.resolve();
 let checkGo: ((go: boolean) => void) | null = null; // the after-check waits for the grounded tip (calCheck)
 const isOpen = () => get().lease === 'cal' && !link.closed;
-const chans = (): (0 | 1)[] => (oneInput(get().model) ? [0] : [0, 1]);
+const chans = (): (0 | 1)[] => (get().caps.channels === 1 ? [0] : [0, 1]);
 
 const patchCal = (p: Partial<CalView>) => set({ cal: { ...get().cal, ...p } });
 const patchRun = (p: Partial<CalRun>) => { const r = get().cal.run; if (r) patchCal({ run: { ...r, ...p } }); };
@@ -51,7 +50,7 @@ async function readStored(cells: Cell[], zero: boolean) {
 // batch: the zero in force and every range's stored gain.
 export async function calBegin() {
   set({ cal: CAL_NONE });
-  const cells = chans().flatMap((ch) => VDIV_MV.map((mv) => ({ ch, mv })));
+  const cells = chans().flatMap((ch) => get().caps.scope.vdivMv.map((mv) => ({ ch, mv })));
   const r = await link.texts(['SYST:REM?', ...storedQ(cells, true)], wait()).catch(() => null);
   if (r) applyStored(cells, true, r.slice(1));
   remoteWas = on(r?.[0] ?? '0');
@@ -120,13 +119,13 @@ async function freshFrames(list: (0 | 1)[]): Promise<Frame[] | null> {
 // trigger or 1 s/div would leave a read waiting), the way Bode reads, and everything put back after. `setup` gets
 // the device's own readback (probe, V/div). Null when the setup was refused or the link failed.
 async function onScope<T>(setup: (s: Saved) => string[], body: (s: Saved) => Promise<T>): Promise<T | null> {
-  const qual = fwHas(get().idn?.fw, 'qualTrig');
+  const qual = qualTrig(get().caps);
   let restore: string[] | null = null;
   try {
     const saved = await readSaved(qual);
     restore = scopeRestore(saved);
     forgetWav();
-    const depth = MODELS[get().model].depths[0] / 2;
+    const depth = get().caps.scope.depths[0] / 2;
     const cmds = [...(qual ? ['TRIG:MODE EDGE'] : []), ...chans().map((i) => `CHAN${i + 1}:DISP ON`), ...setup(saved),
       'ACQ:ROLL OFF', `ACQ:MDEP ${depth}`, 'TIM:SCAL 0.001', 'TIM:OFFS 0', 'TRIG:SWE AUTO', 'RUN'];
     return (await ctl(cmds, wait(), true)) ? null : await body(saved);

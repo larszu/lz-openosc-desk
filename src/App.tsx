@@ -3,18 +3,20 @@ import {
   Activity, AudioWaveform, Binary, Bot, Camera, Cpu, Gamepad2, Joystick, ChartSpline, Check, CircleCheckBig, Download, Gauge, Info, Loader2, Lock, LockOpen, LogOut,
   Bluetooth, FolderOpen, Heart, Languages, MoreVertical, Palette, RefreshCw, RotateCcw, Ruler, ShieldAlert, SquareTerminal, TriangleAlert, Usb, Wifi, X,
 } from 'lucide-react';
-import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { FW, fwHas, genSummary, workspaceBlocker, LINK_LABEL, MODELS, NO_BODE, reconnectMs, shownWorkspace, signalQuality, signalText, signalWarning, SWITCH_MS, WORKSPACES, type LinkKind, type Mode, type Workspace } from './device';
+import { genSummary, LINK_LABEL, reconnectMs, shownWorkspace, signalQuality, signalText, signalWarning, SWITCH_MS, WORKSPACES, type LinkKind, type Mode, type Workspace } from './device';
+import { connectTexts, msgText } from './caps';
 import * as io from './io';
-import { choicesAt, here, linksAt, onModule } from './transports';
+import { choicesAt, here, linksAt, onModule, wsAddress } from './transports';
 import { language, LANGUAGES, N_, setLanguage, t } from './i18n';
-import { setWorkspace, THEMES, unsavedData, useDev } from './store';
+import { set, setWorkspace, THEMES, unsavedData, useDev, type State } from './store';
+import { boardLabel, cmdOff, modeTabOff, calOff, deviceOf, installOff, firmwareLabel, useDevice, workspaceOff } from './views/screens';
 import { setTheme } from './theme';
-import { Btn, Menu, MenuItem, Modal, Seg } from './ui';
+import { Btn, Catch, Menu, MenuItem, Modal, Seg, Toggle } from './ui';
 import { CalDialog } from './views/ScopeCal';
 import version from '../VERSION?raw';
-import { Dmm } from './views/Dmm';
+import { Dmm, READOUT_FONT } from './views/Dmm';
 import { DmmTest } from './views/DmmTest';
 import { Scope } from './views/Scope';
 import { ScopeDecoder } from './views/ScopeDecode';
@@ -66,7 +68,16 @@ const WORKSPACE_UI: Record<Workspace, { body: () => React.ReactNode; icon?: Reac
 
 // A workspace this meter can't open (AWG on a ZT702S) is never shown, even when it was saved.
 const useShownWorkspace = () => useDev((s) =>
-  shownWorkspace<Workspace>(WORKSPACES[s.mode].filter((w) => !workspaceBlocker(w.id, s.model, s.idn?.fw)), s.workspace[s.mode]));
+  shownWorkspace<Workspace>(WORKSPACES[s.mode].filter((w) => !workspaceOff(deviceOf(s), w.id)), s.workspace[s.mode]));
+
+// A render error in one view (an odd device reply) leaves the header, the other views and the link running.
+const viewStopped = (error: Error, reset: () => void) => (
+  <div className="mx-auto max-w-lg space-y-3 rounded-lg border border-danger/50 bg-panel p-5 text-sm">
+    <p>{t('This view stopped. The connection and the other views still work.')}</p>
+    <pre className="overflow-auto rounded bg-canvas p-2 font-mono text-xs text-danger">{error.message}</pre>
+    <Btn onClick={reset}>{t('Try again')}</Btn>
+  </div>
+);
 
 export function App() {
   const link = useDev((s) => s.link);
@@ -83,7 +94,7 @@ export function App() {
 
 function Live() {
   const link = useDev((s) => s.link);
-  const Body = WORKSPACE_UI[useShownWorkspace()].body;
+  const ws = useShownWorkspace(), Body = WORKSPACE_UI[ws].body;
   const shot = useDev((s) => s.shot);
   const lease = useDev((s) => s.lease);
   const consoleOpen = useDev((s) => s.console);
@@ -97,7 +108,7 @@ function Live() {
         <div className="flex min-w-0 flex-1 flex-col">
           <WorkspaceRow />
           <main className="relative min-h-0 flex-1 overflow-auto p-4 [container:main/size]">
-            <Body />
+            <Catch key={ws} fallback={viewStopped}><Body /></Catch>
             {(link === 'switching' || link === 'reconnecting') && <SwitchingOverlay reconnecting={link === 'reconnecting'} />}
           </main>
         </div>
@@ -113,15 +124,54 @@ function Live() {
   );
 }
 
+// One header row where it can be: data-fit1…6 on the header shorten its items in this order, as few as fit.
+// 1 device details (the status bar has them), 2 app name, 3 Keys label, 4 GEN settings, 5 tab names,
+// 6 "Not isolated" text. Each item hides its part with `group-data-[fitN]/hdr:hidden`.
+const FIT_STEPS = 6;
+// One row: every item overlaps every other vertically. Open menus (popovers, in the top layer) don't count.
+function oneRow(h: HTMLElement) {
+  const rects = [...h.children]
+    .flatMap((c) => (c instanceof HTMLElement && c.dataset.fitGroup !== undefined ? [...c.children] : [c]))
+    .filter((c) => !c.matches('[popover]')).map((c) => c.getBoundingClientRect()).filter((r) => r.height > 0);
+  return Math.max(...rects.map((r) => r.top)) < Math.min(...rects.map((r) => r.bottom));
+}
+
+function useHeaderFit(ref: RefObject<HTMLElement | null>) {
+  useLayoutEffect(() => {
+    const h = ref.current;
+    if (!h) return;
+    const fit = () => {
+      let k = 0;
+      for (; ; k++) {
+        for (let i = 1; i <= FIT_STEPS; i++) h.toggleAttribute(`data-fit${i}`, i <= k);
+        if (k === FIT_STEPS || oneRow(h)) break;
+      }
+    };
+    fit();
+    // Width and late fonts resize the header; a badge or text coming or going (REC, GEN, link, language) changes its
+    // subtree, even when one row keeps its size. Fitting only sets the header's own attributes, which neither
+    // observer watches, and re-fitting to the same level keeps the size, so both settle.
+    const ro = new ResizeObserver(fit), mo = new MutationObserver(fit);
+    ro.observe(h);
+    mo.observe(h, { subtree: true, childList: true, characterData: true });
+    return () => { ro.disconnect(); mo.disconnect(); };
+  }, [ref]);
+}
+
 function Header() {
   const { mode, remote, set, console: con, panel } = useDev(useShallow((s) => ({ mode: s.mode, remote: s.remote, set: s.set, console: s.console, panel: s.panel })));
   const gen = useDev((s) => s.gen);
+  const genBusy = useDev(linkBusy);
+  const ref = useRef<HTMLElement>(null);
+  useHeaderFit(ref);
+  const keys = remote ? t('Keys locked') : t('Keys unlocked');
+  const dev = useDevice(), remOff = cmdOff(dev, 'SYST:REM'), shotOff = cmdOff(dev, 'DISP:DATA?');
 
   return (
-    <header className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-border bg-panel px-4 py-2">
-      <div className="flex items-center gap-2 font-semibold">
+    <header ref={ref} className="group/hdr flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-border bg-panel px-4 py-2">
+      <div className="flex items-center gap-2 font-semibold" title="OpenOSC Panel">
         <Activity size={18} className="text-accent" />
-        <span>OpenOSC Panel</span>
+        <span className="group-data-[fit2]/hdr:hidden">OpenOSC Panel</span>
       </div>
 
       <ModeTabs />
@@ -130,22 +180,23 @@ function Header() {
       <AgentBadge />
 
       {gen.out && mode !== 'gen' && (
-        <button onClick={() => void io.setMode('gen')} className="flex items-center gap-1.5 rounded border border-success/40 px-2 py-0.5 font-mono text-xs text-success" title={t('Generator output is on')}>
+        <button onClick={() => void io.setMode('gen')} disabled={!!genBusy} className="flex items-center gap-1.5 rounded border border-success/40 px-2 py-0.5 font-mono text-xs text-success disabled:opacity-50" title={genBusy ?? `${t('Generator output is on')}: ${genSummary(gen)}`}>
           <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-success" />
-          GEN {genSummary(gen)}
+          GEN<span className="group-data-[fit4]/hdr:hidden"> {genSummary(gen)}</span>
         </button>
       )}
 
-      <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+      <div data-fit-group className="ml-auto flex flex-wrap items-center justify-end gap-2">
         <span className="flex items-center gap-1.5 rounded border border-amber/40 px-2 py-0.5 text-xs font-medium text-amber" title={t('USB ground is tied to probe ground. Never measure mains while tethered.')}>
-          <ShieldAlert size={13} /> <span className="whitespace-nowrap max-sm:hidden">{t('Not isolated')}</span>
+          <ShieldAlert size={13} /> <span className="whitespace-nowrap group-data-[fit6]/hdr:hidden">{t('Not isolated')}</span>
         </span>
         <LinkStatus />
-        <Btn active={remote} tone={remote ? 'amber' : 'neutral'} onClick={() => void io.setRemote(!remote)} title={t('SYST:REM — lock the device keys')}>
-          {remote ? <Lock size={13} /> : <LockOpen size={13} />} {remote ? t('Remote') : t('Local')}
+        <DevShows />
+        <Btn active={remote} tone={remote ? 'amber' : 'neutral'} disabled={!!remOff} onClick={() => void io.setRemote(!remote)} title={remOff ?? `${keys} · ${t('SYST:REM — lock the device keys')}`}>
+          {remote ? <Lock size={13} /> : <LockOpen size={13} />}<span className="group-data-[fit3]/hdr:hidden">{keys}</span>
         </Btn>
-        <Btn onClick={() => set({ shot: true })} title={t('Device screenshot (DISP:DATA?)')}><Camera size={14} /></Btn>
-        <Btn active={panel} onClick={() => set({ panel: !panel })} title="Remote panel (SYST:KEY, DISP:DATA?)"><Gamepad2 size={14} /></Btn>
+        <Btn onClick={() => set({ shot: true })} disabled={!!shotOff} title={shotOff ?? t('Device screenshot (DISP:DATA?)')}><Camera size={14} /></Btn>
+        <Btn active={panel} onClick={() => set({ panel: !panel })} disabled={!!shotOff && !panel} title={shotOff ?? 'Remote panel (SYST:KEY, DISP:DATA?)'}><Gamepad2 size={14} /></Btn>
         <Btn active={con} onClick={() => set({ console: !con })} title={t('SCPI console')}><SquareTerminal size={14} /></Btn>
         <LanguagePicker />
         <ThemePicker />
@@ -155,18 +206,23 @@ function Header() {
   );
 }
 
+// While the link is switching or reconnecting setMode ignores a click: say why instead.
+const linkBusy = (s: State) => (s.link === 'reconnecting' ? t('Device link lost, reconnecting…') : s.link === 'switching' ? t('Switching instrument profile…') : null);
+
 function ModeTabs() {
-  const { mode, model, lease } = useDev(useShallow((s) => ({ mode: s.mode, model: s.model, lease: s.lease })));
+  const { mode, lease } = useDev(useShallow((s) => ({ mode: s.mode, lease: s.lease })));
+  const busy = useDev(linkBusy);
+  const dev = useDevice();
   return (
     <nav className="flex rounded-lg border border-border bg-canvas p-0.5" aria-label={t('Instrument')}>
       {TABS.map((tab) => {
-        const none = tab.id === 'bode' && !MODELS[model].bode;
+        const none = busy ?? modeTabOff(dev, tab.id);
         return (
           <button
             key={tab.id}
             onClick={() => void io.setMode(tab.id)}
-            disabled={lease !== null || none}
-            title={none ? NO_BODE : undefined}
+            disabled={lease !== null || !!none}
+            title={none ?? t(tab.label)}
             aria-current={mode === tab.id}
             aria-label={t(tab.label)}
             className={clsx(
@@ -175,7 +231,7 @@ function ModeTabs() {
             )}
           >
             {tab.icon}
-            <span className="max-sm:hidden">{t(tab.label)}</span>
+            <span className="group-data-[fit5]/hdr:hidden">{t(tab.label)}</span>
           </button>
         );
       })}
@@ -183,32 +239,41 @@ function ModeTabs() {
   );
 }
 
+// A MODE=1 device showing neither instrument (its own generator screen): said, not undone.
+function DevShows() {
+  const word = useDev((s) => s.devShows);
+  if (!word) return null;
+  return <span className="rounded border border-amber/40 px-2 py-0.5 text-xs text-amber" title={t('Open Scope or Multimeter here to switch it back')}>{t('Device shows {mode}', { mode: word })}</span>;
+}
+
 function LinkStatus() {
-  const { link, idn, model, profile } = useDev(useShallow((s) => ({
-    link: s.link, idn: s.idn, model: s.model, profile: s.par ? t('{profile} · parallel', { profile: s.profile }) : s.profile,
+  const dev = useDevice();
+  const { link, idn, profile } = useDev(useShallow((s) => ({
+    link: s.link, idn: s.idn, profile: s.par ? t('{profile} · parallel', { profile: s.profile }) : s.profile,
   })));
   const up = link === 'connected';
   return (
     <span className="flex items-center gap-1.5 text-xs">
       <span className={clsx('h-2 w-2 rounded-full', up ? 'bg-success' : 'animate-pulse bg-amber')} />
       <span className={up ? 'text-success' : 'text-amber'}>{up ? t('Connected') : t('Re-enumerating…')}</span>
-      <span className="text-muted max-md:hidden" title={idn ? t('Serial {serial}', { serial: idn.serial }) : undefined}>{model} · OpenOSC {idn?.fw ?? '?'} · {profile}</span>
+      <span className="text-muted group-data-[fit1]/hdr:hidden" title={idn ? t('Serial {serial}', { serial: idn.serial }) : undefined}>{boardLabel(dev)} · {firmwareLabel(dev)} · {profile}</span>
     </span>
   );
 }
 
 function MoreMenu() {
-  const fw = useDev((s) => s.idn?.fw), lease = useDev((s) => s.lease), mode = useDev((s) => s.mode);
+  const dev = useDevice(), lease = useDev((s) => s.lease), mode = useDev((s) => s.mode);
   const agentAvailable = useAgent((s) => s.available);
+  const cal = calOff(dev), install = installOff(dev);
   return (
     <Menu id="more-menu" trigger={<MoreVertical size={14} />} title={t('More')} className="w-60 text-sm">
       <MenuItem onClick={() => void io.deviceInfo()}><Info size={14} /> {t('Device info & diagnostics')}</MenuItem>
       {agentAvailable && <MenuItem onClick={() => useAgent.setState((s) => ({ open: !s.open }))}><Bot size={14} /> Agent access (MCP)</MenuItem>}
-      <MenuItem disabled={lease !== null} onClick={() => useDev.getState().set({ fwUpdate: true })}><Cpu size={14} /> Update firmware…</MenuItem>
-      <MenuItem disabled={lease !== null} onClick={() => void io.rebootToRecovery()}><RotateCcw size={14} /> Reboot to Recovery (files)</MenuItem>
-      <MenuItem onClick={() => useDev.getState().set({ games: true })}><Joystick size={14} /> Games (Retro-Go)…</MenuItem>
-      {mode === 'scope' && (!fwHas(fw, 'cal')
-        ? <MenuItem disabled><Ruler size={14} /> {t('Scope calibration: needs firmware {fw}', { fw: FW.cal })}</MenuItem>
+      <MenuItem disabled={lease !== null || !!install} title={install ?? undefined} onClick={() => set({ fwUpdate: true })}><Cpu size={14} /> Update firmware…</MenuItem>
+      <MenuItem disabled={lease !== null || !!install} title={install ?? undefined} onClick={() => void io.rebootToRecovery()}><RotateCcw size={14} /> Reboot to Recovery (files)</MenuItem>
+      <MenuItem disabled={!!install} title={install ?? undefined} onClick={() => set({ games: true })}><Joystick size={14} /> Games (Retro-Go)…</MenuItem>
+      {mode === 'scope' && (cal
+        ? <MenuItem disabled><Ruler size={14} /> {cal}</MenuItem>
         : <MenuItem disabled={lease !== null} onClick={() => void io.openCal()}><Ruler size={14} /> {t('Scope calibration')}</MenuItem>)}
       <MenuItem danger onClick={() => void io.disconnect()}><LogOut size={14} /> {t('Disconnect')}</MenuItem>
     </Menu>
@@ -220,7 +285,7 @@ function WorkspaceRow() {
   const mode = useDev((s) => s.mode);
   const shown = useShownWorkspace();
   const locked = useDev((s) => s.lease !== null || s.link !== 'connected');
-  const model = useDev((s) => s.model), fw = useDev((s) => s.idn?.fw);
+  const dev = useDevice();
   const list: readonly { id: Workspace; label: string }[] = WORKSPACES[mode];
   if (list.length < 2) return null;
   return (
@@ -229,8 +294,8 @@ function WorkspaceRow() {
         <button
           key={w.id}
           onClick={() => setWorkspace(mode, w.id)}
-          disabled={locked || !!workspaceBlocker(w.id, model, fw)}
-          title={workspaceBlocker(w.id, model, fw) ?? undefined}
+          disabled={locked || !!workspaceOff(dev, w.id)}
+          title={workspaceOff(dev, w.id) ?? undefined}
           aria-current={shown === w.id}
           className={clsx(
             '-mb-px flex items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-1.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40',
@@ -245,8 +310,11 @@ function WorkspaceRow() {
   );
 }
 
+// Themes, then the DMM readout font: one header button for the look.
 function ThemePicker() {
   const choice = useDev((s) => s.themeChoice);
+  const font = useDev((s) => s.dmmFont);
+  const fonts = [{ id: 'MONO', label: t('Mono, bold') }, { id: 'SANS', label: t('Sans, medium') }] as const;
   const items = [{ id: 'system', label: t('System'), kind: t('auto') } as const, ...THEMES.map((theme) => ({ ...theme, label: t(theme.label), kind: t(theme.kind) }))];
   return (
     <Menu id="theme-menu" trigger={<Palette size={14} />} title={t('Theme')} className="w-56 text-sm">
@@ -256,6 +324,14 @@ function ThemePicker() {
           <span className="flex-1">{item.label}</span>
           <span className="text-[11px] text-muted">{item.kind}</span>
           <Check size={14} className={item.id === choice ? 'text-accent' : 'invisible'} />
+        </MenuItem>
+      ))}
+      <div role="separator" className="my-1 border-t border-border" />
+      <div className="px-2 py-1 text-[11px] text-muted">{t('DMM readout font')}</div>
+      {fonts.map((item) => (
+        <MenuItem key={item.id} keepOpen onClick={() => set({ dmmFont: item.id })} pressed={item.id === font}>
+          <span className={clsx('flex-1', READOUT_FONT[item.id])}>{item.label}</span>
+          <Check size={14} className={item.id === font ? 'text-accent' : 'invisible'} />
         </MenuItem>
       ))}
     </Menu>
@@ -325,16 +401,19 @@ const SIGNAL_TONE = { Good: 'text-success', Fair: 'text-muted', Weak: 'text-ambe
 function StatusBar() {
   const stats = useDev((s) => s.stats);
   const idn = useDev((s) => s.idn);
-  const model = useDev((s) => s.model);
+  const dev = useDevice();
   const via = useDev((s) => s.via);
   const dbm = useDev((s) => s.signal.dbm);
+  const profile = useDev((s) => (s.par ? t('{profile} · parallel', { profile: s.profile }) : s.profile));
+  const details = `${idn ? `${boardLabel(dev)} ${idn.serial.slice(-8)} · ${firmwareLabel(dev)} · ${profile} · ` : ''}${t('panel v{version}', { version: version.trim() })}`;
+  // One line: the stats and the device details (full text on hover) truncate; signal and Support stay whole.
   return (
-    <footer className="flex items-center justify-between border-t border-border bg-panel px-4 py-1 font-mono text-[11px] text-muted">
-      <span>{stats || LINK_LABEL[via]}</span>
+    <footer className="flex items-center justify-between gap-3 whitespace-nowrap border-t border-border bg-panel px-4 py-1 font-mono text-[11px] text-muted">
+      <span className="min-w-0 truncate">{stats || LINK_LABEL[via]}</span>
       <span className="flex items-center gap-3">
-        {via !== 'usb' && dbm !== null && <span className={SIGNAL_TONE[signalQuality(dbm)]} title={t('{link} signal at the Wireless Module', { link: LINK_LABEL[via] })}>{LINK_LABEL[via]} {signalText(dbm)}</span>}
-        <span className="max-sm:hidden">{idn ? `${model} ${idn.serial.slice(-8)}` : ''} · {t('panel v{version}', { version: version.trim() })}</span>
-        <a href="https://github.com/Fyfar/openosc-panel#support" target="_blank" rel="noopener noreferrer" className="flex items-center gap-1 hover:text-fg">
+        {via !== 'usb' && dbm !== null && <span className={clsx('shrink-0', SIGNAL_TONE[signalQuality(dbm)])} title={t('{link} signal at the Wireless Module', { link: LINK_LABEL[via] })}>{LINK_LABEL[via]} {signalText(dbm)}</span>}
+        <span className="min-w-0 truncate max-sm:hidden" title={details}>{details}</span>
+        <a href="https://github.com/Fyfar/openosc-panel#support" target="_blank" rel="noopener noreferrer" className="flex shrink-0 items-center gap-1 hover:text-fg">
           <Heart size={11} /> {t('Support')}
         </a>
       </span>
@@ -452,7 +531,9 @@ function ConnectScreen() {
   const links = linksAt(place);
   const choices = choicesAt(place);
   const [kind, setKind] = useState<LinkKind | undefined>(choices[0]);
-  const away = kind === 'wifi' && !links.includes('wifi'); // Wi-Fi only from the module's page
+  const wsAddr = useDev((s) => s.wsAddr);
+  // Wi-Fi only from the module's page, or at a typed address (another firmware's simulator or device)
+  const away = kind === 'wifi' && !links.includes('wifi') && !wsAddr;
   const Icon = kind && LINK_ICON[kind];
   return (
     <div className="flex min-h-dvh items-center justify-center p-4">
@@ -462,7 +543,7 @@ function ConnectScreen() {
           <div className="-my-0.5 ml-auto flex"><LanguagePicker /><ThemePicker /></div>
         </div>
         <div className="rounded-lg border border-border bg-panel p-5">
-          <h1 className="text-xl font-semibold">{t('Connect your ZT702S, ZT703S or ZT706S')}</h1>
+          <h1 className="text-xl font-semibold">{msgText(connectTexts.title)}</h1>
           <p className="mt-1 text-sm text-muted">{t('Multimeter, oscilloscope, generator and Bode analysis in the browser. No drivers.')}</p>
           {choices.length > 1 && kind && (
             <Seg
@@ -476,6 +557,7 @@ function ConnectScreen() {
             />
           )}
           {kind && <Checklist kind={kind} away={away} />}
+          {kind && <OtherDevices kind={kind} secure={place.secure} />}
           {kind === 'usb' && (
             <div className="mt-4 flex gap-3 rounded-md border border-amber/40 bg-amber/10 p-3 text-sm text-amber">
               <ShieldAlert size={18} className="shrink-0" />
@@ -507,6 +589,30 @@ function ConnectScreen() {
   );
 }
 
+// Firmware other than OpenOSC (COMMANDS.md): its serial port has another USB ID, its socket another address.
+function OtherDevices({ kind, secure }: { kind: LinkKind; secure: boolean }) {
+  const allPorts = useDev((s) => s.allPorts), wsAddr = useDev((s) => s.wsAddr);
+  const [text, setText] = useState(wsAddr);
+  const bad = text.trim() !== '' && !wsAddress(text, secure);
+  if (kind === 'usb') return <div className="mt-3"><Toggle label={t('Show all serial ports (other firmware)')} on={allPorts} onChange={(v) => set({ allPorts: v })} /></div>;
+  if (kind !== 'wifi') return null;
+  return (
+    <label className="mt-3 block space-y-1 text-xs">
+      <span className="text-muted">{t('Other address (other firmware), e.g. ws://localhost:5026')}</span>
+      <input
+        value={text}
+        placeholder="ws://host:port"
+        onChange={(e) => {
+          setText(e.target.value);
+          set({ wsAddr: wsAddress(e.target.value, secure) ?? '' }); // a half-typed address is no address
+        }}
+        className={clsx('w-full rounded-md border bg-canvas px-2 py-1.5 font-mono text-sm', bad ? 'border-danger' : 'border-border')}
+      />
+      {bad && <span className="text-danger">{secure ? t('From this page only an address on this computer works (ws://localhost:port).') : t('Not a ws://host:port address.')}</span>}
+    </label>
+  );
+}
+
 function Checklist({ kind, away }: { kind: LinkKind; away: boolean }) {
   const items = kind === 'usb'
     ? [rich(t('USB enabled: {path}'), { path: <span className="text-muted">{t('Settings → Files & USB')}</span> }), t('Performance profile 200/100 (USB is off in faster profiles)')]
@@ -516,7 +622,7 @@ function Checklist({ kind, away }: { kind: LinkKind; away: boolean }) {
       : [rich(t('Wireless Module with <b>Bluetooth LE</b> on: {path}'), { path: <span className="text-muted">{t('Settings → Wireless Module')}</span> }), t('Pair with the PIN the meter shows')];
   return (
     <ul className="mt-4 space-y-2 text-sm">
-      {[t('OpenOSC firmware {fw} or newer', { fw: FW.min }), ...items].map((item, i) => (
+      {[msgText(connectTexts.firmware)!, ...items].map((item, i) => (
         <li key={i} className="flex gap-2"><span className="text-success">✓</span> <span>{item}</span></li>
       ))}
     </ul>
@@ -573,12 +679,15 @@ function ScreenshotDialog() {
   const [url, setUrl] = useState<string | null>(null);
   const [ms, setMs] = useState(0);
   const [size, setSize] = useState('');
+  const [busy, setBusy] = useState(false); // DISP:DATA? takes 2-3 s: no second request while one is out
   const img = useRef<HTMLImageElement>(null);
   const open = useRef(true); // closed while DISP:DATA? was out: no blob URL that no cleanup would revoke
   const take = async () => {
+    setBusy(true);
     const start = performance.now();
     const blob = await io.screenshot();
     if (!open.current) return;
+    setBusy(false);
     setMs(Math.round(performance.now() - start));
     setUrl(blob ? URL.createObjectURL(blob) : null);
   };
@@ -589,12 +698,12 @@ function ScreenshotDialog() {
   }, []);
   useEffect(() => () => { if (url) URL.revokeObjectURL(url); }, [url]); // the BMP leaves with the dialog
   const close = () => useDev.getState().set({ shot: false });
-  const model = useDev((s) => s.model);
+  const dev = useDevice();
   const save = () => {
     const im = img.current!, c = document.createElement('canvas');
     c.width = im.naturalWidth; c.height = im.naturalHeight;
     c.getContext('2d')!.drawImage(im, 0, 0);
-    c.toBlob((b) => b && io.download(`${model.toLowerCase()}-${Date.now()}.png`, b), 'image/png');
+    c.toBlob((b) => b && io.download(`${boardLabel(dev).toLowerCase()}-${Date.now()}.png`, b), 'image/png');
   };
   return (
     <Modal onClose={close} labelledBy="shot-title" className="border-border p-4">
@@ -607,25 +716,25 @@ function ScreenshotDialog() {
         {url ? <img ref={img} src={url} alt={t('Device screen')} onLoad={(e) => setSize(`· ${e.currentTarget.naturalWidth}×${e.currentTarget.naturalHeight}`)} className="h-full w-full object-contain [image-rendering:pixelated]" /> : <Loader2 className="animate-spin text-muted" />}
       </div>
       <div className="mt-3 flex justify-end gap-2">
-        <Btn onClick={() => void take()}><RotateCcw size={13} /> {t('Retake')}</Btn>
+        <Btn onClick={() => void take()} disabled={busy}>{busy ? <Loader2 size={13} className="animate-spin" /> : <RotateCcw size={13} />} {t('Retake')}</Btn>
         <Btn tone="accent" onClick={save} disabled={!url}><Download size={13} /> {t('Save PNG')}</Btn>
       </div>
     </Modal>
   );
 }
 
-// Firmware below FW.min or unreadable: an explicit choice, no Escape or outside-click close.
+// Firmware the adapter asks about (caps.firmwareAsk): an explicit choice, no Escape or outside-click close.
 function FwDialog() {
-  const fw = useDev((s) => s.fwWarn);
-  if (fw === null) return null;
+  const ask = useDev((s) => (s.fwWarn ? s.caps.firmwareAsk : null));
+  if (!ask) return null;
   return (
     <Modal alert labelledBy="fw-title" className="w-md border-amber/40 p-5">
       <h2 id="fw-title" className="flex items-center gap-2 text-sm font-semibold text-amber">
         <ShieldAlert size={18} className="shrink-0" />
-        {fw ? t('OpenOSC {fw} is older than this panel supports', { fw }) : t('Could not read the firmware version')}
+        {msgText(ask.title)}
       </h2>
       <p className="mt-3 text-sm">
-        {t('This panel needs OpenOSC {fw} or newer. Some features may not work at all, or the whole panel may misbehave. Features that need a newer firmware stay off.', { fw: FW.min })}
+        {msgText(ask.body)}
       </p>
       <p className="mt-2 text-sm text-muted">{t("Update the meter's firmware for reliable use.")}</p>
       <div className="mt-4 flex justify-end gap-2">

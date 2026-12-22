@@ -1,7 +1,7 @@
 // The meter's protocol decoder without SCPI traffic: its setup fields and protocols (DEC:*, from FW.v022), the
 // result and event types io/decoder.ts reads into the store, and how the events table shows and filters them.
 import { N_, t } from './i18n';
-import { fwHas, ONE_INPUT, oneInput, type Model } from './device';
+import type { Caps } from './caps';
 
 // The meter's decoder (io/decoder.ts readDecoder): `on` its DEC:STAT?, `res` its DEC:RES? (null: no result),
 // `table` the events of the last revision downloaded, `offAtMeter` the meter switched it off while shown.
@@ -68,37 +68,37 @@ export const DEC_DEFAULTS = Object.fromEntries(Object.entries(DEC_FIELDS).map(([
 
 // `lines`: the single-ended inputs it decodes, whose thresholds (DEC:THR:CHANn) apply: its source, both
 // channels, or a source that may be differential (CH1 − CH2 uses the protocol's own threshold). RS-232 has its own.
-// `newer`: a label from a later firmware level on (IR gained RC-5/RC-6).
-type DecProtocol = { id: string; label: string; fw: 'v022' | 'v023' | 'rcDec'; newer?: ['rcDec', string]; lines: 'src' | 'both' | 'rs485' | 'can' | 'none'; fields: readonly DecKey[]; labels?: Partial<Record<DecKey, string>> };
+// `rcLabel`: the label where the device decodes RC-5/RC-6 too (`irRc`).
+type DecProtocol = { id: string; label: string; rcLabel?: string; lines: 'src' | 'both' | 'rs485' | 'can' | 'none'; fields: readonly DecKey[]; labels?: Partial<Record<DecKey, string>> };
 const SERIAL: DecKey[] = ['baud', 'bits', 'par', 'stop', 'order'];
 const RS485: DecKey[] = ['rs485Src', 'rs485Pol', 'rs485Thr'];
 // ponytail: LIN's per-ID frame length (DEC:LIN:LENG, 64 IDs, default unknown) is left to the meter's menu.
 export const DEC_PROTOCOLS: readonly DecProtocol[] = [
-  { id: 'UART', label: 'UART', fw: 'v022', lines: 'src', fields: ['src', ...SERIAL, 'pol'] },
-  { id: 'I2C', label: 'I²C', fw: 'v022', lines: 'both', fields: ['i2cSda'] },
-  { id: 'SPI', label: 'SPI', fw: 'v022', lines: 'both', fields: ['spiSclk', 'spiMode', 'spiBits', 'spiOrder', 'spiWord', 'spiPause', 'spiPoint'] },
-  { id: 'LIN', label: 'LIN', fw: 'v022', lines: 'src', fields: ['src', 'linBaud', 'linChk'] },
-  { id: 'CAN', label: N_('CAN / CAN FD'), fw: 'v022', lines: 'can', fields: ['canSrc', 'canRate', 'canSamp', 'fdRate', 'fdSamp', 'canThr'] }, // CANFD is an alias: never sent
-  { id: 'RS232', label: 'RS-232', fw: 'v022', lines: 'none', fields: ['src', ...SERIAL, 'rs232Thr'] },
-  { id: 'RS485', label: 'RS-485 / 422', fw: 'v022', lines: 'rs485', fields: [...RS485, ...SERIAL] },
-  { id: 'DMX512', label: 'DMX512', fw: 'v022', lines: 'rs485', fields: RS485 },
-  { id: 'ONEWIRE', label: '1-Wire', fw: 'v023', lines: 'src', fields: ['src'] },
-  { id: 'MODBUS', label: N_('Modbus RTU'), fw: 'v023', lines: 'rs485', fields: [...RS485, 'baud', 'par', 'stop'] },
-  { id: 'WS2812', label: 'WS2812', fw: 'v023', lines: 'src', fields: ['src'] },
-  { id: 'IR', label: N_('IR (NEC)'), fw: 'v023', newer: ['rcDec', 'IR (NEC, RC-5, RC-6)'], lines: 'src', fields: ['src'] },
-  { id: 'MDIO', label: 'MDIO', fw: 'v023', lines: 'both', fields: ['src'], labels: { src: 'MDC' } },
+  { id: 'UART', label: 'UART', lines: 'src', fields: ['src', ...SERIAL, 'pol'] },
+  { id: 'I2C', label: 'I²C', lines: 'both', fields: ['i2cSda'] },
+  { id: 'SPI', label: 'SPI', lines: 'both', fields: ['spiSclk', 'spiMode', 'spiBits', 'spiOrder', 'spiWord', 'spiPause', 'spiPoint'] },
+  { id: 'LIN', label: 'LIN', lines: 'src', fields: ['src', 'linBaud', 'linChk'] },
+  { id: 'CAN', label: N_('CAN / CAN FD'), lines: 'can', fields: ['canSrc', 'canRate', 'canSamp', 'fdRate', 'fdSamp', 'canThr'] }, // CANFD is an alias: never sent
+  { id: 'RS232', label: 'RS-232', lines: 'none', fields: ['src', ...SERIAL, 'rs232Thr'] },
+  { id: 'RS485', label: 'RS-485 / 422', lines: 'rs485', fields: [...RS485, ...SERIAL] },
+  { id: 'DMX512', label: 'DMX512', lines: 'rs485', fields: RS485 },
+  { id: 'ONEWIRE', label: '1-Wire', lines: 'src', fields: ['src'] },
+  { id: 'MODBUS', label: N_('Modbus RTU'), lines: 'rs485', fields: [...RS485, 'baud', 'par', 'stop'] },
+  { id: 'WS2812', label: 'WS2812', lines: 'src', fields: ['src'] },
+  { id: 'IR', label: N_('IR (NEC)'), rcLabel: 'IR (NEC, RC-5, RC-6)', lines: 'src', fields: ['src'] },
+  { id: 'MDIO', label: 'MDIO', lines: 'both', fields: ['src'], labels: { src: 'MDC' } },
   // Framing fixed by the firmware: MAVLink 8N1 at UART's baud, CRSF 420 kbaud 8N1, SBUS 100 kbaud 8E2; DShot finds its rate.
-  { id: 'MAVLINK', label: 'MAVLink', fw: 'rcDec', lines: 'src', fields: ['src', 'baud', 'pol'] },
-  { id: 'SBUS', label: 'SBUS', fw: 'rcDec', lines: 'src', fields: ['src', 'sbusPol'] },
-  { id: 'CRSF', label: 'CRSF', fw: 'rcDec', lines: 'src', fields: ['src', 'pol'] },
-  { id: 'DSHOT', label: 'DShot', fw: 'rcDec', lines: 'src', fields: ['src', 'dshotMode'] },
+  { id: 'MAVLINK', label: 'MAVLink', lines: 'src', fields: ['src', 'baud', 'pol'] },
+  { id: 'SBUS', label: 'SBUS', lines: 'src', fields: ['src', 'sbusPol'] },
+  { id: 'CRSF', label: 'CRSF', lines: 'src', fields: ['src', 'pol'] },
+  { id: 'DSHOT', label: 'DShot', lines: 'src', fields: ['src', 'dshotMode'] },
 ];
-export const decProtocols = (fw: string | undefined) =>
-  DEC_PROTOCOLS.filter((p) => fwHas(fw, p.fw)).map((p) => (p.newer && fwHas(fw, p.newer[0]) ? { ...p, label: p.newer[1] } : p));
-// One input (ZT702S): protocols on both lines and sources other than CH1 are refused (-221).
-export const decOptions = (f: DecField & { kind: 'choice' }, model: Model): (Opt & { disabled?: boolean; title?: string })[] =>
-  oneInput(model) && /:(SOUR|SDA|SCLK)$/.test(f.path)
-    ? f.options.map((o) => (o.id === 'CHAN1' ? o : { ...o, disabled: true, title: ONE_INPUT }))
+export const decProtocols = (d: NonNullable<Caps['decoder']>) =>
+  DEC_PROTOCOLS.filter((p) => d.protocols.includes(p.id)).map((p) => (p.rcLabel && d.irRc ? { ...p, label: p.rcLabel } : p));
+// One input (`oneInput`: the reason): protocols on both lines and sources other than CH1 are refused (-221).
+export const decOptions = (f: DecField & { kind: 'choice' }, oneInput: string | undefined): (Opt & { disabled?: boolean; title?: string })[] =>
+  oneInput && /:(SOUR|SDA|SCLK)$/.test(f.path)
+    ? f.options.map((o) => (o.id === 'CHAN1' ? o : { ...o, disabled: true, title: oneInput }))
     : [...f.options];
 export const decProtocol = (id: string) => DEC_PROTOCOLS.find((p) => p.id === id);
 

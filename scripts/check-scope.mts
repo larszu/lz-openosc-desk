@@ -5,18 +5,19 @@ import { sleep } from '../src/link.ts';
 import { ctl, link, remote, runLoop, stopLoop } from '../src/io/core.ts';
 import '../src/io/index.ts'; // the store → SCPI subscription, as in the app
 import { curveTrace } from '../src/io/gen.ts';
-import { clearHistory, clearRef, freezeRef, scopeData, showHistory, shownMeas, stepHistory } from '../src/io/scopeData.ts';
+import { clearHistory, clearRef, freezeRef, scopeData, showHistory, shownMarks, shownMeas, stepHistory } from '../src/io/scopeData.ts';
 import { exportScope, scopeLoop, scopeRun, scopeSingle } from '../src/io/scope.ts';
 import { heldZoom, nextZoom, screenWindow, zoomScope } from '../src/io/scopeZoom.ts';
 import { scopeDiff, swapGrouped } from '../src/io/scopeSettings.ts';
 import { setWorkspace, useDev } from '../src/store.ts';
-import { PERSIST_INFINITE, TIMEBASES, XY_TB_MAX } from '../src/device.ts';
-import { ACQ_SETT_FIELDS, ACQ_STAT_FIELDS, type Answer, distinct, enc, fakeDecoder, fakePort, grouped, IDN, tableDevice, until } from './fake-device.mts';
+import { openoscCaps } from '../src/caps/openosc.ts';
+import { PERSIST_INFINITE, TIMEBASES } from '../src/device.ts';
+import { ACQ_SETT_FIELDS, ACQ_STAT_FIELDS, type Answer, distinct, enc, fakeDecoder, fakePort, grouped, IDN, tableDevice, until, asMeter } from './fake-device.mts';
 
 // --- record zoom: the window of a stopped record in the screenWindow shape; 1-2-5 steps around the pointer, an
 // unsnapped Fit, clamps at the record's ends, at 10 samples and at the normal screen when that is longer
 {
-  const s = { tb: TIMEBASES.indexOf(2e-5), trig: { pos: 50 } } as const; // 20 µs/div at 10 ns: 20 000 samples on screen
+  const s = { tb: 2e-5, trig: { pos: 50 } } as const; // 20 µs/div at 10 ns: 20 000 samples on screen
   const rec = { samples: 65536, interval: 1e-8, origin0: -1e-8 * 32768 };
   const win = (start: number, len: number) => screenWindow(rec.samples, rec.interval, rec.origin0, s, { start, len });
   assert.deepEqual(win(1000.3, 100), { first: 1000, end: 1102, start: 1000.3, len: 100 }, 'a sparse zoom: its exact place, one sample past each edge');
@@ -41,7 +42,7 @@ import { ACQ_SETT_FIELDS, ACQ_STAT_FIELDS, type Answer, distinct, enc, fakeDecod
   assert.equal(nextZoom(short, s, one, { step: 1, at: 0.5 }), null, 'short record: back out is the normal screen window');
   assert.equal(nextZoom(short, s, null, { step: 1, at: 0.5 }), null, 'short record: and out stops there');
   // 5.243 ms at 500 µs/div: Fit is the whole record (≈ 524 µs/div), the next step in a 1-2-5 value inside it.
-  const big = { samples: 524288, interval: 1e-8, origin0: -1e-8 * 262144 }, s500 = { ...s, tb: TIMEBASES.indexOf(5e-4) };
+  const big = { samples: 524288, interval: 1e-8, origin0: -1e-8 * 262144 }, s500 = { ...s, tb: 5e-4 };
   const fit = nextZoom(big, s500, null, { fit: true });
   assert.deepEqual(fit, { start: 0, len: 524288 }, 'Fit: the whole record, unsnapped');
   const fin = nextZoom(big, s500, fit, { step: -1, at: 0.5 });
@@ -154,7 +155,7 @@ const SCOPE_0_21_19 = [
 
 async function runScope(fw: string, fft: boolean, samples?: number, enough = (_sent: string[]) => true) {
   const { dev } = fakeScope(samples);
-  useDev.setState({ idn: { model: 'DS1052', serial: 'T', fw }, fft });
+  useDev.setState({ ...asMeter({ model: 'DS1052', serial: 'T', fw }), fft });
   await link.open(dev.port);
   runLoop('scope', scopeLoop);
   await until(() => scopeData.version >= 4 && enough(dev.written), `fw ${fw}: scope frames`, 15000); // loud: CI once ran out of a silent 4 s
@@ -180,7 +181,7 @@ async function runScope(fw: string, fft: boolean, samples?: number, enough = (_s
   // A workspace switch keeps the running loop (Trace -> Decoder -> Trace): statistics not reset, frames again.
   {
     const { dev } = fakeScope();
-    useDev.setState({ idn: { model: 'DS1052', serial: 'T', fw: '0.21.9' }, fft: false });
+    useDev.setState({ ...asMeter({ model: 'DS1052', serial: 'T', fw: '0.21.9' }), fft: false });
     await link.open(dev.port);
     runLoop('scope', scopeLoop);
     await until(() => scopeData.version >= 4, 'workspace: scope frames');
@@ -219,7 +220,7 @@ async function runScope(fw: string, fft: boolean, samples?: number, enough = (_s
   // 0.22 level: the 35 single status/settings queries become ACQ:STAT? and ACQ:SETT?, same store result.
   const single = { scope: useDev.getState().scope, status: useDev.getState().scopeStatus };
   const st0 = useDev.getState().scope;
-  useDev.setState({ scope: { ...st0, tb: 3, ch: [{ ...st0.ch[0], probe: 1000 }, { ...st0.ch[1], on: false }], trig: { ...st0.trig, src: 2 } } }); // scrambled
+  useDev.setState({ scope: { ...st0, tb: TIMEBASES[3], ch: [{ ...st0.ch[0], probe: 1000 }, { ...st0.ch[1], on: false }], trig: { ...st0.trig, src: 2 } } }); // scrambled
   const v22 = await runScope('0.22.15', false);
   assert.ok(v22.includes('ACQ:STAT?') && v22.includes('ACQ:SETT?'), '0.22.15 reads grouped');
   assert.ok(!v22.some((c) => /^(CHAN\d|TIM|TRIG|ACQ:(SRAT|PROG|MDEP|ROLL|INT)|MEAS|SYST:REM)[A-Z0-9:]*\?$/.test(c)), 'and none of the single queries');
@@ -241,7 +242,7 @@ for (const [fw, knobs, grouped, single] of [
 ] as const) {
   const { dev, knob } = fakeScope();
   Object.assign(knob, knobs);
-  useDev.setState({ idn: { model: 'DS1052', serial: 'T', fw }, fft: false });
+  useDev.setState({ ...asMeter({ model: 'DS1052', serial: 'T', fw }), fft: false });
   await link.open(dev.port);
   runLoop('scope', scopeLoop);
   await until(() => dev.written.filter((c) => c === 'ACQ:SETT?' || c === 'CHAN1:SCAL?').length >= 3, `${fw}: three settings reads`, 4000);
@@ -263,7 +264,7 @@ for (const [what, knobs] of [['grouped', {}], ['single queries', { cutField: 1 }
     'CHAN2:SCAL?': '0.2', 'CHAN2:PROB?': '10', 'CHAN2:OFFS?': '0.4', 'CHAN2:FCNT?': '250', 'TRIG:EDGE:SOUR?': 'CHAN2',
   });
   const st0 = useDev.getState().scope; // scrambled, so what it ends as came from the meter
-  useDev.setState({ idn: { model: 'DS1052', serial: 'T', fw: '0.22.15' }, fft: false, scope: { ...st0, ch: [{ ...st0.ch[0], probe: 100, vdivMv: 500 }, { ...st0.ch[1], probe: 100, vdivMv: 500 }], trig: { ...st0.trig, src: 2 } } });
+  useDev.setState({ ...asMeter({ model: 'DS1052', serial: 'T', fw: '0.22.15' }), fft: false, scope: { ...st0, ch: [{ ...st0.ch[0], probe: 100, vdivMv: 500 }, { ...st0.ch[1], probe: 100, vdivMv: 500 }], trig: { ...st0.trig, src: 2 } } });
   await link.open(dev.port);
   link.swapped = true;
   runLoop('scope', scopeLoop);
@@ -283,7 +284,7 @@ for (const [what, knobs] of [['grouped', {}], ['single queries', { cutField: 1 }
   // the overview strip's WAV:ENV? frames are named by the meter's inputs too: with only its input 2 shown, they are ch 0
   const { dev, cfg } = fakeScope();
   Object.assign(cfg, { 'TRIG:STAT?': 'STOP', 'CHAN1:DISP?': '0', 'CHAN2:DISP?': '1' });
-  useDev.setState({ idn: { model: 'DS1052', serial: 'T', fw: '0.22.15' }, fft: false, xy: false, workspace: { scope: 'trace' } });
+  useDev.setState({ ...asMeter({ model: 'DS1052', serial: 'T', fw: '0.22.15' }), fft: false, xy: false, workspace: { scope: 'trace' } });
   await link.open(dev.port);
   link.swapped = true;
   runLoop('scope', scopeLoop);
@@ -311,7 +312,7 @@ for (const [what, knobs] of [['grouped', {}], ['single queries', { cutField: 1 }
 async function scopeReads(cfg: Record<string, string>, ready: (count: (q: string) => number) => Promise<unknown>, change?: (c: Record<string, string>) => void) {
   const s = fakeScope();
   Object.assign(s.cfg, cfg);
-  useDev.setState({ idn: { model: 'DS1052', serial: 'T', fw: '0.21.9' }, fft: false, remote: false });
+  useDev.setState({ ...asMeter({ model: 'DS1052', serial: 'T', fw: '0.21.9' }), fft: false, remote: false });
   await link.open(s.dev.port);
   runLoop('scope', scopeLoop);
   const count = (q: string) => s.dev.written.filter((c) => c === q).length;
@@ -340,7 +341,7 @@ async function scopeReads(cfg: Record<string, string>, ready: (count: (q: string
   for (const fw of ['0.23.7', '0.22.15', '0.23.6']) {
     const s = fakeScope();
     Object.assign(s.cfg, view);
-    useDev.setState({ idn: { model: 'DS1052', serial: 'T', fw }, fft: false });
+    useDev.setState({ ...asMeter({ model: 'DS1052', serial: 'T', fw }), fft: false });
     await link.open(s.dev.port);
     runLoop('scope', scopeLoop);
     const asked = () => s.dev.written.filter((c) => c.startsWith('DISP:CONT'));
@@ -358,7 +359,7 @@ async function scopeReads(cfg: Record<string, string>, ready: (count: (q: string
   { // Swap CH1/CH2: POSITION<n> names the meter's input, so the screen's CH1 takes input 2's shift (and its CHAN2 offset)
     const s = fakeScope();
     Object.assign(s.cfg, view);
-    useDev.setState({ idn: { model: 'DS1052', serial: 'T', fw: '0.23.7' }, fft: false });
+    useDev.setState({ ...asMeter({ model: 'DS1052', serial: 'T', fw: '0.23.7' }), fft: false });
     await link.open(s.dev.port);
     link.swapped = true;
     runLoop('scope', scopeLoop);
@@ -377,7 +378,7 @@ async function withScope({ fft, decoder = false, xy = false, fw = '0.21.9', samp
   const s = fakeScope(samples);
   Object.assign(s.knob, { pulse, mixed });
   Object.assign(s.cfg, cfg);
-  useDev.setState({ idn: { model: 'DS1052', serial: 'T', fw }, fft, fftSrc: 0, xy, workspace: { scope: decoder ? 'decoder' : 'trace' } });
+  useDev.setState({ ...asMeter({ model: 'DS1052', serial: 'T', fw }), fft, fftSrc: 0, xy, workspace: { scope: decoder ? 'decoder' : 'trace' } });
   await link.open(s.dev.port);
   runLoop('scope', scopeLoop);
   try {
@@ -568,7 +569,7 @@ await withScope({ fft: false, fw: '0.22.15' }, async (s) => {
   await until(() => previews(s.dev.written.slice(at)) >= 2 && !scopeData.math, 'MATH off: previews again, no MATH frame');
   useDev.setState({ math: MATH_ON });
   s.cfg['TIM:SCAL?'] = '0.2';
-  await until(() => useDev.getState().scope.tb > XY_TB_MAX, '200 ms/div read back');
+  await until(() => useDev.getState().scope.tb > useDev.getState().caps.scope.xyMaxTb, '200 ms/div read back');
   await sleep(1200);
   const mode = s.dev.written.filter((c) => c.startsWith('WAV:POIN:MODE')).at(-1); // sent only when it changes
   assert.ok(scopeData.math === null && mode === 'WAV:POIN:MODE PEAK', `MATH at 200 ms/div: not shown, PEAK reads as without it (${mode})`);
@@ -751,6 +752,8 @@ await withScope({ fft: false, pulse: true, cfg: { 'TRIG:STAT?': 'STOP' } }, asyn
   const f = scopeData.frames[0], n = f.volts.length, wid = scopeData.meas[0]?.pwid ?? NaN;
   assert.ok(Math.abs(wid - ((n >> 1) - (n >> 2)) * f.xinc) < f.xinc / 100, `the browser's +Width merged into the device readouts: ${wid}`);
   assert.equal(scopeData.stats.get('0:pwid')?.run.n, 1, 'stopped: +Width counted once for the held record');
+  const pm = scopeData.marks[0]?.pwid;
+  assert.ok(pm && Math.abs(pm.t1 - pm.t0 - wid) < f.xinc / 100 && pm.t0 > f.xorig, `+Width markers of the measured record, on its time axis: ${JSON.stringify(pm)}`);
   assert.equal(scopeData.meas[0]?.pt, f.xinc, "the measured frame's time per point merged in");
   const m1 = meas();
   s.cfg['TIM:SCAL?'] = '1e-5';
@@ -787,7 +790,7 @@ await withScope({ fft: false, cfg: { 'TRIG:STAT?': 'STOP' } }, async (s) => {
   assert.deepEqual([meas(), freq()?.n], [m0, 1], 'the zoomed window measured once');
   s.cfg['TIM:SCAL?'] = '1e-5';
   await until(() => zoomed() === null, 'a timebase change on the meter ends the zoom');
-  await until(() => useDev.getState().scope.tb === TIMEBASES.indexOf(1e-5) && scopeData.frames[0]?.win?.len === 10000, 'the new timebase shown as before');
+  await until(() => useDev.getState().scope.tb === 1e-5 && scopeData.frames[0]?.win?.len === 10000, 'the new timebase shown as before');
   zoomScope({ step: -1, at: 0.5 });
   assert.ok(zoomed(), 'zoomed again');
   s.cfg['TRIG:STAT?'] = 'TD'; // the meter runs: new records
@@ -865,10 +868,11 @@ await withScope({ fft: false }, async (s) => {
     assert.deepEqual([k(), scopeData.hist?.frames], [n - 1, h()[0]], 'Home: the oldest');
     stepHistory(5);
     assert.equal(k(), n - 1, 'past the oldest: stays');
+    assert.ok(shownMarks() === scopeData.hist?.marks && shownMarks()[0]?.pwid === null && scopeData.marks[0]?.pwid, "the oldest's markers are its own (flat: none)");
     assert.ok(shownMeas()[0]!.vpp < 0.1 && scopeData.meas[0]!.vpp > 0.5, `the oldest's readouts are its own (${shownMeas()[0]!.vpp} V, held ${scopeData.meas[0]!.vpp} V)`);
     for (let i = 0; i < 20; i++) stepHistory(i % 2 ? 1 : -1);
     showHistory(0);
-    assert.deepEqual([k(), scopeData.hist, shownMeas()], [0, null, scopeData.meas], 'End: the held record and its readouts');
+    assert.deepEqual([k(), scopeData.hist, shownMeas(), shownMarks()], [0, null, scopeData.meas, scopeData.marks], 'End: the held record, its readouts and markers');
     stepHistory(-1);
     assert.equal(k(), 0, 'past the held record: stays');
     assert.equal(calls, 0, 'stepping sends nothing');
@@ -883,7 +887,7 @@ await withScope({ fft: false }, async (s) => {
   await sleep(600); // passes after it
   assert.deepEqual([k(), h().length], [3, n], 'V/div while stopped keeps the history and the frame shown');
   const before = useDev.getState().scope; // Roll (store only, put back at once): no history to step
-  useDev.setState({ scope: { ...before, roll: true, sweep: 'AUTO', tb: TIMEBASES.indexOf(0.5), trig: { ...before.trig, type: 'EDGE' } } });
+  useDev.setState({ scope: { ...before, roll: true, sweep: 'AUTO', tb: 0.5, trig: { ...before.trig, type: 'EDGE' } } });
   assert.equal(k(), 0, 'Roll: back to the held record');
   useDev.setState({ scope: before });
   stepHistory(3);
@@ -1172,7 +1176,7 @@ await withScope({ fft: false, decoder: true, fw: '0.22.15' }, async (s) => {
 {
   let swe = 'AUTO'; // the device's sweep: Single is pressed once the loop is running
   const dev = fakePort((c) => ({ '*IDN?': IDN, 'TRIG:STAT?': 'WAIT', 'TRIG:SWE?': swe, 'ACQ:PROG?': '1,9,100,0', 'CHAN1:DISP?': '1', 'SYST:ERR?': '0,"No error"' })[c] ?? (c.includes('?') ? 'NAN' : null));
-  useDev.setState({ idn: { model: 'DS1052', serial: 'T', fw: '0.21.9' }, fft: false });
+  useDev.setState({ ...asMeter({ model: 'DS1052', serial: 'T', fw: '0.21.9' }), fft: false });
   useDev.getState().patch('scope', { sweep: 'AUTO' });
   useDev.setState({ scopeStatus: { ...useDev.getState().scopeStatus, lastSweep: 'AUTO' } });
   await link.open(dev.port);
@@ -1195,7 +1199,7 @@ await withScope({ fft: false, decoder: true, fw: '0.22.15' }, async (s) => {
 // sent last, instead of one queued batch per 60 ms, each restarting the device's capture
 {
   const dev = fakePort((c) => (c === 'SYST:ERR?' ? { after: 300, reply: '0,"No error"' } : c.includes('?') ? 'NAN' : null));
-  useDev.setState({ idn: { model: 'DS1052', serial: 'T', fw: '0.21.9' }, model: 'ZT703S' });
+  useDev.setState({ ...asMeter({ model: 'DS1052', serial: 'T', fw: '0.21.9' }, 'ZT703S') });
   await link.open(dev.port);
   remote('scope', {}, true); // what the device has: the diff base
   useDev.setState({ link: 'connected' });
@@ -1214,7 +1218,7 @@ await withScope({ fft: false, decoder: true, fw: '0.22.15' }, async (s) => {
 
   // *OPC? waits for the ZT706S module's acknowledge; the ZT703S's own DAC needs no extra round trip.
   for (const model of ['ZT706S', 'ZT703S'] as const) {
-    useDev.setState({ model });
+    useDev.setState({ model, caps: openoscCaps(model, '0.21.9') });
     const from = dev.written.length;
     await ctl(['SOUR:FREQ 100']);
     assert.equal(dev.written.slice(from).includes('*OPC?'), model === 'ZT706S', `${model}: *OPC? after a generator command`);
@@ -1262,7 +1266,7 @@ await withScope({ fft: false }, async (s) => {
 {
   const dev = fakePort((c) => ({ 'SOUR:FUNC?': 'SINusoid', 'SOUR:FREQ?': '1000', 'SOUR:PULS:DCYC?': '50', 'OUTP?': '0', 'OUTP:STAR?': 'OFF',
     'SOUR:LEV:PROF?': 'Dedicated', 'SOUR:LEV:LOW?': '0', 'SOUR:LEV:HIGH?': '4095', 'SOUR:SQU:DRIV?': 'FACT', 'SYST:ERR?': '0,"No error"' })[c] ?? (c.includes('?') ? 'NAN' : null));
-  useDev.setState({ idn: { model: 'DS1052', serial: 'T', fw: '0.21.9' }, model: 'ZT703S' });
+  useDev.setState({ ...asMeter({ model: 'DS1052', serial: 'T', fw: '0.21.9' }, 'ZT703S') });
   await link.open(dev.port);
   const g0 = useDev.getState().gen;
   remote('gen', { ...g0, shape: 'TRI', freq: 20, prof: 'CUST', low: 0, high: 4095 }, true); // a stale read: the meter moved since

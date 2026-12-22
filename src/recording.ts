@@ -14,6 +14,9 @@ type Chunk = {
   t0: Float64Array; t1: Float64Array; lo: Float64Array; tlo: Float64Array; hi: Float64Array; thi: Float64Array; gap: Uint8Array;
 };
 export type SavedChunk = { t: Float64Array; v: Float64Array };
+// A logging session, Start/Arm to Stop/Disarm: its press time, its first lap's index in `laps`, its end (NaN while
+// it lasts). A lap is one stretch of logging inside it; with Repeat many.
+export type Session = { t0: number; lap: number; end: number };
 
 const newChunk = (): Chunk => {
   const b = CHUNK / BLOCK;
@@ -33,6 +36,13 @@ export class Recording {
   // start, gap, REL / HOLD) and current. Raw, not the clamped `t`: a clock step back skips one interval only.
   private runT = NaN;
   private runA = 0;
+  // Each lap's first valid reading, so a lap of only OL never counts. A narrow start/stop band can make a lap every
+  // two readings: ponytail: one growable array, ~3.6 MB at REC_MAX; chunk it like the readings if that ever matters.
+  laps = new Uint32Array(256);
+  lapN = 0;
+  sessions: Session[] = [];
+  private lapDue = false;
+  private longest = 0; // the current session's closed laps, so no readout scans them all
 
   t(i: number) { return this.chunks[i >> SHIFT].t[i & (CHUNK - 1)]; }
   v(i: number) { return this.chunks[i >> SHIFT].v[i & (CHUNK - 1)]; }
@@ -43,6 +53,7 @@ export class Recording {
   // under REL or HOLD) ends the charge run, as a gap does.
   push(time: number, v: number, joins = true) {
     const i = this.length, slot = i & (CHUNK - 1);
+    if (this.lapDue && !Number.isNaN(v)) this.newLap(i);
     if (!slot) this.chunks.push(newChunk());
     const c = this.chunks[i >> SHIFT], b = slot >> BSHIFT;
     const t = i ? Math.max(time, this.t(i - 1)) : time; // sorted through a clock step: windows binary-search
@@ -76,7 +87,78 @@ export class Recording {
     this.chunks = [];
     this.length = this.valid = this.coulombs = 0;
     this.runT = NaN;
+    this.lapN = this.longest = 0;
+    this.sessions = [];
+    this.lapDue = false;
     this.gen++;
+  }
+
+  // A session that ended with no lap is dropped, so the CSV numbers have no holes.
+  beginSession(t0: number) {
+    const s = this.sessions.at(-1);
+    if (s && s.lap === this.lapN) this.sessions.pop();
+    this.sessions.push({ t0, lap: this.lapN, end: NaN });
+    this.longest = 0;
+  }
+
+  endSession(t: number) {
+    const s = this.sessions.at(-1);
+    if (s && Number.isNaN(s.end)) s.end = t;
+  }
+
+  // The next valid reading starts a lap.
+  startLap() { this.lapDue = true; }
+
+  private newLap(i: number) {
+    const k = this.lapN - 1, s = this.sessions.at(-1);
+    if (s && k >= s.lap) this.longest = Math.max(this.longest, this.lapSpan(k, i));
+    if (this.lapN === this.laps.length) { const a = new Uint32Array(this.laps.length * 2); a.set(this.laps); this.laps = a; }
+    this.laps[this.lapN++] = i;
+    this.lapDue = false;
+  }
+
+  // Lap k's first reading to its last valid one before `end` (the next lap's start).
+  private lapSpan(k: number, end = k + 1 < this.lapN ? this.laps[k + 1] : this.length) {
+    let j = end - 1;
+    while (j > this.laps[k] && Number.isNaN(this.v(j))) j--;
+    return this.t(j) - this.t(this.laps[k]);
+  }
+
+  // The shown session's duration in s: to `now` while it lasts. Null with no session.
+  elapsed(now: number) {
+    const s = this.sessions.at(-1);
+    return s ? (Number.isNaN(s.end) ? now : s.end) - s.t0 : null;
+  }
+
+  sessionLaps() {
+    const s = this.sessions.at(-1);
+    return s ? this.lapN - s.lap : 0;
+  }
+
+  // The session's longest lap in s; `now` measures the lap in progress (while logging), null takes its last reading.
+  // An ended session has none in progress.
+  longestLap(now: number | null) {
+    const k = this.lapN - 1, s = this.sessions.at(-1);
+    if (!s || k < s.lap) return 0;
+    return Math.max(this.longest, now === null || !Number.isNaN(s.end) ? this.lapSpan(k) : now - this.t(this.laps[k]));
+  }
+
+  // After `load`: the saved laps and sessions, or for a copy saved without them one session of one lap. The last
+  // session with a lap is closed at its last valid reading (a crashed page never ended it).
+  restoreLaps(laps?: Uint32Array, sessions?: Session[]) {
+    let first = 0, last = this.length - 1;
+    while (first < this.length && Number.isNaN(this.v(first))) first++;
+    while (last > 0 && Number.isNaN(this.v(last))) last--;
+    if (first === this.length) return;
+    this.laps = laps?.length ? laps.slice() : Uint32Array.of(first);
+    this.lapN = this.laps.length;
+    this.sessions = sessions?.length ? sessions.map((s) => ({ ...s })) : [{ t0: this.t(first), lap: 0, end: NaN }];
+    // A session saved before its first lap (Continue, then only OL, then the crash) shows the one before it.
+    while (this.sessions.length > 1 && this.sessions.at(-1)!.lap >= this.lapN) this.sessions.pop();
+    const s = this.sessions.at(-1)!;
+    if (Number.isNaN(s.end)) s.end = this.t(last);
+    this.longest = 0;
+    for (let k = s.lap; k < this.lapN - 1; k++) this.longest = Math.max(this.longest, this.lapSpan(k));
   }
 
   chunk(k: number): SavedChunk {
@@ -89,13 +171,22 @@ export class Recording {
     for (const s of saved) for (let j = 0; j < s.t.length; j++) this.push(s.t[j], s.v[j]);
   }
 
-  // The CSV in one string per chunk: a 1.8 M-row log never becomes one string.
+  // The CSV in one string per chunk: a 1.8 M-row log never becomes one string. Sessions with a lap are
+  // numbered from 1, laps from 1 in each session.
   csvParts(label: string, unit: string) {
-    const parts = ['time,function,value,unit\n'];
+    const parts = ['time,function,value,unit,session,lap\n'];
+    let li = 0, si = 0, session = 0, lap = 0;
     this.chunks.forEach(({ t, v }, k) => {
       let s = '';
       for (let j = 0; j < Math.min(CHUNK, this.length - k * CHUNK); j++) {
-        if (!Number.isNaN(v[j])) s += `${new Date(t[j] * 1000).toISOString()},${label},${v[j]},${unit}\n`;
+        if (Number.isNaN(v[j])) continue;
+        for (; li < this.lapN && this.laps[li] <= k * CHUNK + j; li++) {
+          let begins = false;
+          for (; si < this.sessions.length && this.sessions[si].lap <= li; si++) begins = true;
+          if (begins) { session++; lap = 0; }
+          lap++;
+        }
+        s += `${new Date(t[j] * 1000).toISOString()},${label},${v[j]},${unit},${session},${lap}\n`;
       }
       parts.push(s);
     });

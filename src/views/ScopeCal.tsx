@@ -5,7 +5,7 @@ import { X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useShallow } from 'zustand/shallow';
 import { CAL_RESULTS, cellKey, refRange, spanCodes, spanFits, type CalRun, type GainResult, type ZeroResult } from '../cal';
-import { oneInput, VDIV_MV } from '../device';
+import { scopeChannels, useDevice, vdivSteps } from './screens';
 import { fmtVolt, parseSI } from '../format';
 import { N_, t } from '../i18n';
 import * as io from '../io';
@@ -20,10 +20,10 @@ export function CalDialog() {
   const [ready, setReady] = useState(false);
   const [vref, setVref] = useState(3.3);
   const [prep, setPrep] = useState<Prep>(null);
-  const cal = useDev((s) => s.cal), model = useDev((s) => s.model);
+  const cal = useDev((s) => s.cal), dev = useDevice();
   const probes = useDev(useShallow((s) => s.scope.ch.map((c) => c.probe)));
   useEffect(() => { void io.calReady().then(() => setReady(true)); }, []);
-  const chans: (0 | 1)[] = oneInput(model) ? [0] : [0, 1];
+  const chans = scopeChannels(dev);
   const idle = ready && !cal.run && !prep;
   const close = () => void io.closeCal();
   const start = () => {
@@ -54,7 +54,7 @@ export function CalDialog() {
         <table className="w-full text-xs">
           <thead><tr className="text-left text-muted"><th className="py-1 font-normal">{t('V/div at the input')}</th>{chans.map((i) => <th key={i} className="py-1 font-normal">CH{i + 1}</th>)}</tr></thead>
           <tbody>
-            {VDIV_MV.map((mv) => (
+            {vdivSteps(dev).map((mv) => (
               <tr key={mv} className="border-t border-border">
                 <td className="py-1 pr-2 font-mono">{perDiv(mv)}</td>
                 {chans.map((ch) => (
