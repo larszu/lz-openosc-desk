@@ -10,17 +10,18 @@ import { NAK_BITS } from './sony9';
 import type { SonyTiming } from './sony9timing';
 import type { Packet } from './types';
 
-// What a command must be answered with. fixed: one reply (CMD1 group, CMD2, data count).
+// What a command must be answered with. fixed: one reply (CMD1 group, CMD2, data count; null: any count, the source
+// gives it as "7X").
 // status: 7n 20 with the n status bytes the sense asked for. time: a 74 xx (4 bytes) or 78 xx
 // (8 bytes, time and user bits) reply out of the sets the request allows.
 type Expect =
-  | { kind: 'fixed'; group: number; cmd2: number; n: number; what: string }
+  | { kind: 'fixed'; group: number; cmd2: number; n: number | null; what: string }
   | { kind: 'status'; n: number }
   | { kind: 'time'; t74: number[]; t78: number[] };
 
 const ACK: Expect = { kind: 'fixed', group: 1, cmd2: 0x01, n: 0, what: 'ACK' };
 const DEVICE_TYPE: Expect = { kind: 'fixed', group: 1, cmd2: 0x11, n: 2, what: 'Device Type' };
-const data7 = (cmd2: number, n: number, what: string): Expect => ({ kind: 'fixed', group: 7, cmd2, n, what });
+const data7 = (cmd2: number, n: number | null, what: string): Expect => ({ kind: 'fixed', group: 7, cmd2, n, what });
 
 // Keyed by group (CMD1 >> 4) and CMD2, as in sony9.ts: the data count is not part of the identity.
 const key = (group: number, cmd2: number) => (group << 8) | cmd2;
@@ -28,14 +29,22 @@ const key = (group: number, cmd2: number) => (group << 8) | cmd2;
 // 12.11 DEVICE TYPE (2 data bytes, the device ID).
 // Group 2 transport control (20.00 STOP .. 20.6B FREEZE ON): Return 10.01 ACK.
 // Group 6 edit senses (p. 7): 60.10 -> 74.10, 60.11 -> 74.11, 60.30 -> 71.30, 60.31 -> 74.31, 60.36 -> 71.36.
+// Later decks: the 1996 summary (sony9.ts NAMES), command table: 20.34 .. 20.43 return ACK, 60.12 -> 74.12, 60.13 -> 74.13,
+// 61.21 -> 7X.21, 60.2B -> 76.2B, 60.2E -> 7X.2E, 60.3E -> 72.3E.
+// Disk recorders: HyperDeck manual pp. 31-34, commands with the reply "Acknowledge".
 const FIXED = new Map<number, Expect>([
   [key(0, 0x0C), ACK], [key(0, 0x1D), ACK], [key(0, 0x11), DEVICE_TYPE],
   ...[0x00, 0x01, 0x02, 0x04, 0x05, 0x0F, 0x10, 0x20, 0x11, 0x12, 0x13, 0x21, 0x22, 0x23, 0x30, 0x31,
-    0x40, 0x41, 0x42, 0x54, 0x55, 0x60, 0x61, 0x63, 0x64, 0x65, 0x6A, 0x6B]
+    0x40, 0x41, 0x42, 0x54, 0x55, 0x60, 0x61, 0x63, 0x64, 0x65, 0x6A, 0x6B,
+    0x34, 0x38, 0x39, 0x43, 0x29, 0x5C, 0x5D]
     .map((c) => [key(2, c), ACK] as [number, Expect]),
   [key(6, 0x10), data7(0x10, 4, 'In Data')], [key(6, 0x11), data7(0x11, 4, 'Out Data')],
   [key(6, 0x30), data7(0x30, 1, 'Edit Preset Data')], [key(6, 0x31), data7(0x31, 4, 'Preroll Time Data')],
   [key(6, 0x36), data7(0x36, 1, 'Timer Mode Status')],
+  [key(6, 0x12), data7(0x12, 4, 'Audio In Data')], [key(6, 0x13), data7(0x13, 4, 'Audio Out Data')],
+  [key(6, 0x21), data7(0x21, null, 'Extended Status Data')], [key(6, 0x2B), data7(0x2B, 6, 'Remaining Time Data')],
+  [key(6, 0x2E), data7(0x2E, null, 'Speed Data')], [key(6, 0x3E), data7(0x3E, 2, 'Record Inhibit Status')],
+  [key(0, 0x02), ACK], [key(8, 0x02), ACK], [key(8, 0x03), ACK], [key(8, 0x04), ACK], [key(10, 0x01), ACK],
 ]);
 // Group 4 preset/select control (44.04 PRESET TIMECODE and the other 4X presets): Return 10.01 ACK.
 const PRESET_GROUP = 4;
@@ -80,10 +89,12 @@ function expectOf(cmd: Packet): Expect | null {
   if (group === 6 && cmd2 === 0x20) return data.length ? { kind: 'status', n: data[0] & 0x0F } : null;
   if (group === 6 && cmd2 === 0x0C) return data.length ? timeExpect(data[0]) : null;
   if (group === 6 && cmd2 === 0x0A) return TC_GEN[data[0]] ?? null;
+  // 61 30, the later decks' Edit Preset Sense: Return 7X.30, two bytes with the digital audio channels (1996 summary).
+  if (cmd.bytes[0] === 0x61 && cmd2 === 0x30) return data7(0x30, null, 'Edit Preset Data');
   return FIXED.get(key(group, cmd2)) ?? null;
 }
 
-const pair = (group: number, n: number, cmd2: number) => `${hx(group << 4 | n)} ${hx(cmd2)}`;
+const pair = (group: number, n: number | null, cmd2: number) => `${n === null ? `${group.toString(16).toUpperCase()}X` : hx(group << 4 | n)} ${hx(cmd2)}`;
 const alts = (codes: number[], n: number) => codes.map((c) => pair(7, n, c)).join(' / ');
 
 // What the reply should have been, in the words of the error.
@@ -92,6 +103,9 @@ function wanted(e: Expect): string {
   if (e.kind === 'status') return `status data (${pair(7, e.n, 0x20)})`;
   return `time data (${[alts(e.t74, 4), ...(e.t78.length ? [alts(e.t78, 8)] : [])].join(' / ')})`;
 }
+
+const ANY_COUNT = [...Array(16).keys()];
+const countsOf = (n: number | null) => (n === null ? ANY_COUNT : [n]);
 
 type Verdict = { what: 'type' | 'length'; err: string } | null;
 
@@ -104,7 +118,7 @@ function judge(e: Expect, r: Packet): Verdict {
     lens.includes(n) ? null : { what: 'length', err: `expected ${want} with ${lens.join(' / ')} bytes, got ${n}` };
   if (e.kind === 'fixed') {
     if (group !== e.group || cmd2 !== e.cmd2) return wrongType();
-    return length(pair(e.group, e.n, e.cmd2), [e.n]);
+    return length(pair(e.group, e.n, e.cmd2), countsOf(e.n));
   }
   if (group !== 7) return wrongType();
   // 70.0D REQUEST TIME DATA MISSING: the deck has none of the time asked for (pp. 7 and 16).

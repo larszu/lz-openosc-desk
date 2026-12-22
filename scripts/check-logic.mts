@@ -2307,9 +2307,18 @@ for (const [args, want] of [
     ['Preview', 'Review', 'Auto Edit', 'Edit Off', 'Edit On', 'In Entry', 'Out Entry', 'In Shift +', 'Out Shift -', 'In Reset', 'Out Recall'], 'sony: edit command names');
   assert.deepEqual(['44 14 07 56 34 12', '74 11 07 56 34 12', '41 30 53', '71 30 24', '41 36 02', '71 36 01', '74 05 12 34 56 78', '78 04 07 56 34 12 01 02 03 04', '70 0D'].map(sony), [
     'command | In Preset | 12:34:56:07', 'reply | Out Data | 12:34:56:07', 'command | Edit Preset | INSERT · VIDEO · AUDIO CH-2 · AUDIO CH-1', 'reply | Edit Preset Data | ASSEMBLE · bit 2',
-    'command | Timer Mode Select | Timer-1', 'reply | Timer Mode Status | Timer-1', 'reply | LTC User Bits | user bits 12 34 56 78', 'reply | LTC Time Data | 12:34:56:07 · user bits 01 02 03 04',
+    'command | Timer Mode Select | Timer-1 (later decks: Timer-2)', 'reply | Timer Mode Status | Timer-1', 'reply | LTC User Bits | user bits 12 34 56 78', 'reply | LTC Time Data | 12:34:56:07 · user bits 01 02 03 04',
     'reply | Request Time Data Missing | '], 'sony: edit data');
-  assert.deepEqual(['60 2E', '20 43', '41 36 07'].map(sony), ['command | Group 6 cmd 0x2E | ', 'command | Group 2 cmd 0x43 | ', 'command | Timer Mode Select | data 07'], 'sony: what the table does not list stays raw');
+  // Later decks (1996 summary) and disk recorders (HyperDeck manual).
+  assert.deepEqual(['60 2E', '71 2E 40', '20 43', '44 16 07 56 34 12', '74 12 07 56 34 12', '74 07 12 34 56 78', '76 2B 01 02 03 04 05 06', '42 30 53 05', '41 33 01', '41 35 01'].map(sony), [
+    'command | Speed Sense | ', 'reply | Speed Data | data 40', 'command | Outpoint Preview | ', 'command | Audio In Preset | 12:34:56:07', 'reply | Audio In Data | 12:34:56:07',
+    'reply | VITC User Bits | user bits 12 34 56 78', 'reply | Remaining Time Data | data 01 02 03 04 05 06', 'command | Edit Preset | INSERT · VIDEO · AUDIO CH-2 · AUDIO CH-1 · DA3 · DA1',
+    'command | Servo Ref Select | external', 'command | Color Frame Select | 4 field (later decks: 2 field)'], 'sony: later decks');
+  assert.deepEqual(['40 42', '41 42 03', '40 44', '41 44 01', '4F 16 00 05 43 4C 49 50 31 00 00 00 00 00 05 00 00', 'A1 01 FF', '81 03 02', '82 02 80 00'].map(sony), [
+    'command | Spot Erase Off | ', 'command | Set Playback Loop | loop on, timeline', 'command | Audio Split Off | ', 'command | Set Stop Mode | freeze on last frame',
+    'command | Append Preset | data 00 05 43 4C 49 50 31 00 00 00 00 00 05 00 00', 'command | Auto Skip | -1 clips', 'command | BMD Seek Relative Clip | 2 clips', 'command | BMD Seek To Timeline Position | data 80 00'],
+    'sony: disk recorder commands, told apart by CMD1 where a deck has the same CMD2');
+  assert.deepEqual(['60 7F', '20 7E', '41 36 07'].map(sony), ['command | Group 6 cmd 0x7F | ', 'command | Group 2 cmd 0x7E | ', 'command | Timer Mode Select | data 07'], 'sony: what no table lists stays raw');
   p = one(parseSony9(sb('11 12 04 27')), 'sony nak');
   assert.deepEqual([p.name, p.kind, p.detail], ['NAK', 'nak', 'checksum error'], 'sony NAK bits');
   // LTC 12:34:56:07, frames first: 07 56 34 12; sum 74+04+07+56+34+12 = 0x11B → 0x1B.
@@ -2397,13 +2406,33 @@ for (const [args, want] of [
     'Local Enable: NAK x1 (not supported by Blackmagic HyperDeck, PAL per Blackmagic HyperDeck manual, Supported RS-422 Commands)',
     'Local Disable: no reply x1 (not supported by Blackmagic HyperDeck, PAL per Blackmagic HyperDeck manual, Supported RS-422 Commands)',
   ], 'sony deck: unsupported note for listed commands only');
+  // The edit commands (#98) against the same list: every one the manual lacks gets the note, by its code, so an unnamed
+  // one too; the ones it has, and a garbled telegram, do not.
+  const hdNotes = (cmds: string[]) => {
+    const bytes = [...devAt('00 11', 'TX', 0), ...devAt('12 11 F0 E0', 'RX', 0.005), ...cmds.flatMap((c, i) => [...devAt(c, 'TX', 0.02 * (i + 1)), ...devAt('11 12 01', 'RX', 0.02 * (i + 1) + 0.005)])];
+    const tm = sonyTiming(parseSony9(bytes), bytes), ps = sonyReplyCheck(tm).packets;
+    return unsupportedNotes(sonyDeckOf(ps)?.entry, ps, tm.pairs).map((l) => l.split(':')[0]);
+  };
+  assert.deepEqual(hdNotes(['20 42', '20 54', '20 55', '20 64', '20 65', '44 00 00 00 00 00', '44 05 00 00 00 00', '40 08', '40 24', '40 25', '41 30 40', '41 36 01', '40 48', '40 49', '60 30', '40 7F', '40 42', '44 16 00 00 00 00']),
+    ['Auto Edit', 'Anti-Clog Timer Disable', 'Anti-Clog Timer Enable', 'Edit Off', 'Edit On', 'Timer-1 Preset', 'User Bits Preset', 'Timer-1 Reset', 'In Recall', 'Out Recall', 'Edit Preset',
+      'Timer Mode Select', 'Video Reference Disable Off', 'Video Reference Disable On', 'Edit Preset Sense', 'Group 4 cmd 0x7F', 'Spot Erase Off', 'Audio In Preset'], 'sony deck: the edit commands a HyperDeck does not list');
+  assert.deepEqual(hdNotes(['20 40', '20 41', '20 43', '20 60', '20 61', '20 63', '40 10', '40 11', '44 14 00 00 00 00', '44 15 00 00 00 00', '40 18', '40 1B', '40 20', '40 23', '44 31 00 05 00 00', '40 40', '40 41',
+    '41 37 01', '60 10', '60 13', '60 2E', '60 31', '60 36', '61 0A 01', '82 02 00 00', 'A1 01 01', '41 42 01', '4F 16 00 05 43 4C 49 50 31 00 00 00 00 00 05 00 00']), [], 'sony deck: the edit commands a HyperDeck does list');
+  // Replies of the later senses: Speed Data comes with one or two bytes, the wrong reply is still named.
+  const replyOf = (cmd: string, reply: string) => {
+    const bytes = [...devAt(cmd, 'TX', 0), ...devAt(reply, 'RX', 0.005)];
+    return sonyReplyCheck(sonyTiming(parseSony9(bytes), bytes)).packets[1].err ?? 'ok';
+  };
+  assert.deepEqual([replyOf('60 2E', '71 2E 40'), replyOf('60 2E', '72 2E 40 00'), replyOf('61 30 02', '72 30 40 01'), replyOf('60 2B', '76 2B 00 00 00 00 00 00'), replyOf('20 34', '10 01'), replyOf('A1 01 01', '10 01')],
+    ['ok', 'ok', 'ok', 'ok', 'ok', 'ok'], 'sony replies: later decks');
+  assert.deepEqual([replyOf('60 2E', '10 01'), replyOf('60 3E', '71 3E 00')], ['expected Speed Data (7X 2E), got ACK (10 01)', 'expected 72 3E with 2 bytes, got 1'], 'sony replies: later decks, wrong');
   assert.deepEqual(unsupportedNotes(sonyDeviceName([0x20, 0x25]).entry, hdR.packets, hdT.pairs), [], 'sony deck: no note for a deck without a documented list');
   assert.equal(sonyDeckOf(parseSony9(sb('20 01 21'))), null, 'sony deck: none without a Device Type reply');
   // Table integrity: one entry per ID, each with a source; a documented list has its source named.
   const ids = SONY9_DEVICES.map((d) => d.id);
   assert.equal(new Set(ids).size, ids.length, `sony devices: duplicate id ${ids.find((id, i) => ids.indexOf(id) !== i)?.toString(16)}`);
   assert.ok(SONY9_DEVICES.every((d) => d.source.trim() && d.name.trim() && d.id >= 0 && d.id <= 0xFFFF), 'sony devices: every entry has a name, a 16-bit id and a source');
-  assert.ok(SONY9_DEVICES.every((d) => !d.unsupported?.length || d.unsupportedPer), 'sony devices: unsupported lists name their source');
+  assert.ok(SONY9_DEVICES.every((d) => !(d.unsupported || d.takes) || d.unsupportedPer), 'sony devices: unsupported lists name their source');
 
   // VISCA
   p = one(parseVisca(sb('81 01 04 00 02 FF')), 'visca power');

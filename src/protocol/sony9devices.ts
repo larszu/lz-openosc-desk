@@ -11,9 +11,10 @@ import type { SonyPair } from './sony9timing';
 import type { Packet } from './types';
 
 // name: model and, where the ID tells it, the line standard. unsupported: commands (by their
-// sony9.ts names) the source says this model does not take. unsupportedPer: that source, short.
+// sony9.ts names) the source says this model does not take. takes: or the other way round, every command the
+// source says it does take. unsupportedPer: that source, short.
 type SonyDevice = {
-  id: number; name: string; family?: string; unsupported?: string[]; unsupportedPer?: string; source: string;
+  id: number; name: string; family?: string; unsupported?: string[]; takes?: ReadonlySet<number>; unsupportedPer?: string; source: string;
 };
 
 // Sony "Protocol of Remote-1 (9 Pin) Connector", 1st edition, 9-967-242-01 (1989): command table
@@ -31,13 +32,25 @@ const BELLE_NUIT = 'Sony 9-Pin Remote Protocol summary (6/16/96), 12.11 Device T
 // No 525/625 split there, so each pair is listed as given.
 const DRASTIC = 'Drastic VVCR 9-pin protocol (1994), 12.11 DEVICE TYPE table, drastic.tv';
 // Blackmagic Design "HyperDeck Disk Recorders" manual, March 2020, "Supported RS-422 Commands",
-// pp. 30-33: 00 11 DeviceTypeRequest returns NTSC 0xF0E0, PAL 0xF1E0, 24P 0xF2E0. The manual calls
-// that section "the full list of supported RS-422 commands", so a command sony9.ts names that the
-// list leaves out is one the HyperDeck does not take: 00 0C, 00 1D, 44 04, 20 6A, 20 6B, 41 35.
-// The edit commands sony9.ts names since #98 were not compared with that list.
-const BMD = 'Blackmagic HyperDeck manual (March 2020), Supported RS-422 Commands, pp. 30-33';
+// pp. 30-34: 00 11 DeviceTypeRequest returns NTSC 0xF0E0, PAL 0xF1E0, 24P 0xF2E0. The manual calls
+// that section "the full list of supported RS-422 commands", so a command the list leaves out is one
+// the HyperDeck does not take. The HyperDeck Studio manual of February 2026 (pp. 60-63) has the same
+// IDs, adds 82 02 and 87 04 and leaves out 21 38 and 21 39. The ID doesn't tell the two generations
+// apart, so only a command that neither list has counts as unsupported.
+const BMD = 'Blackmagic HyperDeck manual (March 2020), Supported RS-422 Commands, pp. 30-34';
 const BMD_SHORT = 'Blackmagic HyperDeck manual, Supported RS-422 Commands';
-const HYPERDECK_UNSUPPORTED = ['Local Disable', 'Local Enable', 'Preset Timecode', 'Freeze Off', 'Freeze On', 'Color Frame Select'];
+// Group << 8 | CMD2, as sony9.ts keys them: the data count is left out. With the whole CMD1 instead where an edit
+// controller sends the same CMD2 with another count as another command (40 42, 40 44, 44 16).
+const group = (g: number, ...cmd2: number[]) => cmd2.map((c) => (g << 8) | c);
+const HYPERDECK_TAKES: ReadonlySet<number> = new Set([
+  ...group(0, 0x02, 0x11),
+  ...group(2, 0x00, 0x01, 0x02, 0x04, 0x05, 0x0F, 0x10, 0x11, 0x12, 0x13, 0x20, 0x21, 0x22, 0x23, 0x29, 0x30, 0x31,
+    0x34, 0x38, 0x39, 0x40, 0x41, 0x43, 0x5C, 0x5D, 0x60, 0x61, 0x63),
+  ...group(4, 0x10, 0x11, 0x14, 0x15, 0x18, 0x19, 0x1A, 0x1B, 0x20, 0x21, 0x22, 0x23, 0x31, 0x37, 0x40, 0x41),
+  ...group(0x41, 0x42, 0x44), ...group(0x4F, 0x16),
+  ...group(6, 0x0A, 0x0C, 0x10, 0x11, 0x12, 0x13, 0x20, 0x2B, 0x2E, 0x31, 0x36, 0x3E),
+  ...group(8, 0x02, 0x03, 0x04), ...group(10, 0x01, 0x15),
+]);
 
 // The 525 (X = 0) and 625 (X = 1) entries of one "nX mm" source row.
 const both = (hi: number, lo: number, model: string, source: string, extra: Partial<SonyDevice> = {}): SonyDevice[] => [
@@ -49,7 +62,7 @@ const one = (id: number, model: string, source: string, extra: Partial<SonyDevic
 const U_MATIC = { family: 'Sony U-matic' };
 const BETACAM = { family: 'Sony Betacam' };
 const D1 = { family: 'Sony D-1' };
-// x marks in the Sony 1989 table, for the commands sony9.ts names: 61.0A TC GEN DATA SENSE (BVU-900,
+// x marks in the Sony 1989 table, all of them: 61.0A TC GEN DATA SENSE (BVU-900,
 // BVU-920, VO-9800), 20.6A/6B FREEZE OFF/ON (VO-9850, VO-9800), 41.35 COLOR FRAME SELECT (VO-9800).
 const nak1989 = (unsupported: string[]) => ({ ...U_MATIC, unsupported, unsupportedPer: SONY_1989_SHORT });
 
@@ -91,7 +104,7 @@ export const SONY9_DEVICES: SonyDevice[] = [
   one(0xA015, 'Panasonic AU-65', DRASTIC, { family: 'Panasonic' }),
   one(0xF015, 'Pioneer VDR-1000A', DRASTIC, { family: 'Pioneer' }),
   ...['NTSC', 'PAL', '24P'].map((std, x) => one(0xF0E0 | x << 8, `Blackmagic HyperDeck, ${std}`, BMD,
-    { family: 'Blackmagic HyperDeck', unsupported: HYPERDECK_UNSUPPORTED, unsupportedPer: BMD_SHORT })),
+    { family: 'Blackmagic HyperDeck', takes: HYPERDECK_TAKES, unsupportedPer: BMD_SHORT })),
 ];
 
 const BY_ID = new Map(SONY9_DEVICES.map((d) => [d.id, d]));
@@ -127,17 +140,18 @@ export function sonyDeckOf(packets: Packet[]): SonyDeviceName | null {
 // mark on the command. One line per command, with the source, so a field engineer sees the NAK is
 // the emulation's documented limit and not a wiring or timing fault.
 export function unsupportedNotes(deck: SonyDevice | undefined, packets: Packet[], pairs: SonyPair[]): string[] {
-  const listed = new Set(deck?.unsupported ?? []);
-  if (!deck || !listed.size) return [];
+  if (!deck || !(deck.takes || deck.unsupported)) return [];
+  const takes = ([cmd1, cmd2]: number[]) => deck.takes?.has(((cmd1 >> 4) << 8) | cmd2) || deck.takes?.has((cmd1 << 8) | cmd2);
+  const listed = (c: Packet) => (deck.takes ? !takes(c.bytes) : !!deck.unsupported?.includes(c.name));
   const hits = new Map<string, { naks: number; missing: number }>();
   const hit = (name: string) => hits.get(name) ?? hits.set(name, { naks: 0, missing: 0 }).get(name)!;
   for (const { cmd, reply } of pairs) {
     const c = packets[cmd], r = packets[reply];
-    if (c && r && listed.has(c.name) && isNak(r)) hit(c.name).naks++;
+    if (c && r && listed(c) && isNak(r)) hit(c.name).naks++;
   }
   // sonyTiming marks a command with no deck reply by "no reply" in its detail.
   for (const p of packets) {
-    if (p.kind === 'command' && listed.has(p.name) && p.detail.split(' · ').includes('no reply')) hit(p.name).missing++;
+    if (p.kind === 'command' && listed(p) && p.detail.split(' · ').includes('no reply')) hit(p.name).missing++;
   }
   return [...hits].map(([name, h]) => {
     const what = [...(h.naks ? [`NAK x${h.naks}`] : []), ...(h.missing ? [`no reply x${h.missing}`] : [])].join(', ');
