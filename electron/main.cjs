@@ -9,7 +9,7 @@ const mcp = require('./mcp-server.cjs');
 const firmware = require('./firmware.cjs');
 const games = require('./games.cjs');
 const { autoPort, chooser } = require('./serial.cjs');
-const { createUpdater, registerUpdates } = require('./updates.cjs');
+const { createUpdater, packageArch, registerUpdates } = require('./updates.cjs');
 
 const DIST = path.join(__dirname, '..', 'dist');
 const DEV_URL = process.env.OPENOSC_DEV_URL; // e.g. http://localhost:4199 while developing
@@ -57,7 +57,7 @@ function wireDownloads(ses) {
 // Updates of this app (issue #179); what the renderer is busy with, it checks itself (src/io/appUpdate.ts).
 const updater = createUpdater({
   version: app.getVersion(), packaged: app.isPackaged, platform: process.platform, env: process.env,
-  arch: app.runningUnderARM64Translation ? 'arm64' : process.arch,
+  arch: packageArch(process.platform, process.arch, app.runningUnderARM64Translation),
   dir: () => app.getPath('downloads'), freePath, get: firmware.get, open: firmware.open, run: firmware.run,
   openPath: (file) => shell.openPath(file), showItem: (file) => shell.showItemInFolder(file), quit: () => app.quit(),
   busy: () => (saving ? 'An export is still being saved' : null),
