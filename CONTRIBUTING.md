@@ -34,6 +34,9 @@ CI runs all of them on every pull request. Before you open one:
 - Keep it to one topic, and open an issue first for anything large.
 - Say what you tested on a real device and with which firmware, or that you had none.
 - Leave `VERSION` alone; it is bumped at release.
+- Leave the icons alone: `build/icon.*` and `public/icon*`, `public/favicon.ico`,
+  `public/apple-touch-icon.png` come from [larszu/lz-icons](https://github.com/larszu/lz-icons)
+  (product key `lz-openosc-desk`) and are copied in, never redrawn here.
 
 ## Adding a language
 
