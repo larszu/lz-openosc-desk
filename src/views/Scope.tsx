@@ -22,6 +22,8 @@ import { ScopeOverview } from './ScopeOverview';
 import { PersistChip, persistPngText, PersistSection } from './ScopePersist';
 import { useShown, useXyGuard, useXyPointer, XyBelow, XyControls, xyLabels, xyReadout, type XyPointer } from './ScopeXy';
 import { ScopeAnalysis } from './ScopeAnalysis';
+import { LiveChips, liveRefNames, liveView, ScopeLive } from './ScopeLive';
+import { useLive } from '../io/scopeLive';
 import { SerialDecode } from './SerialDecode';
 import { reportDoc } from './scopeReport';
 import { draw, hasT, hasV, type Cur, type CurLine } from './scopeCanvas';
@@ -105,6 +107,7 @@ export function Scope() {
 
         <Measurements cur={cur} onDrag={onDrag} onPick={() => setPicking(true)} />
 
+        <ScopeLive />
         <SerialDecode />
         <ScopeAnalysis />
       </div>
@@ -187,6 +190,7 @@ function ChannelLabels({ s, xy, refs }: { s: State['scope']; xy: boolean; refs: 
       ))}
       {!xy && math && <span style={{ color: MATH_COLOR }}>{mathLabel(math, r)}</span>}
       {!xy && refs.map((r, i) => r && <span key={`r${i}`} className="opacity-60" style={{ color: CH_COLOR[i] }} title={t("Reference on CH{n}'s scale", { n: i + 1 })}>R{i + 1}</span>)}
+      {!xy && <LiveChips />}
       {!xy && <PersistChip />}
     </div>
   );
@@ -526,13 +530,13 @@ function useDrawLoop(ref: React.RefObject<HTMLCanvasElement | null>, cur: React.
     const st = useDev.getState(), c = ref.current!, k = cur.current;
     const math = mathShown(st), zoom = io.heldZoom(st);
     const persist = persistShown(st) ? io.scopeData.persist : null;
-    const hist = io.scopeData.hist;
+    const hist = io.scopeData.hist, live = useLive.getState();
     const p = st.scopeMark, ch = p ? (+p[0] as 0 | 1 | 2) : 0, meas = p && io.shownMeas()[ch];
     const mark = p && meas ? { ch, key: p.slice(2) as MeasKey, meas, marks: io.shownMarks()[ch] } : null;
     return {
-      key: [io.scopeData.frames, hist, p, io.scopeData.meas, io.scopeData.refs, io.scopeData.math, math, st.math, st.mathR, st.scope, zoom, st.cursors, st.xy, st.xyStyle, st.xyAxes, xyAt.current, st.scopeInterp, st.theme, persist, io.scopeData.persist.version, k.a, k.b, k.ya, k.yb, c.clientWidth, c.clientHeight, devicePixelRatio],
+      key: [io.scopeData.frames, hist, p, io.scopeData.meas, io.scopeData.refs, io.scopeData.math, math, st.math, st.mathR, st.scope, zoom, st.cursors, st.xy, st.xyStyle, st.xyAxes, xyAt.current, st.scopeInterp, st.theme, persist, io.scopeData.persist.version, live.refs, live.result, live.against, live.showDiff, live.mask, k.a, k.b, k.ya, k.yb, c.clientWidth, c.clientHeight, devicePixelRatio],
       draw: () => {
-        draw(c, st.scope, io.scopeData.frames, io.scopeData.refs, math ? { frame: hist ? hist.math : io.scopeData.math, ...st.math } : null, k, st.cursors, st.xy ? { style: st.xyStyle, axes: st.xyAxes, math: math ? st.math : null, r: st.mathR, pointer: xyAt.current } : null, zoom, st.scopeInterp, io.scopeData.record?.samples ?? 0, persist, hist?.frames ?? null, st.caps.scope.rollTb, mark, !!st.caps.commands);
+        draw(c, st.scope, io.scopeData.frames, io.scopeData.refs, math ? { frame: hist ? hist.math : io.scopeData.math, ...st.math } : null, k, st.cursors, st.xy ? { style: st.xyStyle, axes: st.xyAxes, math: math ? st.math : null, r: st.mathR, pointer: xyAt.current } : null, zoom, st.scopeInterp, io.scopeData.record?.samples ?? 0, persist, hist?.frames ?? null, st.caps.scope.rollTb, mark, !!st.caps.commands, liveView(live, st.scope.reduction, !!hist));
         if (xyLine.current) xyLine.current.textContent = xyReadout();
       },
     };
@@ -568,6 +572,7 @@ function pngRows(withFft: boolean, cur: Cur, cursors: CursorMode) {
   const mathText = xy ? xyText.find((l) => l.ch === 'math')?.text : mathShown(st) && mathLabel(st.math, st.mathR);
   if (mathText) add([mathText], ' ', colors().math);
   if (!xy) io.scopeData.refs.forEach((r, i) => r && add([t("R{n} (dashed): reference on CH{n}'s scale", { n: i + 1 })], ' ', colors().ch[i]));
+  if (!xy) for (const r of liveRefNames(useLive.getState())) add([`${r.name}: reference at its own scale`], ' ', r.color);
   if (st.scopeHistory) add([t('history −{back} / {n}: an earlier frame the panel fetched, readouts from its points', { back: st.scopeHistory, n: io.scopeData.history.length })], ' ', colors().accent);
   const persist = !xy && persistShown(st) ? persistPngText() : null;
   if (persist) add([persist], ' ', colors().muted);

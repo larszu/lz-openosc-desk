@@ -18,6 +18,7 @@ function read() {
     canvas: c('canvas'), plot: c('plot'), grid: c('grid'), axis: c('axis'), chartGrid: c('chart-grid'),
     muted: c('muted'), accent: c('accent'), amber: c('amber'), success: c('success'), danger: c('danger'), fft: c('fft'), math: c('math'), onChannel: c('on-channel'),
     ch: [c('ch1'), c('ch2')],
+    refs: [c('ref1'), c('ref2'), c('ref3'), c('ref4')], // the scope's live references
     trigAlpha: css.getPropertyValue('--trig-alpha').trim(),
   };
 }

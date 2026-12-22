@@ -13,7 +13,7 @@ import { language, LANGUAGES, N_, setLanguage, t } from './i18n';
 import { set, setWorkspace, THEMES, unsavedData, useDev, type State } from './store';
 import { boardLabel, cmdOff, modeTabOff, calOff, deviceOf, installOff, firmwareLabel, useDevice, workspaceOff } from './views/screens';
 import { setTheme } from './theme';
-import { Btn, Catch, Menu, MenuItem, Modal, Seg, Toggle } from './ui';
+import { Btn, Catch, Menu, MenuItem, Modal, Seg, Toast, Toggle } from './ui';
 import { CalDialog } from './views/ScopeCal';
 import version from '../VERSION?raw';
 import { Dmm, READOUT_FONT } from './views/Dmm';
@@ -31,6 +31,8 @@ import { RemotePanel } from './views/RemotePanel';
 import { AgentBadge, AgentPanel } from './views/AgentPanel';
 import { useAgent } from './mcp/state';
 import './mcp/bridge';
+import { updateBridge } from './io/appUpdate';
+import { AppUpdate } from './views/AppUpdate';
 import { FirmwareUpdate } from './views/FirmwareUpdate';
 import { Games } from './views/Games';
 import { offlineTabs } from './offline';
@@ -89,7 +91,7 @@ export function App() {
   // The firmware dialog sits at the same place in every shell: a device that leaves for Recovery
   // switches to the connect screen, and the dialog keeps its state across that.
   const shell = tabs === 'protocol' ? <OfflineShell /> : !tabs.length ? <ConnectScreen /> : <Live />;
-  return <>{shell}<FwDialog /><ErrorToast /><UpdateToast />{fwUpdate && <FirmwareUpdate />}{games && <Games />}</>;
+  return <>{shell}<FwDialog /><ErrorToast /><UpdateToast />{fwUpdate && <FirmwareUpdate />}{games && <Games />}<AppUpdate /></>;
 }
 
 function Live() {
@@ -272,6 +274,7 @@ function MoreMenu() {
       <MenuItem disabled={lease !== null || !!install} title={install ?? undefined} onClick={() => set({ fwUpdate: true })}><Cpu size={14} /> Update firmware…</MenuItem>
       <MenuItem disabled={lease !== null || !!install} title={install ?? undefined} onClick={() => void io.rebootToRecovery()}><RotateCcw size={14} /> Reboot to Recovery (files)</MenuItem>
       <MenuItem disabled={!!install} title={install ?? undefined} onClick={() => set({ games: true })}><Joystick size={14} /> Games (Retro-Go)…</MenuItem>
+      {updateBridge() && <MenuItem onClick={() => set({ appUpdate: true })}><RefreshCw size={14} /> Check for app updates…</MenuItem>}
       {mode === 'scope' && (cal
         ? <MenuItem disabled><Ruler size={14} /> {cal}</MenuItem>
         : <MenuItem disabled={lease !== null} onClick={() => void io.openCal()}><Ruler size={14} /> {t('Scope calibration')}</MenuItem>)}
@@ -457,19 +460,16 @@ function UpdateToast() {
   const unsaved = useDev(unsavedData);
   if (!update) return null;
   return (
-    <div role="status" className="fixed right-4 bottom-8 z-40 flex max-w-sm items-start gap-2 rounded-md border border-accent/50 bg-panel px-3 py-2 text-xs text-fg shadow-xl">
-      <RefreshCw size={14} className="mt-0.5 shrink-0 text-accent" />
-      <div className="space-y-2">
-        <p>
-          {t('A new version is available. Updating reloads the panel and drops the connection.')}
-          {unsaved && <span className="text-amber"> {t('Export your DMM log / Bode result first, it will be lost.')}</span>}
-        </p>
-        <div className="flex gap-2">
-          <Btn tone="accent" onClick={() => location.reload()}>{t('Update')}</Btn>
-          <Btn onClick={() => useDev.getState().set({ update: false })}>{t('Later')}</Btn>
-        </div>
+    <Toast>
+      <p>
+        {t('A new version is available. Updating reloads the panel and drops the connection.')}
+        {unsaved && <span className="text-amber"> {t('Export your DMM log / Bode result first, it will be lost.')}</span>}
+      </p>
+      <div className="flex gap-2">
+        <Btn tone="accent" onClick={() => location.reload()}>{t('Update')}</Btn>
+        <Btn onClick={() => useDev.getState().set({ update: false })}>{t('Later')}</Btn>
       </div>
-    </div>
+    </Toast>
   );
 }
 
@@ -504,6 +504,7 @@ function OfflineShell() {
             {link === 'connecting' ? <><Loader2 size={13} className="animate-spin" /> Connecting…</> : <><Usb size={13} /> Connect device</>}
           </Btn>
           <Btn onClick={() => useDev.getState().set({ games: true })} title="Retro-Go library on the Recovery drive"><Joystick size={13} /> Games</Btn>
+          {updateBridge() && <Btn onClick={() => set({ appUpdate: true })}><RefreshCw size={13} /> App update</Btn>}
           <ThemePicker />
         </div>
       </header>
@@ -582,6 +583,11 @@ function ConnectScreen() {
           <Btn className="mt-2 w-full py-2 text-sm" onClick={() => useDev.getState().set({ games: true })} title="Retro-Go library on the Recovery drive, no connection needed">
             <Joystick size={15} /> Games (Retro-Go library)
           </Btn>
+          {updateBridge() && (
+            <Btn className="mt-2 w-full py-2 text-sm" onClick={() => set({ appUpdate: true })}>
+              <RefreshCw size={15} /> Check for app updates
+            </Btn>
+          )}
           {onModule(place) && <SecureLinks />}
         </div>
       </div>

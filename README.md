@@ -110,6 +110,12 @@ open the [live app](https://fyfar.github.io/openosc-panel/) in the free **Bluefy
   traces fading on screen with persistence, as on the meter.
 - **Two reference traces:** freeze the trace on screen, or load a CSV you exported earlier, and
   compare it with the live signal.
+- **Live tests** (below the trace) on every capture the panel measures, a few a second:
+  - *References*: keep up to four traces, or load a scope CSV. Each has its own colour and name, keeps the volts/div it was
+    taken with and stays after a restart. The difference to one of them shows as a trace and as RMS deviation.
+  - *Trend*: one measurement over time with min, max, mean and σ, exported as CSV.
+  - *Limit test*: limits on measurements (min/max or nominal ± %) and a mask around a reference (± divisions), with
+    counters and the failing part marked. On a fail it can stop the scope, beep and save the capture as CSV.
 - **Export the full capture record**, not just what's on screen: as CSV, or as a PulseView (.sr)
   session that opens in PulseView and sigrok-cli as is. A PNG of the screen, with the readouts and
   cursor values, is one click too.
@@ -381,6 +387,14 @@ Dies ist ein Fork von OpenOSC Panel (Fyfar) fuer die OpenOSC-Firmware von bve; D
 - macOS: right-click the app, then Open (Rechtsklick, Oeffnen), once.
 - Windows: SmartScreen, More info, Run anyway (Weitere Informationen, Trotzdem ausfuehren).
 - Linux: add your user to the `dialout` group for the serial port (`sudo usermod -aG dialout $USER`, then log in again).
+
+**App updates (desktop app only)**
+- At start the app checks this repository's releases and tells you when a newer version has a package for your system. Switch it off under *Check at start*; **⋮ → Check for app updates…** (also on the connect screen) always works.
+- Checking, downloading and installing are three separate steps, each your own click. The download goes to your Downloads folder and is compared with the SHA-256 GitHub lists for the release; a wrong, incomplete or cancelled download is deleted.
+- *Install* opens the disk image (macOS), the installer (Windows) or your package manager (`.deb`). For the portable `.exe` and the AppImage it shows the new file, and you replace the old one. Settings stay.
+- No install while a Bode sweep, a DMM log, a file transfer, a calibration, an export or the firmware dialog is open.
+- The packages are not signed: the SHA-256 shows that the file is the released one, not who built it.
+- This is separate from **Update firmware…**, which updates the instrument.
 
 **Desktop only:** serial access over USB works in the desktop app and in Chromium browsers with Web Serial; the MCP stdio server and file access to the instrument need the desktop build.
 
