@@ -3,7 +3,7 @@
 import { clsx } from 'clsx';
 import { ChevronRight, Play, Square, StepForward } from 'lucide-react';
 import { useEffect, useEffectEvent, useRef } from 'react';
-import { ONE_INPUT, oneInput, TIMEBASES, VDIV_MV, XY_TB_MAX } from '../device';
+import { ch2Off, cmdOff, deviceOf, stepAt, timebaseSteps, useDevice, vdivSteps } from './screens';
 import { clamp, fmtTime } from '../format';
 import * as io from '../io';
 import { patchCh, useDev, type ScopeFold } from '../store';
@@ -69,14 +69,14 @@ export function useFold(id: ScopeFold) {
 export function ChannelSwitch({ i }: { i: 0 | 1 }) {
   const c = useDev((st) => st.scope.ch[i]);
   const last = useDev((st) => st.scope.ch[i].on && !st.scope.ch[1 - i].on);
-  const none = useDev((st) => i === 1 && oneInput(st.model));
+  const none = useDev((st) => (i === 1 ? ch2Off(deviceOf(st)) : undefined));
   return (
     <button
       onClick={() => patchCh(i, { on: !c.on })}
-      disabled={last || none}
+      disabled={last || !!none}
       aria-label={c.on ? t('Switch CH{n} off', { n: i + 1 }) : t('Switch CH{n} on', { n: i + 1 })}
       aria-pressed={c.on}
-      title={none ? t(ONE_INPUT) : last ? t('The last enabled channel cannot be switched off') : c.on ? t('Switch off') : t('Switch on')}
+      title={none ?? (last ? t('The last enabled channel cannot be switched off') : c.on ? t('Switch off') : t('Switch on'))}
       className="flex shrink-0 items-center disabled:cursor-not-allowed"
     >
       <span className={clsx('flex h-5 w-9 items-center justify-center rounded font-mono text-[11px] font-bold', c.on ? 'text-on-channel' : 'text-on-border')} style={{ background: c.on ? CH_COLOR[i] : 'var(--color-border)' }}>
@@ -87,19 +87,19 @@ export function ChannelSwitch({ i }: { i: 0 | 1 }) {
 }
 
 export function Coupling({ i }: { i: 0 | 1 }) {
-  const c = useDev((st) => st.scope.ch[i]);
-  return <Seg size="xs" value={c.coup} options={[{ id: 'DC', label: 'DC', disabled: !c.on }, { id: 'AC', label: 'AC', disabled: !c.on }]} onChange={(coup) => patchCh(i, { coup })} />;
+  const c = useDev((st) => st.scope.ch[i]), dev = useDevice(), off = !c.on || !!cmdOff(dev, 'CHAN1:COUP');
+  return <Seg size="xs" value={c.coup} options={[{ id: 'DC', label: 'DC', disabled: off }, { id: 'AC', label: 'AC', disabled: off }]} onChange={(coup) => patchCh(i, { coup })} />;
 }
 
 export function HorizontalFold() {
   const s = useDev((st) => st.scope);
-  const xy = useDev((st) => st.xy);
-  const tb = TIMEBASES[s.tb];
+  const xy = useDev((st) => st.xy), dev = useDevice();
+  const tb = s.tb, steps = timebaseSteps(dev, xy);
   return (
     <Fold title={t('Horizontal')} summary={`${fmtTime(tb)}/div · ${fmtTime(s.hoff)}`} {...useFold('hor')}>
       <div className="space-y-3">
-        <Stepper label={t('Time/div')} value={s.tb} count={xy ? XY_TB_MAX + 1 : TIMEBASES.length} display={fmtTime(tb)} onChange={(tb) => setScope({ tb })} />
-        <Slider label={t('Offset')} value={s.hoff / tb} min={-5} max={5} step={0.1} show={fmtTime(s.hoff)} onChange={(d) => setScope({ hoff: d * tb })} />
+        <Stepper label={t('Time/div')} value={stepAt(steps, tb)} count={steps.length} display={fmtTime(tb)} onChange={(k) => setScope({ tb: steps[k] })} />
+        <Slider label={t('Offset')} off={cmdOff(dev, 'TIM:OFFS')} value={s.hoff / tb} min={-5} max={5} step={0.1} show={fmtTime(s.hoff)} onChange={(d) => setScope({ hoff: d * tb })} />
       </div>
     </Fold>
   );
@@ -109,10 +109,10 @@ const SWEEP_LABEL = { AUTO: N_('Auto'), NORM: N_('Normal'), SING: N_('Single') }
 
 export function TriggerFold({ say }: { say: (m: string) => void }) {
   const s = useDev((st) => st.scope);
-  const one = oneInput(useDev((st) => st.model));
+  const ch2 = ch2Off(useDevice());
   return (
     <Fold title={t("Trigger")} summary={`${trigText(s.trig)} · ${t(SWEEP_LABEL[s.sweep])}`} {...useFold('trig')}
-      tail={<Seg size="xs" value={s.trig.src} options={[{ id: 1, label: 'CH1', disabled: !s.ch[0].on }, { id: 2, label: 'CH2', disabled: !s.ch[1].on, title: one ? t(ONE_INPUT) : undefined }]} onChange={(src) => setScope({ trig: { ...s.trig, src } })} />}
+      tail={<Seg size="xs" value={s.trig.src} options={[{ id: 1, label: 'CH1', disabled: !s.ch[0].on }, { id: 2, label: 'CH2', disabled: !s.ch[1].on, title: ch2 }]} onChange={(src) => setScope({ trig: { ...s.trig, src } })} />}
     >
       <TriggerBody s={s} set={setScope} say={say} />
     </Fold>
@@ -142,7 +142,7 @@ export function useScopeKeys(say: (m: string) => void, channels: boolean) {
   useEffect(() => {
     const say = (m: string) => toast(m);
     const onKey = (e: KeyboardEvent) => {
-      const st = useDev.getState();
+      const st = useDev.getState(), dev = deviceOf(st);
       const field = typingIn(e);
       const slider = (e.target as Element).matches('input[type="range"]'); // its own arrow keys
       const dialog = document.querySelector('[role="dialog"]') !== null; // the Measure picker
@@ -152,9 +152,10 @@ export function useScopeKeys(say: (m: string) => void, channels: boolean) {
       const step = (k: number, n: number, d: number) => clamp(k + d, 0, n - 1);
       const vdiv = (d: number) => {
         if (!s.ch[i].on) return say(t('CH{n} is off', { n: i + 1 }));
-        patchCh(i, { vdivMv: VDIV_MV[step(VDIV_MV.indexOf(s.ch[i].vdivMv), VDIV_MV.length, d)] });
+        const steps = vdivSteps(dev);
+        patchCh(i, { vdivMv: steps[step(stepAt(steps, s.ch[i].vdivMv), steps.length, d)] });
       };
-      const tb = (d: number) => st.patch('scope', { tb: step(s.tb, st.xy ? XY_TB_MAX + 1 : TIMEBASES.length, d) });
+      const tb = (d: number) => { const steps = timebaseSteps(dev, st.xy); st.patch('scope', { tb: steps[step(stepAt(steps, s.tb), steps.length, d)] }); };
       const once = (f: () => void) => { if (!e.repeat) f(); };
       const act: Record<string, () => void> = {
         ' ': () => once(() => void (st.scopeStatus.stat === 'STOP' ? io.scopeRun() : io.scopeStop())),
@@ -163,7 +164,7 @@ export function useScopeKeys(say: (m: string) => void, channels: boolean) {
         ...(channels ? {
           ArrowDown: () => vdiv(-1), ArrowUp: () => vdiv(1),
           1: () => { sel.current = 0; say(t('CH1: ↑/↓ step its Volts/div')); },
-          2: () => { if (!oneInput(st.model)) { sel.current = 1; say(t('CH2: ↑/↓ step its Volts/div')); } },
+          2: () => { if (!ch2Off(dev)) { sel.current = 1; say(t('CH2: ↑/↓ step its Volts/div')); } },
         } : {}),
       };
       Object.assign(act, zoomKeys(st, channels), historyKeys(st, channels));

@@ -25,6 +25,10 @@
   --color-chart-grid: #30363d;
   --color-fft: #d946ef;
   --color-math: #4ade80;
+  --color-ref1: #f472b6;
+  --color-ref2: #fb923c;
+  --color-ref3: #a78bfa;
+  --color-ref4: #e5e7eb;
   --color-on-accent: #ffffff;
   --color-on-fill: #000000;
   --color-on-danger: #ffffff;
@@ -62,6 +66,10 @@
   --color-chart-grid: #26262b;
   --color-fft: #ff6ad5;
   --color-math: #5dff8f;
+  --color-ref1: #f472b6;
+  --color-ref2: #fb923c;
+  --color-ref3: #a78bfa;
+  --color-ref4: #e5e7eb;
   --color-on-accent: #09090b;
   --color-on-fill: #000000;
   --color-on-danger: #000000;
@@ -95,6 +103,10 @@
   --color-chart-grid: #e0e5ed;
   --color-fft: #a31ab0;
   --color-math: #1d7a2a;
+  --color-ref1: #be185d;
+  --color-ref2: #c2410c;
+  --color-ref3: #6d28d9;
+  --color-ref4: #374151;
   --color-on-accent: #ffffff;
   --color-on-fill: #ffffff;
   --color-on-danger: #ffffff;
@@ -128,6 +140,10 @@
   --color-chart-grid: #cfd5c7;
   --color-fft: #85198c;
   --color-math: #2e6a10;
+  --color-ref1: #be185d;
+  --color-ref2: #c2410c;
+  --color-ref3: #6d28d9;
+  --color-ref4: #374151;
   --color-on-accent: #ffffff;
   --color-on-fill: #ffffff;
   --color-on-danger: #ffffff;
@@ -172,6 +188,8 @@ body {
 .head-legend .u-series { white-space: nowrap; }
 /* DMM: room for the longest value, so hovering never rewraps the header and moves the chart. */
 .dmm-legend .u-value { display: inline-block; min-width: 11ch; text-align: left; }
+/* The armed preview's series: its value under the cursor isn't a reading, so the legend leaves it out. */
+.dmm-legend[data-kind='line'] .u-series:nth-child(3) { display: none; }
 
 /* Menus sit under their button by CSS anchor positioning. Browsers without it (Safari < 26, older Firefox)
    would leave an open menu off screen: centre it instead. */

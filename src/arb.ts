@@ -1,10 +1,10 @@
 // AWG tables (codes 0–4095): the meter's CSV format, built-in presets, a scope trace, and the
 // SOUR:ARB:DATA block payload (little-endian int16, firmware docs/AWG.md).
-import type { Model, MODELS } from './device';
+import type { GenCaps } from './caps';
 import { N_, t } from './i18n';
 
 export const CODE_MAX = 4095;
-export type ArbLimits = NonNullable<(typeof MODELS)[Model]['arb']>;
+export type ArbLimits = NonNullable<GenCaps['arb']>;
 
 export const pointsError = (n: number, lim: ArbLimits) =>
   n < lim.minPts || n > lim.maxPts ? t('{n} points: this meter takes {min} to {max}', { n, min: lim.minPts, max: lim.maxPts }) : null;

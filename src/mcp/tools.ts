@@ -1,7 +1,8 @@
 // The agent's tool catalog (MCP, issue #91) and the gates every call passes before it reaches the
 // device. Pure: the catalog is defined once here and sent to Electron main (electron/mcp-server.cjs),
 // which only serves it; src/mcp/bridge.ts runs the calls over the app's one Link.
-import { DMM_FUNCS, fwHas, SHAPES, TRIG_TYPES } from '../device';
+import { msgText, type Caps } from '../caps';
+import { DMM_FUNCS, SHAPES, TRIG_TYPES } from '../device';
 import { FOLDERS } from '../files';
 import { holdMs, keyCommand, needsConfirm, PANEL_KEYS, type PanelKeyId } from '../panel';
 import { SETUP_PROTOCOLS, SETUP_PRESETS, setupFromArgs } from '../decode/setup';
@@ -332,9 +333,9 @@ export function generatorGate(args: Args, locked: boolean): string | null {
 
 // A panel key as the remote panel presses it (src/panel.ts), with its confirmations turned into
 // confirm:true. REL's long press powers the device off: never from an agent.
-export function pressKeyGate(args: Args, fw: string | undefined, locked: boolean): { cmd: string; key: PanelKeyId; long: boolean } | { error: string } {
+export function pressKeyGate(args: Args, caps: Caps, locked: boolean): { cmd: string; key: PanelKeyId; long: boolean } | { error: string } {
   if (locked) return { error: LOCKED_TEXT };
-  if (!fwHas(fw, 'panelKeys')) return { error: `Panel keys need OpenOSC 0.21.15 or newer (this device runs ${fw ?? 'an unknown firmware'})` };
+  if (!caps.panelKeys) return { error: `Panel keys: ${msgText(caps.why.panelKeys)} (this device runs ${caps.firmware})` };
   const key = args.key as PanelKeyId, long = args.long === true;
   if (key === 'REL' && long) return { error: 'A long REL press can power the device off: refused for agents.' };
   const ask = needsConfirm(key, holdMs(key, long));

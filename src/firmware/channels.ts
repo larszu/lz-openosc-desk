@@ -2,7 +2,7 @@
 // LZ: larszu/OpenOSC pre-releases tagged lz-v<version>-<sha7>, builds of bve main plus the lz branch's
 // patches, none of them tested on hardware. The repos themselves are in electron/firmware-repos.cjs:
 // the renderer only ever names a channel.
-import { fwAtLeast, type Model } from '../device';
+import { versionAtLeast, type Model } from '../caps';
 import { defaultRelease, namedAsset, type Release } from './image';
 
 export type FirmwareChannel = 'official' | 'lz';
@@ -13,7 +13,7 @@ export const LZ_NOTE = 'fork build, not tested on hardware';
 export const KEYLESS_SINCE = '0.22.8';
 export function keylessRelease(channel: FirmwareChannel, tag: string): boolean {
   if (channel === 'lz') return parseLzTag(tag) !== null;
-  return /^v\d+\.\d+\.\d+$/.test(tag) && fwAtLeast(tag.slice(1), KEYLESS_SINCE);
+  return /^v\d+\.\d+\.\d+$/.test(tag) && versionAtLeast(tag.slice(1), KEYLESS_SINCE);
 }
 
 // The LZ repo also mirrors bve's plain v-tags; those are official builds and stay out of the LZ list.

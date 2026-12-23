@@ -1,7 +1,6 @@
 // Which part of a record goes on screen: the normal 10-div window, a stopped record's zoom, and the stopped pass's
 // wake-up on a zoom change.
 import { type State, useDev } from '../store';
-import { TIMEBASES } from '../device';
 import { clamp } from '../format';
 import { get, set } from './core';
 import { pretrigIdx } from '../frame';
@@ -22,7 +21,7 @@ export const LIVE_PTS = 1024; // ~screen width
 // `zoom` (a stopped record's, heldZoom): that window instead, cut the same way.
 export function screenWindow(samples: number, interval: number, origin0: number, s: Pick<Scope, 'tb'> & { trig: Pick<Scope['trig'], 'pos'> }, zoom: View | null = null) {
   if (zoom) return cut(samples, zoom.start, zoom.len);
-  const pos = s.trig.pos / 100, len = (10 * TIMEBASES[s.tb]) / interval, S = Math.round(len);
+  const pos = s.trig.pos / 100, len = (10 * s.tb) / interval, S = Math.round(len);
   const idx = Math.round(-origin0 / interval), trig = idx > 0 ? idx : pretrigIdx(samples, s.trig.pos);
   return cut(samples, trig - pos * (S < samples && len + 3 > LIVE_PTS ? S : len), len); // whole samples: placed by S
 }

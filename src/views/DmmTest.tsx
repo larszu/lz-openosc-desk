@@ -3,7 +3,8 @@
 import { clsx } from 'clsx';
 import { Download, Trash2 } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { dmmFormatter, dmmLabel, dmmScale, type DmmFunc } from '../device';
+import { dmmLabel, dmmScale, type DmmFunc } from '../device';
+import { deviceOf, dmmFormat } from './screens';
 import {
   clearBatch, fmtEntry, isTestFunc, judge, parseEntry, refMax, setSound, setTestRef, summarize, TEST_FUNCS, TEST_UNIT,
   type TestFunc, type TestRef, type TolMode,
@@ -15,7 +16,7 @@ import { useDev } from '../store';
 import { t } from '../i18n';
 import { Btn, Panel, Seg } from '../ui';
 import { Warnings } from './Dmm';
-import { tone, unlockTone } from './tone';
+import { unlockTone } from '../tone';
 
 const NO_REF: TestRef = { ref: '', tol: '1', mode: 'percent' };
 const SHOWN_ROWS = 50;
@@ -64,7 +65,7 @@ function Verdict({ func, entry: { ref, band } }: { func: TestFunc; entry: Entry 
   const reading = useDev(liveReading);
   const phase = useDev((s) => s.test.phase);
   const rangeMax = useDev((s) => s.ranges[s.dmm.range]);
-  const format = useDev((s) => dmmFormatter(s.idn?.fw, func));
+  const format = useDev((s) => dmmFormat(deviceOf(s), func));
   const v = reading?.v ?? null;
   const judged = phase === 'stable' ? judgedOf(v, ref, band) : null;
   const shown = v === null ? null : format(v, dmmScale(func, rangeMax));
@@ -145,7 +146,7 @@ function EntryField({ label, text, note: { bad, text: note }, onCommit }: { labe
   );
 }
 
-// A tone per captured row, PASS or FAIL, while Sound is on (`captured` only grows, the cap doesn't stop it).
+// An alert per captured row, High for PASS, Low for FAIL, while Sound is on (`captured` only grows, the cap doesn't stop it).
 function useSound() {
   const captured = useDev((s) => s.test.captured);
   const seen = useRef(captured);
@@ -153,7 +154,7 @@ function useSound() {
     if (captured === seen.current) return;
     seen.current = captured;
     const { sound, rows } = useDev.getState().test;
-    if (sound && rows.length) tone(rows[rows.length - 1].verdict);
+    if (sound && rows.length) io.alert(rows[rows.length - 1].verdict === 'PASS' ? 'high' : 'low');
   }, [captured]);
 }
 

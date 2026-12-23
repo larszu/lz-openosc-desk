@@ -7,7 +7,7 @@ import {
   type Batch, type TestRow, type Track,
 } from '../src/dmmtest.ts';
 import { useDev } from '../src/store.ts';
-import { tone, unlockTone } from '../src/views/tone.ts';
+import { tone, unlockTone } from '../src/tone.ts';
 
 
 // --- parseSI: infix, case, micro signs, junk, overflow
@@ -155,12 +155,12 @@ assert.deepEqual([tolText({ ref: '300p', tol: '30', mode: 'absolute' }, 'CAP'), 
 }
 
 // --- sound: no AudioContext (Node has none) or one that throws (blocked) is silence, never an error that would
-// lose the row being captured; a working one plays one PASS beep and two FAIL beeps
+// lose the row being captured; a working one plays one High beep and two Low beeps
 {
-  assert.doesNotThrow(() => tone('PASS'), 'no AudioContext');
+  assert.doesNotThrow(() => tone('high'), 'no AudioContext');
   const g = globalThis as { AudioContext?: unknown };
   g.AudioContext = class { constructor() { throw new Error('blocked'); } };
-  assert.doesNotThrow(() => tone('FAIL'), 'a throwing AudioContext');
+  assert.doesNotThrow(() => tone('low'), 'a throwing AudioContext');
   // Safari: a context runs only if started inside a click (the Sound checkbox); later it can be paused again
   // (a hidden tab): a beep then waits for the resume instead of being scheduled on a stopped clock.
   let started = 0, resumed = 0;
@@ -174,12 +174,12 @@ assert.deepEqual([tolText({ ref: '300p', tol: '30', mode: 'absolute' }, 'CAP'), 
   };
   unlockTone();
   assert.deepEqual([made !== null, resumed], [true, 1], 'the checkbox click creates and starts the context');
-  tone('PASS');
+  tone('high');
   const pass = started;
-  tone('FAIL');
-  assert.deepEqual([pass, started - pass], [1, 2], 'PASS one beep, FAIL two');
+  tone('low');
+  assert.deepEqual([pass, started - pass], [1, 2], 'High one beep, Low two (the rest plays nothing)');
   made!.state = 'interrupted';
-  tone('PASS');
+  tone('high');
   assert.equal(started, 3, 'paused: nothing scheduled on the stopped clock');
   await Promise.resolve();
   assert.deepEqual([resumed, started], [2, 4], 'it plays once resumed');

@@ -1,15 +1,21 @@
 import { create } from 'zustand';
-import { fwHas, ONE_INPUT, oneInput, SIGNAL_NONE, WORKSPACES, XY_TB_MAX, type Persist, type ServoSpan, type DmmFunc, type HoldMode, type LinkKind, type Mode, type Model, type Profile, type GenFunc, type Signal, type TrigType, type VoltWarn, type TrigWhen, type Workspace, type Reduction } from './device';
+import { SIGNAL_NONE, WORKSPACES, type Persist, type ServoSpan, type DmmFunc, type HoldMode, type LinkKind, type Mode, type Profile, type GenFunc, type Signal, type Slope, type TrigType, type VoltWarn, type TrigWhen, type Workspace, type Reduction } from './device';
 import { DEC_DEFAULTS, type Decoder, type DecSetup } from './decoder';
 import { emptyStats, type DmmStats } from './stats';
 import { IMP_R, type BodePt } from './bodeMath';
+import { NO_SAVED, type BodeKey, type BodeSaved } from './bodeRefs';
 import { MEAS_KEYS } from './meas';
 import type { FftSpan, FftWindow } from './fft';
 import type { Interp, MathOp, XySrc } from './frame';
 import { N_, t } from './i18n';
 import type { TcType } from './thermocouple';
 import { CAL_NONE, type CalView } from './cal';
+import type { Caps } from './caps';
+import { msgText, noDevice } from './caps';
+import { derivedOff } from './caps/derive';
 import type { TestFunc, TestRef, TestRow } from './dmmtest';
+import type { DbType } from './format';
+import type { LoopNames, LoopSet } from './loop';
 
 // Colour themes; their colours are in index.css. The first is the default.
 export const THEMES = [
@@ -35,7 +41,7 @@ type Sweep = 'AUTO' | 'NORM' | 'SING';
 // slope: also the qualified types' polarity (one firmware field). level: Edge and Pulse; lvLow/lvHigh:
 // the Runt and Rise/fall band (volts); tLow/tUpp: time limits (seconds).
 export type ScopeTrig = {
-  type: TrigType; src: 1 | 2; slope: 'POS' | 'NEG'; level: number; nrej: boolean; pos: number;
+  type: TrigType; src: 1 | 2; slope: Slope; level: number; nrej: boolean; pos: number;
   when: TrigWhen; tLow: number; tUpp: number; lvLow: number; lvHigh: number;
 };
 export const CURSOR_MODES = ['OFF', 'T', 'V', 'TV'] as const; // the device's Off / Time / Level / Time+Level
@@ -53,10 +59,12 @@ export const MEAS_PICKS = [
 export type MeasPick = (typeof MEAS_PICKS)[number];
 export const MEAS_MAX = 8;
 export const TREND_WINDOWS = [10, 60, 600, 3600, 0] as const; // DMM trend, seconds (0: all)
-type TrendY = { key: string; lo: number; hi: number }; // `key`: the function and unit it was set in
+type TrendY = { key: string; lo: number; hi: number; byTrig?: true }; // `key`: chartKey it was set in; `byTrig`: fitted to the trigger levels
 export type XyStyle = 'dots' | 'lines';
 export const FFT_SCALES = ['DBV', 'DBFS', 'LIN'] as const;
 export type FftScale = (typeof FFT_SCALES)[number];
+export const DMM_FONTS = ['MONO', 'SANS'] as const; // DMM readout: bold mono (default) or medium sans
+export type DmmFont = (typeof DMM_FONTS)[number];
 export type SaveOff = 'unavailable' | 'full' | 'other-tab' | 'failed'; // why the DMM recording isn't saved
 export type Cond = { above: boolean; v: number }; // a logging trigger condition, `v` in the base unit
 // The logging trigger (dmmlog.ts). `key`: the function and unit the conditions were entered in.
@@ -75,22 +83,25 @@ export type State = {
   error: string | null;
   errors: number;
   idn: { model: string; serial: string; fw: string } | null;
-  fwWarn: string | null; // firmware below FW.min or unreadable ('' then): connect waits for answerFw
-  model: Model; // detected on connect (SOUR:VOLT? exists on ZT706S only)
-  tone: boolean; // SYST:CAP? DATA lists TONE: Bode points measured by WAV:TONE? (bve#614)
+  fwWarn: boolean; // caps.firmwareAsk is shown: connect waits for answerFw
+  caps: Caps; // what the connected device can do (src/caps), learned on connect
   profile: Profile;
   via: LinkKind; // the link the session runs over (set when it opens)
   voltWarn: VoltWarn | null; // the meter's Voltage warning settings (0.23 level); null: the fixed ones; fresh per link
+  loopSet: LoopSet | null; // the meter's 4-20 mA loop settings, read while in the loop; null: unread; fresh per link
+  loopNames: LoopNames | null; // the meter's preset and unit names for them; fresh per link
   signal: Signal; // the Wireless Module's level and the panel's warning (0.23 level, Wi-Fi/BLE); fresh per link
   par: boolean; // SYST:PAR on (0.22 level): the meter serves scope and DMM in this session, whatever `profile`
   mode: Mode;
   remote: boolean;
+  devShows: string | null; // MODE=1 device on neither instrument: its SYST:MODE? word (GEN); the panel doesn't switch back
   console: boolean;
   consoleLog: string[];
   shot: boolean;
   panel: boolean; // the remote front panel (views/RemotePanel.tsx)
   fwUpdate: boolean; // the firmware update dialog (views/FirmwareUpdate.tsx)
   games: boolean; // the Retro-Go library dialog (views/Games.tsx), open in every shell like fwUpdate
+  appUpdate: boolean; // the app's own update dialog (views/AppUpdate.tsx), desktop only
   fwPreset: FwPreset | null; // an image the firmware dialog opens with instead of the latest release
   // Who holds the link across UI events: the Files dialog, a Bode sweep (up to the end of its restore) or the
   // Scope calibration dialog. While set, no live loop runs and a mode switch or the other holder is refused.
@@ -104,6 +115,7 @@ export type State = {
   cursors: CursorMode;
   scopeFolds: ScopeFold[];
   scopeMeas: MeasPick[];
+  scopeMark: MeasPick | null; // the readout whose markers the trace shows (meas.ts hasMarks); not saved
   workspace: Partial<Record<Mode, Workspace>>; // the second row per instrument (device.ts WORKSPACES); unset = its first
   // The Multimeter's Test workspace (written by dmmtest.ts only). `captured` only grows (the sound follows it);
   // `dropped`: rows lost to the cap; `phase`: the part between the probes now.
@@ -116,6 +128,14 @@ export type State = {
     low: number; high: number; count: number; from: 'csv' | 'preset' | 'trace'; preset: string; trace: string;
   };
   trendWin: number;
+  // DMM readout's dB level in AC V/mV (panel-computed, kept) and dB rel's reference in volts (session only).
+  dmmDb: DbType;
+  dmmFont: DmmFont;
+  // Connect card: offer every serial port, not only OpenOSC's USB ID (other firmware has none of its own); a typed
+  // WebSocket address (a firmware's simulator), '' for the Wireless Module's own. Not saved: a reload is OpenOSC's again.
+  allPorts: boolean;
+  wsAddr: string;
+  dmmDbRef: number | null;
   trendY: TrendY | null;
   fft: boolean;
   fftWin: FftWindow;
@@ -143,6 +163,11 @@ export type State = {
   logging: boolean;
   armed: boolean; // waiting for `trig.start`; never while logging
   trig: Trig; // app-only: never in the `dmm` slice, which is diffed into SCPI
+  trigSound: boolean; // alerts on trigger starts and stops; off on every load, kept across function changes
+  // Logging or armed and no more readings (io/dmmWatch.ts): since when (ms), and whether the meter is silent or the link
+  // was lost, which ended the log. lostSound: alerts on it; off on every load.
+  dataLost: { at: number; why: 'silent' | 'link' } | null;
+  lostSound: boolean;
   update: boolean; // a newer deploy exists (src/pwa.ts); the user decides when to reload
   offline: boolean; // working without a device: the offline shell (src/offline.ts)
 
@@ -157,6 +182,7 @@ export type State = {
   // `func`/`tc`: what the meter measured it as (`RES?` field 0, the app type), which lags a click by the CONF.
   reading: { v: number | null; over: boolean; blank: boolean; sec: number | null; seq: number; func?: DmmFunc; tc?: TcType | null } | null;
   decodeRev: number; // moves on every change of the decoder state (io/decode.ts `decodeData`, kept out of the store)
+  previewRev: number; // moves on every change of the armed preview (dmmlog.ts `dmmPreview`)
   recRev: number; // moves on every change of the recording (dmmlog.ts `dmmRec`, kept out of the store)
   dstats: DmmStats; // of every recorded reading; `n` is the recording's count
   recorded: { func: DmmFunc; fahrenheit: boolean; rangeMax?: number; tc?: TcType } | null; // what the recording holds (no `tc`: type K)
@@ -168,7 +194,7 @@ export type State = {
   scope: {
     sweep: Sweep;
     ch: [Channel, Channel];
-    tb: number; // index into TIMEBASES
+    tb: number; // s/div, one of the device's timebases
     hoff: number; // seconds, time at screen centre
     trig: ScopeTrig;
     mdepth: number;
@@ -186,28 +212,43 @@ export type State = {
 
   // The meter's decoder setup (FW.v022, device.ts DEC_FIELDS), synced like the other slices (io/decoder.ts).
   dec: DecSetup;
-  gen: { shape: GenFunc; freq: number; arbRate: number; duty: number; prof: 'DED' | 'LOW' | 'HIGH' | 'CUST'; low: number; high: number; drive: 'FACT' | 'PWM'; amp: number; out: boolean; startup: boolean };
+  gen: { shape: GenFunc; freq: number; arbRate: number; duty: number; prof: 'DED' | 'LOW' | 'HIGH' | 'CUST'; low: number; high: number; drive: 'FACT' | 'PWM'; amp: number; offset: number; out: boolean; startup: boolean };
   // points: the Sweep workspace's result, zPoints the Impedance one's (both H = CH2/CH1 points; a sweep fills the
-  // workspace it started on). The settings are shared.
-  bode: { start: number; stop: number; custom: boolean; ppd: number; count: number; running: boolean; stopping: boolean; progress: number; at: number | null; points: BodePt[]; zPoints: BodePt[] };
+  // workspace it started on). The settings are shared; `ran`: the plan each result was swept with (settings may change after).
+  bode: {
+    start: number; stop: number; custom: boolean; ppd: number; count: number; running: boolean; stopping: boolean; progress: number; at: number | null;
+    points: BodePt[]; zPoints: BodePt[]; ran: Partial<Record<'points' | 'zPoints', BodeRan>>;
+  };
   bodeR: number; // Impedance: the known series resistor, Ω (view-only, prefs)
+  bodeSaved: BodeSaved; // refs R1/R2 and the last finished sweep per workspace, mirrored to storage (bodeSaved.ts)
+  bodeRestored: Partial<Record<BodeKey, number>>; // a restored result's sweep time, until the next sweep there
+  bodeNorm: 0 | 1 | null; // Sweep shown minus R1/R2
+  bodeUnstored: boolean; // the last write of bodeSaved failed: finished results count as unsaved again
 
   set: (p: Partial<State>) => void;
   patch: <K extends 'dmm' | 'scope' | 'gen' | 'dec' | 'bode'>(k: K, p: Partial<State[K]>) => void;
 };
 
 // What a reload or close would lose: the DMM log and Bode results exist only in memory.
-export const unsavedData = (s: State) => s.dstats.n > 0 || s.bode.running || s.bode.points.length > 0 || s.bode.zPoints.length > 0;
+// A sweep's plan: first and last planned frequency, planned points, points per decade (null: a Custom count).
+export type BodeRan = { start: number; stop: number; n: number; ppd: number | null };
+
+// Finished Bode results are kept (bodeSaved.ts): only a running sweep would be lost, or any result once storing failed.
+export const unsavedData = (s: State) =>
+  s.dstats.n > 0 || s.bode.running || (s.bodeUnstored && (s.bode.points.length > 0 || s.bode.zPoints.length > 0));
 
 // Why MATH can't be shown now, null when it can. MATH pairs both channels of one WAV:FRAM? acquisition (as X-Y):
 // slower records come per channel, two acquisitions while running.
-export function mathBlocker(st: Pick<State, 'model' | 'scope' | 'idn'>): string | null {
-  if (oneInput(st.model)) return t(ONE_INPUT);
-  if (!fwHas(st.idn?.fw, 'desktop')) return t('MATH needs firmware 0.21.9 or newer (both channels from one acquisition)');
+export function mathBlocker(st: Pick<State, 'caps' | 'scope'>): string | null {
+  const off = derivedOff(st.caps).math;
+  if (off) return msgText(off)!;
   if (!(st.scope.ch[0].on && st.scope.ch[1].on)) return t('MATH needs CH1 and CH2 on');
-  return st.scope.tb > XY_TB_MAX ? t('MATH needs 100 ms/div or faster') : null;
+  return st.scope.tb > st.caps.scope.xyMaxTb ? t('MATH needs 100 ms/div or faster') : null;
 }
 export const mathShown = (st: State) => st.math.op !== 'OFF' && !mathBlocker(st);
+// The focused readout stays while it is chosen and its trace shown; otherwise it is dropped, not paused, so
+// choosing it again later doesn't bring its markers back unasked.
+const markKept = (st: State, p: MeasPick) => st.scopeMeas.includes(p) && (p[0] === '2' ? mathShown(st) : st.scope.ch[+p[0] as 0 | 1].on);
 
 // View-only: no SCPI, no loop restart, no profile change; the instrument's loop reads it each pass.
 export const setWorkspace = <M extends Mode>(mode: M, id: (typeof WORKSPACES)[M][number]['id']) =>
@@ -218,22 +259,25 @@ export const useDev = create<State>((set) => ({
   error: null,
   errors: 0,
   idn: null,
-  fwWarn: null,
-  model: 'ZT703S',
-  tone: false,
+  fwWarn: false,
+  caps: noDevice(),
   profile: 'DS1052',
   via: 'usb',
   voltWarn: null,
+  loopSet: null,
+  loopNames: null,
   signal: SIGNAL_NONE,
   par: false,
   mode: 'scope',
   remote: false,
+  devShows: null,
   console: false,
   consoleLog: [],
   shot: false,
   panel: false,
   fwUpdate: false,
   games: false,
+  appUpdate: false,
   fwPreset: null,
   offline: false,
   lease: null,
@@ -245,10 +289,16 @@ export const useDev = create<State>((set) => ({
   cursors: 'OFF',
   scopeFolds: ['ch0', 'hor', 'trig'],
   scopeMeas: ['0:freq', '0:amp', '0:vpp', '0:duty', '1:freq', '1:amp', '1:vpp', '1:duty'], // the device's own set
+  scopeMark: null,
   workspace: {},
   test: { refs: {}, rows: [], captured: 0, dropped: 0, sound: false, phase: 'none' },
   arb: { source: 'NONE', points: 0, loaded: null, pending: null, low: 0, high: 4095, count: 200, from: 'preset', preset: 'sine', trace: 'r0' },
   trendWin: 60,
+  dmmDb: 'dBm50',
+  dmmFont: 'MONO',
+  allPorts: false,
+  wsAddr: '',
+  dmmDbRef: null,
   trendY: null,
   fft: false,
   fftWin: 'HANN',
@@ -271,6 +321,9 @@ export const useDev = create<State>((set) => ({
   logging: false,
   armed: false,
   trig: NO_TRIG,
+  trigSound: false,
+  dataLost: null,
+  lostSound: false,
 
   dmm: { func: 'VDC', auto: true, range: 0, hold: false, holdMode: 'MAN', rel: false, cj: null, tcType: null },
   ranges: [],
@@ -278,6 +331,7 @@ export const useDev = create<State>((set) => ({
   tc: null,
   tcCj: 25,
   reading: null,
+  previewRev: 0,
   recRev: 0,
   decodeRev: 0,
   dstats: emptyStats(),
@@ -292,7 +346,7 @@ export const useDev = create<State>((set) => ({
       { on: true, coup: 'DC', probe: 1, vdivMv: 1000, offsetDiv: 0, shiftDiv: 0 },
       { on: false, coup: 'DC', probe: 1, vdivMv: 1000, offsetDiv: 0, shiftDiv: 0 },
     ],
-    tb: 15,
+    tb: 1e-3,
     hoff: 0,
     trig: { type: 'EDGE', src: 1, slope: 'POS', level: 0, nrej: false, pos: 50, when: 'GRE', tLow: 1e-6, tUpp: 1e-5, lvLow: 0, lvHigh: 0 },
     mdepth: 131072,
@@ -303,9 +357,13 @@ export const useDev = create<State>((set) => ({
   scopeStatus: { stat: '—', srate: NaN, lastSweep: 'AUTO', fcnt: [NaN, NaN], qual: '', interleave: null, capture: { active: false, seq: NaN, since: 0 } },
 
   dec: { prot: 'OFF', ...DEC_DEFAULTS },
-  gen: { shape: 'SIN', freq: 1000, arbRate: 1000, duty: 50, prof: 'DED', low: 0, high: 4095, drive: 'FACT', amp: 3, out: false, startup: false },
-  bode: { start: 10, stop: 100_000, custom: false, ppd: 10, count: 100, running: false, stopping: false, progress: 0, at: null, points: [], zPoints: [] },
+  gen: { shape: 'SIN', freq: 1000, arbRate: 1000, duty: 50, prof: 'DED', low: 0, high: 4095, drive: 'FACT', amp: 3, offset: 0, out: false, startup: false },
+  bode: { start: 10, stop: 100_000, custom: false, ppd: 10, count: 100, running: false, stopping: false, progress: 0, at: null, points: [], zPoints: [], ran: {} },
   bodeR: IMP_R.initial,
+  bodeSaved: NO_SAVED,
+  bodeRestored: {},
+  bodeNorm: null,
+  bodeUnstored: false,
   mathR: IMP_R.initial,
 
   set: (p) => set(p),
@@ -313,6 +371,7 @@ export const useDev = create<State>((set) => ({
 }));
 
 export const set = (p: Partial<State>) => useDev.setState(p);
+useDev.subscribe((s) => { if (s.scopeMark && !markKept(s, s.scopeMark)) set({ scopeMark: null }); });
 
 export function patchCh(i: 0 | 1, p: Partial<Channel>) {
   const ch = [...useDev.getState().scope.ch] as [Channel, Channel];

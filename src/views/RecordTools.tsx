@@ -3,17 +3,17 @@
 import { Download } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { MATH_OPS, mathTrace, traceStats, type MathTraceOp } from '../analysis/mathtrace';
-import { alignRef, checkLimits, diffTrace, maskCheck, runAdd, runEmpty, runSigma, tallyAdd, type Limit, type Ref, type Tally } from '../analysis/reference';
+import { alignRef, checkLimits, diffTrace, maskCheck, runAdd, runEmpty, runSigma, tallyAdd, type Limit, type RecordRef, type Tally } from '../analysis/reference';
 import type { Frame } from '../dsp';
 import { MEAS_KEYS, measure } from '../dsp';
 import { colors } from '../theme';
 import * as io from '../io';
 import { Btn, Seg, Select } from '../ui';
 
-type Series = { v: Float32Array; color: string; xinc: number };
+type Series = { v: ArrayLike<number>; color: string; xinc?: number; x?: ArrayLike<number> }; // x: each point's place, rising (even steps without it)
 
 // A small line plot of one or more traces on a shared autoscaled axis; failing regions shaded.
-function TracePlot({ series, regions = [] }: { series: Series[]; regions?: [number, number][] }) {
+export function TracePlot({ series, regions = [] }: { series: Series[]; regions?: [number, number][] }) {
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const c = ref.current;
@@ -21,7 +21,7 @@ function TracePlot({ series, regions = [] }: { series: Series[]; regions?: [numb
     const dpr = devicePixelRatio || 1, W = (c.width = c.clientWidth * dpr), H = (c.height = c.clientHeight * dpr), g = c.getContext('2d')!;
     g.fillStyle = colors().plot; g.fillRect(0, 0, W, H);
     let mn = Infinity, mx = -Infinity, n = 0;
-    for (const s of series) { n = Math.max(n, s.v.length); for (const x of s.v) { if (x < mn) mn = x; if (x > mx) mx = x; } }
+    for (const s of series) { n = Math.max(n, s.v.length); for (let i = 0; i < s.v.length; i++) { const x = s.v[i]; if (x < mn) mn = x; if (x > mx) mx = x; } }
     if (!Number.isFinite(mn) || n < 2) return;
     if (mn === mx) { mn -= 1; mx += 1; }
     const X = (i: number) => (i / (n - 1)) * W, Y = (x: number) => H - ((x - mn) / (mx - mn)) * (H - 8) - 4;
@@ -31,10 +31,11 @@ function TracePlot({ series, regions = [] }: { series: Series[]; regions?: [numb
     for (const s of series) {
       g.strokeStyle = s.color; g.lineWidth = dpr; g.beginPath();
       const step = Math.max(1, Math.floor(s.v.length / W));
+      const at = s.x, x0 = at?.[0] ?? 0, dx = at ? at[at.length - 1] - x0 : 0, px = (i: number) => (at && dx > 0 ? ((at[i] - x0) / dx) * W : X(i));
       let first = true;
       for (let i = 0; i < s.v.length; i += step) {
         if (Number.isNaN(s.v[i])) { first = true; continue; }
-        if (first) { g.moveTo(X(i), Y(s.v[i])); first = false; } else g.lineTo(X(i), Y(s.v[i]));
+        if (first) { g.moveTo(px(i), Y(s.v[i])); first = false; } else g.lineTo(px(i), Y(s.v[i]));
       }
       g.stroke();
     }
@@ -79,7 +80,7 @@ export function MathTab({ rec }: { rec: Frame[] }) {
 
 const MAX_REFS = 4;
 export function ReferenceTab({ f }: { f: Frame }) {
-  const [refs, setRefs] = useState<Ref[]>([]);
+  const [refs, setRefs] = useState<RecordRef[]>([]);
   const [sel, setSel] = useState(0);
   const [tolMv, setTolMv] = useState(100);
   const [tally, setTally] = useState<Tally>({ tested: 0, passed: 0, failed: 0 });

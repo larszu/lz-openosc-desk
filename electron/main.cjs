@@ -1,42 +1,39 @@
 // Desktop shell for the panel. The renderer is the same Vite build as the web app; Web Serial
 // runs in Chromium, so the shell only has to grant the serial permission and pick the port.
 // CommonJS on purpose: the packed package.json must not make Node parse this as ESM.
-const { app, BrowserWindow, ipcMain, protocol, net, session, shell, Menu } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, protocol, net, session, shell, Menu } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const mcp = require('./mcp-server.cjs');
 const firmware = require('./firmware.cjs');
 const games = require('./games.cjs');
+const { autoPort, chooser } = require('./serial.cjs');
+const { createUpdater, packageArch, registerUpdates } = require('./updates.cjs');
 
-const VID = 0x0483; // OpenOSC CDC/USBTMC (STM32 VID)
-const PID = 0x572a;
 const DIST = path.join(__dirname, '..', 'dist');
 const DEV_URL = process.env.OPENOSC_DEV_URL; // e.g. http://localhost:4199 while developing
+// Window and task bar icon on Windows and Linux (macOS takes the bundle icon). public/icon.png is
+// the padded app version from larszu/lz-icons; Vite copies it into dist/.
+const ICON = fs.existsSync(path.join(DIST, 'icon.png'))
+  ? path.join(DIST, 'icon.png')
+  : path.join(__dirname, '..', 'public', 'icon.png');
 
 // Web Serial needs a secure context: serve dist/ from a privileged app:// origin instead of file://.
 protocol.registerSchemesAsPrivileged([
   { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
 ]);
 
-// Electron reports vendorId/productId as strings; accept decimal and hex spellings.
-const id = (v) => {
-  if (v == null) return NaN;
-  const s = String(v);
-  return /^0x/i.test(s) || /[a-f]/i.test(s) ? parseInt(s, 16) : parseInt(s, 10);
-};
-const isOpenOsc = (p) => {
-  const v = id(p.vendorId), d = id(p.productId);
-  return (v === VID || parseInt(String(p.vendorId), 16) === VID) && (d === PID || parseInt(String(p.productId), 16) === PID);
-};
-
 function wireSerial(ses) {
   ses.setPermissionCheckHandler((_wc, permission) => permission === 'serial' || permission === 'clipboard-sanitized-write');
   ses.setDevicePermissionHandler((d) => d.deviceType === 'serial');
+  let all = false; // "Show all serial ports" is on for the next request (src/io/index.ts pickPort)
+  ipcMain.handle('serial:all', () => { all = true; });
   ses.on('select-serial-port', (event, portList, _wc, callback) => {
     event.preventDefault();
-    const hit = portList.find(isOpenOsc) ?? portList.find((p) => id(p.vendorId) === VID);
-    callback(hit ? hit.portId : ''); // '' = "No port selected", which the panel reports quietly
+    if (!all) return callback(autoPort(portList));
+    all = false;
+    dialog.showMessageBox(win0(), chooser(portList)).then(({ response }) => callback(portList[response]?.portId ?? ''), () => callback(''));
   });
 }
 
@@ -48,8 +45,34 @@ function freePath(dir, name) {
   for (let i = 1; fs.existsSync(file); i++) file = path.join(dir, `${stem} (${i})${ext}`);
   return file;
 }
+let saving = 0; // exports still being written: the app must not quit for an update then
 function wireDownloads(ses) {
-  ses.on('will-download', (_event, item) => item.setSavePath(freePath(app.getPath('downloads'), item.getFilename())));
+  ses.on('will-download', (_event, item) => {
+    saving++;
+    item.once('done', () => { saving--; });
+    item.setSavePath(freePath(app.getPath('downloads'), item.getFilename()));
+  });
+}
+
+// Updates of this app (issue #179); what the renderer is busy with, it checks itself (src/io/appUpdate.ts).
+const updater = createUpdater({
+  version: app.getVersion(), packaged: app.isPackaged, platform: process.platform, env: process.env,
+  arch: packageArch(process.platform, process.arch, app.runningUnderARM64Translation),
+  dir: () => app.getPath('downloads'), freePath, get: firmware.get, open: firmware.open, run: firmware.run,
+  openPath: (file) => shell.openPath(file), showItem: (file) => shell.showItemInFolder(file), quit: () => app.quit(),
+  busy: () => (saving ? 'An export is still being saved' : null),
+});
+
+// The page asks before it drops a DMM log or Bode result (beforeunload in src/pwa.ts). Electron shows no question for
+// that, it just doesn't close: ask here.
+function wireUnload(win) {
+  win.webContents.on('will-prevent-unload', (event) => {
+    const leave = dialog.showMessageBoxSync(win, {
+      type: 'warning', buttons: ['Stay', 'Leave'], defaultId: 0, cancelId: 0,
+      message: 'Leave without exporting?', detail: 'The DMM log or the last Bode result has not been exported.',
+    });
+    if (leave === 1) event.preventDefault(); // lets the page go
+  });
 }
 
 // Agent access (MCP, issue #91): the server runs here, the tools in the renderer (src/mcp/bridge.ts).
@@ -80,11 +103,13 @@ function createWindow() {
     minWidth: 900,
     minHeight: 600,
     title: 'LZ OpenOSC Desk',
+    icon: ICON,
     backgroundColor: '#0b1220',
     webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, preload: path.join(__dirname, 'preload.cjs') },
   });
   // A reload or a closed window never answers its pending agent calls; it registers its catalog again.
   win.webContents.on('did-start-loading', () => agent.reset('The app window reloaded'));
+  wireUnload(win);
   win.on('closed', () => agent.reset('The app window was closed'));
   win.webContents.once('did-finish-load', () => void startMcp());
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -106,6 +131,7 @@ app.whenReady().then(() => {
   wireDownloads(session.defaultSession);
   firmware.register();
   games.registerGames();
+  registerUpdates(ipcMain, updater);
   if (process.platform !== 'darwin') Menu.setApplicationMenu(null);
   createWindow();
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
