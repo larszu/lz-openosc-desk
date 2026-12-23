@@ -11,13 +11,16 @@ const basis = {
   productName: 'LZ OpenOSC Desk',
   copyright: `© ${new Date().getFullYear()} Lars Zumpe · based on OpenOSC Panel by Fyfar (MIT)`,
   directories: { output: 'release', buildResources: 'build' },
+  // Keep the emitted names, update metadata, and GitHub asset names identical.
+  artifactName: '${name}-${version}-${os}-${arch}.${ext}',
   files: ['dist/**/*', 'electron/**/*', 'package.json', 'LICENSE', '!node_modules/serialport/**', '!node_modules/@serialport/**'],
   npmRebuild: false,
   extraMetadata: { type: 'commonjs', main: 'electron/main.cjs' },
   mac: { icon: 'build/icon.icns', target: [{ target: 'dmg', arch: ['arm64', 'x64'] }, { target: 'zip', arch: ['arm64', 'x64'] }], category: 'public.app-category.developer-tools' },
   win: { icon: 'build/icon.ico', target: [{ target: 'nsis', arch: ['x64'] }, { target: 'portable', arch: ['x64'] }] },
   linux: { icon: 'build/icon.png', target: ['AppImage', 'deb'], category: 'Electronics', maintainer: 'Lars Zumpe' },
-  nsis: { oneClick: false, allowToChangeInstallationDirectory: true },
+  nsis: { oneClick: false, allowToChangeInstallationDirectory: true, artifactName: '${name}-${version}-win-${arch}-setup.${ext}' },
+  portable: { artifactName: '${name}-${version}-win-${arch}-portable.${ext}' },
   publish: [{ provider: 'github', owner: 'larszu', repo: 'lz-openosc-desk', releaseType: 'release' }],
 };
 
