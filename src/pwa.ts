@@ -17,7 +17,9 @@ async function syncOfflineCache() {
   ]);
   const cache = await caches.open(CACHE);
   await cache.addAll([...urls]);
-  for (const req of await cache.keys()) if (!urls.has(req.url)) await cache.delete(req);
+  // Read the language again: a pick during addAll cached its file, which this loop must not drop.
+  const keep = new Set([...urls, ...languageFile()]);
+  for (const req of await cache.keys()) if (!keep.has(req.url)) await cache.delete(req);
 }
 
 // Every build has a new hashed entry script, so a different one in the live index.html = new deploy.
@@ -37,11 +39,14 @@ async function checkForUpdate() {
   }
 }
 
-// Dev server stays uncached and never offers updates; offline/failed checks keep the current copy.
-// The single-file download (file://) can't register a SW or fetch './'; the desktop shell (app://) needs none.
-if (import.meta.env.PROD && 'serviceWorker' in navigator && location.protocol !== 'file:' && location.protocol !== 'app:') {
-  addEventListener('load', () => void syncOfflineCache().catch(() => {}));
-  subscribeLanguage(() => void caches.open(CACHE).then((c) => c.addAll(languageFile())).catch(() => {}));
+// Only the web build can update: single-file and module bundles inline their script; the desktop shell
+// (app://) has its own verified updater. Dev server and offline/failed checks keep the current copy.
+// Update discovery only needs fetch (Bluefy has no service worker); offline caching still needs the SW.
+if (import.meta.env.MODE === 'production' && location.protocol !== 'file:' && location.protocol !== 'app:') {
+  if ('serviceWorker' in navigator) {
+    addEventListener('load', () => void syncOfflineCache().catch(() => {}));
+    subscribeLanguage(() => void caches.open(CACHE).then((c) => c.addAll(languageFile())).catch(() => {}));
+  }
   const check = () => void checkForUpdate().catch(() => {});
   setInterval(check, 30 * 60_000);
   document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && check());

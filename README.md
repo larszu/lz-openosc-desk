@@ -520,6 +520,8 @@ Starting a game from the app would need a firmware change: a one-shot boot flag 
   saved too; scope captures and Bode results start fresh.
 - Each online launch loads the latest version. If a new one comes out while the panel is open,
   it asks first (**Update** / **Later**) and never reloads on its own, so an unsaved log is safe.
+  Web update discovery also works in browsers without service workers; offline caching still requires them.
+  Single-file, module and desktop copies do not poll the web deployment.
 - One device, one tab: the serial port is exclusive.
 
 Every view, its limits, what to expect from its speed and how to fix common problems are in the
