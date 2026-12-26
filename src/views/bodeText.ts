@@ -14,12 +14,12 @@ const atHz = (v: string, f: number) => `${v} @ ${fmtHz(f, true)}`;
 // roll-off and progress. '—': not crossed.
 export function sweepCells(res: BodeResults, n: number, planned: number): Cell[] {
   const notch = res.centre?.notch;
-  const under = notch ? t('notch −3 dB')
-    : { passband: t('−3 dB vs passband'), peak: t('−3 dB vs peak'), start: t('no passband: start lower'), stop: t('no passband: stop higher') }[res.ref];
+  const under = (r: BodeResults['ref'][number]) => ({ passband: t('−3 dB vs passband'), peak: t('−3 dB vs peak'), notch: t('notch −3 dB'),
+    start: t('no passband: start lower'), stop: t('no passband: stop higher') })[r];
   return [
     { label: notch ? t('Notch (f0)') : t('Peak (f0)'), value: res.centre ? atHz(`${res.centre.db.toFixed(2)} dB`, res.centre.f) : '—', tone: 'text-ch1' },
-    { label: t('f1 ({under})', { under }), value: hzOrDash(res.f1) },
-    { label: t('f2 ({under})', { under }), value: hzOrDash(res.f2) },
+    { label: t('f1 ({under})', { under: under(res.ref[0]) }), value: hzOrDash(res.f1) },
+    { label: t('f2 ({under})', { under: under(res.ref[1]) }), value: hzOrDash(res.f2) },
     { label: notch ? t('Notch width') : t('Bandwidth'), value: hzOrDash(res.bw) },
     { label: t('Gain margin'), value: res.gm ? atHz(`${res.gm.v.toFixed(1)} dB`, res.gm.f) : '—' },
     { label: t('Phase margin'), value: res.pm ? atHz(`${res.pm.v.toFixed(1)}°`, res.pm.f) : '—', tone: 'text-ch2' },

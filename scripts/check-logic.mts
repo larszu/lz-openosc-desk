@@ -490,6 +490,12 @@ const frame = (ch: 0 | 1, n: number, xinc: number, fn: (t: number) => number): F
   const notch = bodeResults(sweep(p10, (f) => 20 * Math.log10(Math.abs(1 - nx(f) ** 2) / Math.hypot(1 - nx(f) ** 2, nx(f))), () => 0));
   assert.ok(notch.centre?.notch && off(1100 * (edge - 0.5))(notch.f1) < 0.03 && off(1100 * (edge + 0.5))(notch.f2) < 0.03, `notch ${JSON.stringify(notch)}`);
 
+  // Swept from inside the skirts (bench CSV, 15–40 kHz): neither end is a passband, so no f1/f2 under them.
+  const skirts = bodeResults(sweep(bodePlan(15_000, 40_000, 115), (f) => 20 * Math.log10(Math.abs(1 - (f / 27_000) ** 2) / Math.hypot(1 - (f / 27_000) ** 2, f / 27_000 / 2)), () => 0));
+  assert.ok(skirts.centre?.notch && skirts.f1 === null && skirts.f2 === null && skirts.ref.join() === 'start,stop', `notch inside its skirts ${JSON.stringify(skirts)}`);
+  const inside = bodeResults(sweep(p10, (f) => 20 * Math.log10(Math.abs(1 - nx(f) ** 2) / Math.hypot(1 - nx(f) ** 2, nx(f))), () => 0).filter((p) => p.f > 700));
+  assert.ok(inside.ref.join() === 'start,notch' && inside.f1 === null && off(1100 * (edge + 0.5))(inside.f2) < 0.03, `notch swept from its slope ${JSON.stringify(inside)}`);
+
   const dip = bodeResults([0, 0, -4, 0, 0].map((db, i) => ({ f: 10 ** (i + 1), db, ph: 0 })));
   assert.ok(dip.centre && !dip.centre.notch && dip.centre.f === 10, 'a 4 dB dip in a passband is not a notch');
 
@@ -498,11 +504,11 @@ const frame = (ch: 0 | 1, n: number, xinc: number, fn: (t: number) => number): F
   // Started on the slope, the highest point is no passband: 3 dB under it would be the −6 dB point (1.72 kHz here).
   for (const start of [300, 1000, 2000]) {
     const r = bodeResults(sweep(bodePlan(start, 100_000, 10), rcDb0, () => 0));
-    assert.ok(r.ref === 'start' && r.f2 === null && r.bw === null, `low-pass swept from ${start} Hz: no f2, got ${JSON.stringify(r)}`);
+    assert.ok(r.ref[0] === 'start' && r.f2 === null && r.bw === null, `low-pass swept from ${start} Hz: no f2, got ${JSON.stringify(r)}`);
   }
-  assert.equal(bodeResults(sweep(bodePlan(100, 100_000, 10), rcDb0, () => 0)).ref, 'passband', 'a decade under the corner is flat enough');
+  assert.equal(bodeResults(sweep(bodePlan(100, 100_000, 10), rcDb0, () => 0)).ref[0], 'passband', 'a decade under the corner is flat enough');
   const hpLate = bodeResults(sweep(bodePlan(10, 1000, 10), (f) => 10 * Math.log10((f / 1000) ** 2 / (1 + (f / 1000) ** 2)), () => 0));
-  assert.ok(hpLate.ref === 'stop' && hpLate.f1 === null, `high-pass swept up to its corner: no f1, got ${JSON.stringify(hpLate)}`);
+  assert.ok(hpLate.ref[0] === 'stop' && hpLate.f1 === null, `high-pass swept up to its corner: no f1, got ${JSON.stringify(hpLate)}`);
 
   // 4 / (1 + j f/100)^3: phase −180° at √3·100 Hz with |H| = 0.5 (GM 6.02 dB); 0 dB at x = √(4^(2/3) − 1).
   const p20 = bodePlan(10, 100_000, 20), xg = Math.sqrt(4 ** (2 / 3) - 1);
@@ -517,16 +523,16 @@ const frame = (ch: 0 | 1, n: number, xinc: number, fn: (t: number) => number): F
   const q2 = (f: number) => 1 - (f / 1000) ** 2, s2 = (f: number) => f / 2000, bq = 1 / 4 - 2;
   const xc = Math.sqrt((-bq + Math.sqrt(bq * bq + 4)) / 2);
   const plp = bodeResults(sweep(p10, (f) => -10 * Math.log10(q2(f) ** 2 + s2(f) ** 2), (f) => -deg(Math.atan2(s2(f), q2(f)))));
-  assert.ok(plp.ref === 'passband' && off(1000 * xc)(plp.f2) < 0.02 && plp.f1 === null && plp.bw === null, `peaked low-pass ${JSON.stringify(plp)}`);
+  assert.ok(plp.ref[0] === 'passband' && off(1000 * xc)(plp.f2) < 0.02 && plp.f1 === null && plp.bw === null, `peaked low-pass ${JSON.stringify(plp)}`);
   const php = bodeResults(sweep(p10, (f) => 40 * Math.log10(f / 1000) - 10 * Math.log10(q2(f) ** 2 + s2(f) ** 2), (f) => 180 - deg(Math.atan2(s2(f), q2(f)))));
   assert.ok(off(1000 / xc)(php.f1) < 0.02 && php.f2 === null, `peaked high-pass f1 ${php.f1}`);
 
   // A stopband flattening into the noise floor is no passband: deeper than 20 dB under the peak.
   const floor = (pts: { f: number; db: number; ph: number }[]) => pts.map((p) => ({ ...p, db: Math.max(p.db, -50) }));
   const lpFloor = bodeResults(floor(sweep(bodePlan(10, 1e6, 10), (f) => -10 * Math.log10(1 + (f / 1000) ** 2), () => 0)));
-  assert.ok(lpFloor.ref === 'passband' && off(1000)(lpFloor.f2) < 0.02, `low-pass into the floor: f2 ${lpFloor.f2}`);
+  assert.ok(lpFloor.ref[0] === 'passband' && off(1000)(lpFloor.f2) < 0.02, `low-pass into the floor: f2 ${lpFloor.f2}`);
   const bpFloor = bodeResults(floor(sweep(bodePlan(0.01, 1e8, 10), (f) => -10 * Math.log10(1 + ((1 - x(f) ** 2) / x(f)) ** 2), () => 0)));
-  assert.ok(bpFloor.ref === 'peak' && off(1000 * (edge - 0.5))(bpFloor.f1) < 0.03 && off(1000 * (edge + 0.5))(bpFloor.f2) < 0.03, `band-pass into the floor ${JSON.stringify(bpFloor)}`);
+  assert.ok(bpFloor.ref[0] === 'peak' && off(1000 * (edge - 0.5))(bpFloor.f1) < 0.03 && off(1000 * (edge + 0.5))(bpFloor.f2) < 0.03, `band-pass into the floor ${JSON.stringify(bpFloor)}`);
 
   // Roll-off: the slope over the last decade swept, not over the last few points.
   const rcDb = (f: number) => -10 * Math.log10(1 + (f / 1000) ** 2);
@@ -6114,6 +6120,14 @@ function exOf(name: string) {
   assert.ok(cells.map(cellText).includes('f2 (−3 dB vs passband) 997 Hz'), 'PNG text: label then value');
   const late = sweepCells(bodeResults(lowPass.slice(20)), 21, 21).find((c) => c.label.startsWith('f2'))!;
   assert.equal(cellText(late), 'f2 (no passband: start lower) —', 'a sweep started on the slope says why there is no f2');
+  const notchSweep = Array.from({ length: 50 }, (_, i) => {
+    const f = 15_000 * (40_000 / 15_000) ** (i / 49), x = f / 27_000;
+    return { f, db: 20 * Math.log10(Math.abs(1 - x ** 2) / Math.hypot(1 - x ** 2, x / 2)), ph: 0 };
+  });
+  const notchCells = sweepCells(bodeResults(notchSweep), notchSweep.length, 50).map(cellText);
+  assert.ok(notchCells.includes('f1 (no passband: start lower) —'), 'truncated notch: the first result tile and PNG explain the missing low passband');
+  assert.ok(notchCells.includes('f2 (no passband: stop higher) —'), 'truncated notch: the second result tile and PNG explain the missing high passband');
+  assert.ok(notchCells.includes('Notch width —'), 'truncated notch: never report a fabricated bandwidth');
   const z = zCells([], null, 25);
   assert.deepEqual(z.map((c) => c.value), ['—', '—', '0 / 0', '0 / 25'], 'impedance cells with no points');
 }
