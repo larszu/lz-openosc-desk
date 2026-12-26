@@ -149,6 +149,8 @@ open the [live app](https://fyfar.github.io/openosc-panel/) in the free **Bluefy
   Bluetooth as over USB.
 - **The same results as the device's own Bode:** peak or notch, both −3 dB corners and the
   bandwidth, gain and phase margin, and the roll-off in dB per decade.
+  If a notch sweep starts or stops on a slope with no measured passband, the missing corner and
+  bandwidth remain unset; the result explains which sweep limit needs extending.
 - **Save, load and compare sweeps**, and export the plot as PNG.
 - **A and B cursors** that snap to measured points and read frequency, gain and phase at each, plus
   the difference between them. Hover for any point, drag to zoom, export every point as CSV.
